@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 import pandas as pd
 
-from all_of_us import phenotypes
+from all_of_us import phenotypes, trait_definitions
 
 DATASET = "omop.cdr"
 FEMALE, MALE = 45878463, 45880669
@@ -75,7 +75,7 @@ their scale and share, and what its treatment does to it."""
 def usual_value(name: str, level: np.ndarray, female: np.ndarray, age: np.ndarray) -> np.ndarray:
     """Everybody's value of a measured trait without the noise of a reading, as a disease's lab criterion reads it: of creatinine the eGFR."""
     value = LEVELS[name][0](level, female)
-    if phenotypes.trait_named(name).value_formula == "identity":
+    if trait_definitions.trait_named(name).value_formula == "identity":
         return value
     return np.where(female == 1, *(phenotypes.ckd_epi_2021(value, age, sex)[0] for sex in ("female", "male")))
 
@@ -114,7 +114,7 @@ def _table(connection: Any, name: str, columns: Sequence[Any]) -> None:
 
 
 def write_records(
-    path: Path, ids: np.ndarray, female: np.ndarray, age: np.ndarray, diseases: Sequence[tuple[phenotypes.DiseaseDefinition, np.ndarray]],
+    path: Path, ids: np.ndarray, female: np.ndarray, age: np.ndarray, diseases: Sequence[tuple[trait_definitions.DiseaseDefinition, np.ndarray]],
     levels: Mapping[str, np.ndarray], rng: np.random.Generator,
 ) -> None:
     """The records in the DuckDB file at ``path``: ``diseases`` has each definition and who has it, ``levels`` everybody's level of each
@@ -172,7 +172,7 @@ def write_records(
                 add("condition", chosen, words.carried("SNOMED", codes, rng, chosen.size), onset[chosen])
 
     for name, level in levels.items():
-        rule = phenotypes.trait_named(name)
+        rule = trait_definitions.trait_named(name)
         value_at, noise, units, effect = LEVELS[name]
         people = np.repeat(everyone, rng.poisson(READINGS, count))
         after = rng.integers(0, 12 * 365, people.size)
@@ -203,10 +203,10 @@ def write_records(
 
     stays = np.flatnonzero(rng.random(count) < IN_HOSPITAL)
     arrived = np.floor(rng.random(stays.size) * length[stays]).astype(np.int64)
-    add("visit", stays, words.carried("Visit", phenotypes.ACUTE_CARE_VISIT_CODES, rng, stays.size), arrived, start[stays] + arrived + rng.integers(0, 10, stays.size))
+    add("visit", stays, words.carried("Visit", trait_definitions.ACUTE_CARE_VISIT_CODES, rng, stays.size), arrived, start[stays] + arrived + rng.integers(0, 10, stays.size))
     mothers = np.flatnonzero((female == 1) & (age < 45) & (rng.random(count) < PREGNANT / 0.2))
     for kind, code in (("condition", 0), ("observation", 1)):
-        add(kind, mothers, words.carried("SNOMED", phenotypes.PREGNANCY_SNOMED_CODES[code : code + 1], rng, mothers.size), rng.integers(0, 12 * 365, mothers.size))
+        add(kind, mothers, words.carried("SNOMED", trait_definitions.PREGNANCY_SNOMED_CODES[code : code + 1], rng, mothers.size), rng.integers(0, 12 * 365, mothers.size))
 
     connection = duckdb.connect(str(path))
     connection.execute("CREATE SCHEMA cdr")

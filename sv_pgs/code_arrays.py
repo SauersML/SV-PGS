@@ -1,9 +1,15 @@
-"""The Zarr v3 containers of a dosage store: uint8 code arrays [records, samples] in shards of rows, and 1-D columns.
+"""How a dosage store's arrays lie on disk, as Zarr v3: uint8 codes [records, samples] in shards, and columns with one value a record.
 
-A bucket's store has the codecs ``[bytes, zstd(3), crc32c]``, each 64-record chunk its own frame. A local cache has
-``[bytes]``, so a range inside one shard is a zero-copy view of the page cache. Shard indexes are always checksummed.
+An array of codes is a folder with ``zarr.json`` and, for each run of its records, a shard ``c/{shard}/0``; by default one shard holds
+them all. A shard is its chunks of 64 records, one after the other in the records' order, and then its index: where each chunk starts and
+how many bytes it has, two little-endian uint64 a chunk, and the CRC32C of these. The last chunk is filled up with MISSING_CODE.
+A bucket's store has each chunk as one zstd frame with its own CRC32C, so that a chunk can be fetched and checked alone. A local copy
+has the bare codes, so that records of one shard are read as a view of the page cache, without a copy.
 
-Code MISSING_CODE is the fill value and is never stored; what a code means is the store's to say (``dosage_store``)."""
+A column is a folder with ``zarr.json`` and its values, little-endian, in ``c/0``.
+
+An array is only read in the form this version writes. Code MISSING_CODE is never stored as a value; what the others mean is the
+store's to say (``dosage_store``)."""
 
 from __future__ import annotations
 
@@ -25,7 +31,7 @@ from sv_pgs._typing import I64Array, NDArray, U8Array
 from sv_pgs.compiled import compiled
 
 STORE_FORMAT = "svpgs-store-v1"
-# 254, 255: 8-bit store format; a CRC32C is 4 bytes.
+# The codes are 0 to 254, and the one value of a byte beside them, 255, is the fill value.
 MAXIMUM_CODE = 254
 MISSING_CODE = 255
 # Minimizes the worst relative read-time regret over request runs of at least one Stage 0 tile,
@@ -38,7 +44,7 @@ Codec = Literal["raw", "zstd"]
 _ZARR_METADATA_FILE = "zarr.json"
 # uint64 maximum as the unwritten-chunk sentinel.
 _UNWRITTEN_CHUNK = np.uint64(2**64 - 1)
-# 16, 4: 8-bit store format; a CRC32C is 4 bytes.
+# Two uint64 are 16 bytes, and a CRC32C is 4.
 _SHARD_INDEX_ENTRY_BYTES = 16
 _CRC32C_BYTES = 4
 _ZARR_DATA_TYPES = {
@@ -354,10 +360,11 @@ def scratch(name: str, byte_count: int) -> U8Array:
 
 
 class CodeArray:
-    """Read access to one sharded uint8 code array written by :class:`CodeShardWriter`."""
+    """Read access to one sharded uint8 code array written by :class:`CodeShardWriter`. A shard that isn't there when it is first read is
+    asked for once: after ``bring`` of its path it is, whole."""
 
-    def __init__(self, directory: Path) -> None:
-        self.directory = Path(directory)
+    def __init__(self, directory: Path, bring: Callable[[Path], None] | None = None) -> None:
+        self.directory, self._bring = Path(directory), bring
         self.layout = _layout_of(_read_metadata(self.directory, lambda found: _code_array_metadata(_layout_of(found))))
         self._open_shards: dict[int, _OpenShard] = {}
         self._lock = threading.Lock()
@@ -365,6 +372,8 @@ class CodeArray:
     def _open_shard(self, shard_index: int) -> _OpenShard:
         layout = self.layout
         path = _shard_path(self.directory, shard_index)
+        if self._bring is not None and not path.exists():
+            self._bring(path)
         descriptor = os.open(path, os.O_RDONLY)
         try:
             file_bytes = os.fstat(descriptor).st_size

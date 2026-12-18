@@ -28,7 +28,8 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import covariate_whitener
-from sv_pgs.host_kernels import WIDEST, _growths, _logarithms
+from sv_pgs.lanes import smaller
+from sv_pgs.exponentials import WIDEST, growth, logarithm
 from sv_pgs.piece_sweeps import _exponentials, _largest
 
 # A node of .2 standard errors: over 48 laws and 10 records with few cases the likelihood as a parabola across it was off by at most .005 nats.
@@ -202,9 +203,14 @@ def _peak(pull, bend, share, square):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _end(shift, peak, pull, bend, share, square, variance):
-    """How far out a node of this ``variance`` has effects that count: where its density has lost what the likelihood can win from no effect to its ``peak``, and what ``DEVIATIONS`` cost."""
-    gain = pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
+def _gain(shift, peak, pull, bend, share, square):
+    """What the likelihood wins from no effect to its ``peak``."""
+    return pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
+
+
+@compiled(nogil=True, error_model="numpy")
+def _end(gain, variance):
+    """How far out a node of this ``variance`` has effects that count: where its density has lost what the likelihood can ``gain``, and what ``DEVIATIONS`` cost."""
     return np.sqrt((DEVIATIONS * DEVIATIONS + 2.0 * max(gain, 0.0)) * variance)
 
 
@@ -217,34 +223,18 @@ def in_units(terms, curve):
         curve[0, j], curve[1, j], curve[2, j], curve[3, j] = pull / within, bend / within, share, 1.0 / (within * within)
 
 
-@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
-def _heights(far, shift, pull, bend, share, square, heights, lines, powers, exponents):
-    """The log likelihood of an effect at each of the points ``far``, but for what is the same at all: ``_lost`` in single precision."""
-    size = np.float32(np.float64(square) / (np.float64(bend) * np.float64(bend) * np.float64(share) * (1.0 - np.float64(share))))
-    for p in range(far.shape[0]):
-        lines[p] = bend * (far[p] + shift)
-        heights[p] = WIDEST if lines[p] > WIDEST else lines[p]
-    _growths(heights, powers)
-    for p in range(far.shape[0]):
-        heights[p] *= share
-    _logarithms(heights, powers, exponents)
-    for p in range(far.shape[0]):
-        over = lines[p] - WIDEST if lines[p] > WIDEST else np.float32(0.0)
-        heights[p] = far[p] * pull - size * ((heights[p] + over) - share * lines[p])
-
-
 @compiled(nogil=True, error_model="numpy")
-def _together(curve, j, i, shift_j, shift_i, link_j, link_i, far_j, far_i):
-    """The log likelihood of two linked effects against none, each in its own unit: one first and then the other, the mean of the two orders. The ``shift`` of each is without the other, which adds its effect
-    times the ``link`` of the one it shifts."""
-    pull_j, bend_j, share_j, square_j = curve[:, j]
-    pull_i, bend_i, share_i, square_i = curve[:, i]
-    beside_j, beside_i = shift_j + link_j * far_i, shift_i + link_i * far_j
-    first = _lost(shift_j, bend_j, share_j, square_j) - _lost(shift_j + far_j, bend_j, share_j, square_j)
-    first += _lost(beside_i, bend_i, share_i, square_i) - _lost(beside_i + far_i, bend_i, share_i, square_i)
-    second = _lost(shift_i, bend_i, share_i, square_i) - _lost(shift_i + far_i, bend_i, share_i, square_i)
-    second += _lost(beside_j, bend_j, share_j, square_j) - _lost(beside_j + far_j, bend_j, share_j, square_j)
-    return far_j * pull_j + far_i * pull_i + 0.5 * (first + second)
+def _scale(bend, share, square):
+    """What ``_lost`` is times, in single precision."""
+    bend, share = np.float64(bend), np.float64(share)
+    return np.float32(np.float64(square) / (bend * bend * share * (1.0 - share)))
+
+
+@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
+def _lost_over(along, share):
+    """``_lost`` over its ``_scale`` in single precision, for one effect or eight, where c times the way from the reference is ``along``."""
+    within = smaller(along, WIDEST)
+    return (logarithm(share * growth(within)) + (along - within)) - share * along
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -301,13 +291,3 @@ def _wide_masses(far, apart, half, log_weight, variance, rates, stretches, mass,
             for m in range(wide.shape[0]):
                 found += chances[m] * (rates[number, wide[m]] + 0.5 * stretches[number, wide[m]] * (far[p] * far[p] / variance[wide[m]] - 1.0))
             slopes[number, half - p] = slopes[number, half + p] = np.float32(found / total)
-
-
-@compiled(nogil=True, error_model="numpy")
-def _law_at(far, node, log_weight, variance):
-    """The log density of a record's law at an effect under one ``node``, or, below 0, under all wide ones together. None of them: -inf."""
-    found = -np.inf
-    for m in range(variance.shape[0]):
-        if m == node or (node < 0 and variance[m] > NARROW):
-            found = np.logaddexp(found, log_weight[m] - 0.5 * (np.log(variance[m]) + far * far / variance[m]))
-    return found

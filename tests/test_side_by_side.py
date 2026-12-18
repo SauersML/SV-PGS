@@ -66,10 +66,10 @@ def test_nobody_waits_for_long_for_a_fit_that_works_apart() -> None:
             with source.apart():
                 assert others.acquire(timeout=60) and others.acquire(timeout=60)
                 with source.in_step():
-                    answers[job] = _times(source, values)
+                    answers[job] = genotypes_times(source, values)
             return
         for _step in range(5):
-            values = _transposed_times(source, _times(source, values)) / 40.0
+            values = _transposed_times(source, genotypes_times(source, values)) / 40.0
         answers[job] = values
         others.release()
 

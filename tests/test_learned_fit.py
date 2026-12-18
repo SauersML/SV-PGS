@@ -49,12 +49,12 @@ def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_ve
     assert isinstance(law, SavedLaw) and law.starts.tolist() == list(law_learning.STARTS) and law.columns[:3].tolist() == ["frequency", "SV", "SV length"]
     assert law.numbers.shape == (2, 4 + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()
     assert np.all((law.factors[:, :, 1] <= law.factors[:, :, 0]) & (law.factors[:, :, 0] <= law.factors[:, :, 2]))
-    # From the start's own law on, a step a round, and the rounds that followed again are there too.
-    assert law.by_round.shape[0] == 2 and law.by_round.shape[1] % law_learning.ROUNDS == 0 < law.by_round.shape[1] and law.by_round.shape[2] == law.numbers.shape[1]
-    np.testing.assert_allclose(law.by_round[:, 0, 0], np.log([0.003 / 0.997, 0.95 / 0.05]))
+    # From the start's own law on, a step a round.
+    assert law.by_round.shape == (2, law_learning.ROUNDS, law.numbers.shape[1])
+    np.testing.assert_allclose(law.by_round[:, 0, 0], np.log([0.003 / 0.997, 0.2 / 0.8]))
     assert 0.0 < np.abs(np.diff(law.by_round, axis=1)).max() < 1.0 + 1e-9
     assert law.prior.shape == (law.columns.size, 3) and np.all((law.prior[:, 1] < 0.0) & (law.prior[:, 2] > 0.0))
-    assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_drift", "chains_error")) and terms["sampled"][0]
+    assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_change", "law_change_error", "law_alike", "law_drift", "chains_error")) and terms["sampled"][0]
     # A trait that hasn't settled says why, and only such a one isn't called converged.
     assert fitted.converged[0] == terms["prior_settled"][0] and (fitted.converged[0] or fitted.refusals)
     assert _r2(_scores(store, fitted.scoring[0])[~training], genetic[~training]) > 0.2
@@ -98,13 +98,17 @@ def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the
     )
     members, units = np.asarray(group.active_rows), store.variant_table.codes_per_unit
     none = np.zeros(members.size)
-    law = LawColumns.of(_dosage_variance(group, units), none, none.astype(bool), np.full(members.size, np.nan), {}, {}, {})
+    law = LawColumns.of(_dosage_variance(group, units), group.sample_count, none, none.astype(bool), np.full(members.size, np.nan), {}, {}, {})
     records = _LawRecords.of(its_own, members, units, law)
     assert rarest in members and rarest not in members[records.places] and records.scale[np.searchsorted(members, rarest)] == 0.0
     varies = codes[members[records.places]][:, own]
     left = np.mean(np.square(varies.T - covariates[own] @ np.linalg.lstsq(covariates[own], varies.T, rcond=None)[0]), axis=0)
     assert np.min(left / varies.var(axis=1)) < 0.05
-    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(varies.var(axis=1))
+    # None counts as rarer than with one allele among these people; the stored dosages of some vary less than that.
+    alleles, people = varies.var(axis=1) / np.square(units[members[records.places]]), np.count_nonzero(own)
+    rarer = alleles < (1.0 - 1.0 / people) / people
+    assert 0 < np.count_nonzero(rarer) < rarer.size // 2
+    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(np.where(rarer, (1.0 - 1.0 / people) / people, alleles))
     np.testing.assert_allclose(per_code, per_code[0], atol=1e-6)
 
 
@@ -132,7 +136,7 @@ def test_a_long_deletion_is_structural_whether_or_not_the_store_states_its_lengt
         variant_class=kinds, ref_length=np.array([1, 1000, 4, 1]), alt_length=np.array([1, 1, 1, 301]), codes_per_unit=np.full(4, 127.0), annotation_legends={},
         annotations={"sv_length": np.array([1.0, 999.0, 3.0, 300.0])} if stated else {},
     )
-    group = SimpleNamespace(active_rows=np.arange(4), scales=np.array([40.0, 50.0, 60.0, 70.0]))
+    group = SimpleNamespace(active_rows=np.arange(4), scales=np.array([40.0, 50.0, 60.0, 70.0]), sample_count=1000)
     law = _law_columns(SimpleNamespace(variant_table=table), group, np.zeros(4), True)
     step, length = (law.others[:, law.names.index(name) - 1] for name in ("SV", "SV length"))
     np.testing.assert_allclose(step - step[0], [0.0, 1.0, 0.0, 1.0], atol=1e-12)

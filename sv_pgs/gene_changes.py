@@ -23,6 +23,8 @@ SMALL_CHANGES = {"stop": -1, "frameshift": -1, "splice": -1}
 WORKING_COPIES = SV_CHANGES | SMALL_CHANGES
 """What one allele adds to the working copies of its gene."""
 SAME_PROTEIN, OTHER_PROTEIN = "synonymous", "amino acids"
+CODING_BASE = "coding base"
+"""One replaced base of the coding sequence, where the bases aren't known: whether it changes the protein stays open."""
 IN_INTRON = "in an intron"
 STOPS = {"TAA", "TAG", "TGA"}
 CODE = dict(zip(
@@ -102,7 +104,7 @@ def transcripts(gencode: Path, chrom: str) -> dict[str, Transcript]:
     return {gene: Transcript(gene, ahead, np.array(sorted(parts[gene, "exon"])), _joined(parts[gene, "coding"])) for gene, ahead in forward.items() if (gene, "coding") in parts}
 
 
-def _small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: str) -> tuple[str, float] | None:
+def _small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: str | None) -> tuple[str, float] | None:
     """``small_change`` and the share of the coding sequence that is changed, or no longer read."""
     same = len(os.path.commonprefix([ref, alt]))
     ref, alt, first = ref[same:], alt[same:], position + same
@@ -117,6 +119,8 @@ def _small_change(transcript: Transcript, position: int, ref: str, alt: str, seq
             return None
         index = np.flatnonzero(transcript.read == first)[0]
         codon = transcript.read[index // 3 * 3 :][:3]
+        if sequence is None:
+            return CODING_BASE, codon.size / transcript.read.size
         before = "".join(sequence[place] for place in codon)
         after = "".join(alt if place == first else letter for place, letter in zip(codon, before))
         if not transcript.forward:
@@ -145,14 +149,14 @@ def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequ
 
 
 def sv_change(transcript: Transcript, kind: str, first: int, stop: int) -> str | None:
-    """What an SV does that takes away, doubles or turns the bases from ``first`` to ``stop``, or puts new ones before ``first``."""
+    """What an SV does that takes away, doubles or turns the bases from ``first`` to ``stop``, or puts new ones in their place, or before ``first`` where there are none."""
     exons, coding = transcript.exons, transcript.coding
     if any(left < first and stop < right for (_, left), (right, _) in pairwise(exons)):
         return IN_INTRON
     whole = first <= exons[0, 0] and stop >= exons[-1, 1]
     touches = bool(np.any((coding[:, 0] < stop) & (coding[:, 1] > first)))
     if kind == "INS":
-        return "insertion" if any(start < first < end for start, end in coding) else None
+        return "insertion" if touches else None
     if kind == "DEL":
         return "whole deletion" if whole else "deletion" if touches else None
     if kind == "DUP":
@@ -168,7 +172,7 @@ def sv_change(transcript: Transcript, kind: str, first: int, stop: int) -> str |
 class Variant:
     """A variant of one chromosome. A small one has its alleles and the place of the first reference base, from 0; an SV has
     its ``kind`` (DEL, DUP, INS or INV) and the reference bases that it takes away, doubles or turns. An SV's insertion stands
-    before ``first``."""
+    in place of these bases, or before ``first`` where it takes none away."""
 
     first: int
     stop: int
@@ -189,7 +193,7 @@ class GeneChange:
     share: float
 
 
-def _changes_of(transcript: Transcript, number: int, variant: Variant, sequence: str) -> GeneChange | None:
+def _changes_of(transcript: Transcript, number: int, variant: Variant, sequence: str | None) -> GeneChange | None:
     if not variant.kind:
         small = _small_change(transcript, variant.first, variant.ref, variant.alt, sequence)
         if small is None:
@@ -205,9 +209,9 @@ def _changes_of(transcript: Transcript, number: int, variant: Variant, sequence:
     return GeneChange(number, transcript.gene, change, WORKING_COPIES.get(change), share)
 
 
-def gene_table(genes: Iterable[Transcript], variants: Sequence[Variant], sequence: str) -> list[GeneChange]:
+def gene_table(genes: Iterable[Transcript], variants: Sequence[Variant], sequence: str | None) -> list[GeneChange]:
     """A line for each of the ``variants`` and each of the ``genes`` whose coding sequence or splice sites it changes.
-    ``sequence`` is the chromosome's, in capitals."""
+    ``sequence`` is the chromosome's, in capitals, or None: a small variant's alleles then count by their lengths alone, and one replaced base is a ``CODING_BASE``."""
     first, stop = (np.array([getattr(variant, name) for variant in variants], dtype=np.int64) for name in ("first", "stop"))
     structural = np.array([bool(variant.kind) for variant in variants], dtype=bool)
     small, large = np.flatnonzero(~structural), np.flatnonzero(structural)

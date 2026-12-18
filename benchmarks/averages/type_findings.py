@@ -26,6 +26,7 @@ import os
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import cache
 from itertools import product
 from pathlib import Path
@@ -59,14 +60,15 @@ def layout_of(records: dict[str, np.ndarray]) -> Layout:
 def effects_of(products: Products, laws: Sequence[Law], seed: int, pool: ThreadPoolExecutor) -> np.ndarray:
     """Draws of all effects per code, [draws, records], ``OF_A_LAW`` - 1 under each of the ``laws``, from one chain. A yes/no trait's likelihood is written about the effects' means in the rounds
     before the first draw."""
-    effect, explained, early, found = np.zeros(len(products.gram)), np.zeros(len(products.stretches)), np.zeros(len(products.gram)), []
+    effect, explained, early, square, found = np.zeros(len(products.gram)), np.zeros(len(products.stretches)), np.zeros(len(products.gram)), 0.0, []
     prior = cache(products.priors(laws[0]))
     for turn in range(-SETTLED, OF_A_LAW * len(laws)):
         if turn == 0:
-            products, effect = products.about(products.per_code(early / SETTLED), effect)
+            products, effect = products.about(products.per_code(early / SETTLED), effect, square / SETTLED)
         if turn >= 0 and turn % OF_A_LAW == 0:
             prior = cache(products.priors(laws[turn // OF_A_LAW]))
         early += swept(products, prior, effect, explained, 0, SWEEPS, seed + 1000 * (turn + SETTLED), pool)[1]
+        square += products.apart(effect, explained).sum() if turn < 0 else 0.0
         if turn >= 0 and turn % OF_A_LAW:
             found.append(products.per_code(effect).astype(np.float32))
     return np.stack(found)
@@ -141,8 +143,11 @@ def main() -> None:
     given = parser.parse_args()
     began, held = time.perf_counter(), {name: dict(np.load(given.cohort / f"{name}.npz")) for name in ("records", "spreads", "scores", "traits", "people")}
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
-    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread_of(gram, int(held["people"]["training"].sum()))), records["kind"] >= STRUCTURAL
+    people = int(held["people"]["training"].sum())
+    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread_of(gram, people), people), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
+    # A record that doesn't vary in training isn't in a fit: its drawn effect is 0, and its true one the largest of all, because the law's variance per allele grows without end towards such records.
+    layout = replace(layout, parts=layout.parts.multiply(diagonal > 0.0).tocsr())
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)
     # A joint chain of a yes/no trait reads the genotypes on its way, which takes threads that no chain has.

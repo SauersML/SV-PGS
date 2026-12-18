@@ -37,7 +37,7 @@ SWEEPS, BURN = 200, 200
 DRAWS, WATCHED = 40, 100
 """How many draws of the effects make a person's intervals, and for how many held-out people of each part."""
 ALL = tuple(range(len(CASES)))
-ARMS = {"chains": (0.0, ALL), "chains_private": (0.5, ALL), "chains_learned": (None, ALL), "chains_one_clear": (None, (0, 7, 8, 9))}
+ARMS = {"chains": (0.0, ALL), "chains_private": (0.5, ALL), "chains_learned": (None, ALL), "chains_one_clear": (0.5, (0, 7, 8, 9))}
 """The private part of what no relative explains, None where it is learned, and which of the shares of cases the traits have. In the last one only a family's most frequent trait has a clear signal."""
 NEAR = 64
 """Records that are read at a time."""

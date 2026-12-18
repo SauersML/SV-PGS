@@ -24,7 +24,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import numpy as np
@@ -38,9 +38,12 @@ to every write of an object and never reuses."""
 RESTORED_DIGESTS = "SVPGS_RESTORED_DIGESTS"
 """The environment variable naming a directory on this machine's own disk for restored digests: the SHA-256 of every
 file a run brought from its mirror, hashed as the bytes reached the disk (``all_of_us.run.fetch_step``), beside the file's
-stamp (``_stamp``) when its download closed it. It saves the second read of a whole store at a job's start. Unset, every
-digest reads every byte."""
+stamp (``_stamp``) when its download closed it, and of every file of a store hashed since (``content_digests``). It saves the second
+read of a whole store at a job's start. Unset, every digest reads every byte."""
 DIGESTS_FORMAT = "svpgs-restored-digests-v1"
+AWAY = ".codes_away.json"
+"""Beside a store that came to this disk without its files of codes, which come when they are read (``all_of_us.run.Arriving``): each one's
+name from there, with its SHA-256, or null where that isn't known. It goes when the last of them is here."""
 
 
 def _stamp(path: Path) -> tuple[int, ...]:
@@ -58,12 +61,17 @@ def _hashed(path: str, stamp: tuple[int, ...]) -> str:
 
 def record_restored(digests: Iterable[tuple[Path, str]]) -> None:
     """Keep each (file, SHA-256 of the bytes its download wrote) in RESTORED_DIGESTS, beside the file's stamp now,
-    as its download has just closed it; nothing where RESTORED_DIGESTS is unset. Each call writes its own record, aside
+    as its download has just closed it."""
+    _keep_digests((_stamp(Path(path)), digest) for path, digest in digests)
+
+
+def _keep_digests(digests: Iterable[tuple[tuple[int, ...], str]]) -> None:
+    """Keep each (stamp, SHA-256) in RESTORED_DIGESTS; nothing where that is unset. Each call writes its own record, aside
     and then renamed, so a reader sees a whole one or none."""
     directory = os.environ.get(RESTORED_DIGESTS)
     if not directory:
         return
-    files = [[*_stamp(Path(path)), digest] for path, digest in digests]
+    files = [[*stamp, digest] for stamp, digest in digests]
     if not files:
         return
     target = Path(directory)
@@ -161,22 +169,42 @@ def _mounted_object(path: Path) -> tuple[str, Any] | None:
     return None
 
 
-def tree_digest(root: str | Path) -> str:
-    """The SHA-256 of a directory's file names and contents (``_content``), its files hashed at once."""
+def away(place: Path) -> dict[str, str | None]:
+    """What AWAY says in ``place``: empty where every file is here."""
+    try:
+        return dict(json.loads((place / AWAY).read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+
+
+def content_digests(root: str | Path) -> dict[str, str]:
+    """The SHA-256 (``_content``) of every file of a directory by its name, all hashed at once and kept in RESTORED_DIGESTS. A file that is
+    still AWAY has the one it is known by."""
     started = time.perf_counter()
     root = Path(root).resolve()
-    paths = sorted(p for p in root.rglob("*") if p.is_file() and p.name != "CACHE_COMPLETE.json")
+    # Read before the files are listed: one that arrives in between is in both.
+    absent = {name.removeprefix(f"{root.name}/"): digest for name, digest in away(root.parent).items() if name.startswith(f"{root.name}/")}
+    paths = [p for p in root.rglob("*") if p.is_file() and p.name != "CACHE_COMPLETE.json"]
     stamps = [_stamp(path) for path in paths]
     restored = _restored_digests()
     with ThreadPoolExecutor(thread_name_prefix="tree-digest") as pool:
         contents = list(pool.map(lambda pair: _content(pair[0], pair[1], restored), zip(paths, stamps)))
-    digest = hashlib.sha256()
-    for path, content in zip(paths, contents):
-        name = path.relative_to(root).as_posix().encode()
-        digest.update(struct.pack("<Q", len(name)))
-        digest.update(name)
-        digest.update(bytes.fromhex(content))
+    _keep_digests((stamp, content) for stamp, content in zip(stamps, contents) if stamp not in restored)
     timing("tree_digest", time.perf_counter() - started, files=len(paths), gb=sum(stamp[2] for stamp in stamps) / GB, root="/".join(root.parts[-2:]))
+    found = {path.relative_to(root).as_posix(): content for path, content in zip(paths, contents)}
+    unknown = [name for name, digest in absent.items() if name not in found and digest is None]
+    if unknown:
+        raise FileNotFoundError(f"{root} has no digest without {unknown[0]} and {len(unknown) - 1} more files, which are not here.")
+    return {name: digest for name, digest in absent.items() if digest is not None} | found
+
+
+def tree_digest(root: str | Path) -> str:
+    """The SHA-256 of a directory's file names and contents (``content_digests``)."""
+    digest = hashlib.sha256()
+    for name, content in sorted(content_digests(root).items(), key=lambda named: PurePosixPath(named[0])):
+        digest.update(struct.pack("<Q", len(name.encode())))
+        digest.update(name.encode())
+        digest.update(bytes.fromhex(content))
     return digest.hexdigest()
 
 
@@ -381,15 +409,3 @@ def layout_digest(root, manifest) -> str:
             for path in sorted(p for p in directory.rglob("*") if p.is_file()):
                 layout["columns"][path.relative_to(root).as_posix()] = file_digest(path)
     return hashlib.sha256(json.dumps(layout, sort_keys=True).encode()).hexdigest()
-
-
-def portable(root, manifest) -> bool:
-    path = Path(root) / IDENTITY_FILE
-    if not path.exists():
-        return False
-    entries = json.loads(path.read_text())
-    return (set(entries) == set(manifest["chromosomes"]) and all(
-        entry.get("format") == FEATURES_FORMAT and entry.get("genome_build") not in (None, "", "unspecified")
-        and entry.get("chromosome") == chrom and entry.get("records") == count
-        for chrom, count in zip(manifest["chromosomes"], manifest["record_counts"])
-        for entry in [entries[chrom]]))

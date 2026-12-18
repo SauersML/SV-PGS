@@ -176,7 +176,7 @@ def test_a_law_has_a_step_for_repeats_and_indels_where_the_cohort_has_them_and_n
     structural, repeat, indel = place < 3, (place >= 3) & (place < 5), (place >= 5) & (place < 9)
 
     def law(structural: np.ndarray, repeat: np.ndarray, indel: np.ndarray, annotations: dict[str, np.ndarray]) -> LawColumns:
-        return LawColumns.of(variance, np.zeros(count), structural, np.where(structural, 100.0 + place, 1.0), {"repeat": repeat, "indel": indel}, annotations, {})
+        return LawColumns.of(variance, 1000, np.zeros(count), structural, np.where(structural, 100.0 + place, 1.0), {"repeat": repeat, "indel": indel}, annotations, {})
 
     always = ("frequency", "SV", "SV length")
     found = law(structural, repeat, indel, {"coding": (place % 2).astype(np.float64), "again": indel.astype(np.float64)})
@@ -194,8 +194,8 @@ def test_a_law_has_a_step_for_repeats_and_indels_where_the_cohort_has_them_and_n
 def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genotype_s() -> None:
     variance, half = np.array([0.4, 0.02, 0.1, 0.1]), np.log([1.0, 1.0, 1.0, 0.5])
     structural, lengths = np.array([False, True, True, True]), np.array([1.0, 100.0, np.nan, 10_000.0])
-    law = LawColumns.of(variance, half, structural, lengths, {}, {}, {})
-    own, scale = law.at(slice(None), variance)
+    law = LawColumns.of(variance, 1000, half, structural, lengths, {}, {}, {})
+    own, scale = law.at(slice(None), variance, 1000)
     columns = own[:]
     assert law.names == ("frequency", "SV", "SV length")
     np.testing.assert_allclose(columns.mean(axis=0), 0.0, atol=1e-15)
@@ -209,15 +209,26 @@ def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genoty
     np.testing.assert_allclose(law.means, [np.log(true).mean(), 0.75, np.log(1000.0)])
     # A trait with fewer records has the same values for them, but for what its own people say of the variance, and all columns but the frequency are the very same array.
     rows, elsewhere = np.array([3, 1]), np.array([0, 2])
-    some, its_scale = law.at(rows, variance[rows])
+    some, its_scale = law.at(rows, variance[rows], 1000)
     assert some.others is own.others and some.shape == (4, 3) and not some.frequency[elsewhere].any() and not its_scale[elsewhere].any()
     np.testing.assert_array_equal(some[rows], columns[rows])
     np.testing.assert_array_equal(its_scale[rows], scale[rows])
     numbers = np.array([0.5, -1.0, 2.0])
     np.testing.assert_allclose((some @ numbers)[rows], columns[rows] @ numbers, rtol=1e-12)
-    some, its_scale = law.at(rows, 2.0 * variance[rows])
+    some, its_scale = law.at(rows, 2.0 * variance[rows], 1000)
     np.testing.assert_allclose(some[rows] - columns[rows], np.tile([np.log(2.0), 0.0, 0.0], (2, 1)), atol=1e-12)
     np.testing.assert_allclose(its_scale[rows] - scale[rows], (1.0 + FREQUENCY_SLOPE[0]) * np.log(2.0))
+
+
+def test_no_record_counts_as_rarer_than_one_allele_among_the_people_of_the_fit() -> None:
+    """One carrier among 2,000 people, a dosage of a few hundredths in one of them, and an imputed record whose true genotype is more frequent than that."""
+    people, one = 2000, (1.0 - 1.0 / 2000) / 2000
+    variance, reliability = np.array([0.3, one, 1e-3 * one, 0.8 * one]), np.log([1.0, 1.0, 1.0, 0.5])
+    law = LawColumns.of(variance, people, reliability, np.zeros(4, dtype=bool), np.ones(4), {}, {}, {})
+    columns, scale = law.at(slice(None), variance, people)
+    np.testing.assert_allclose(np.diff(columns.frequency), np.diff(np.log([0.3, one, one, 1.6 * one])), atol=1e-12)
+    # So per allele the faint one has the variance of one carrier under every law.
+    np.testing.assert_allclose(np.diff(scale - np.log(variance)), FREQUENCY_SLOPE[0] * np.diff(columns.frequency), atol=1e-12)
 
 
 def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
@@ -231,8 +242,8 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
     }
     lengths = np.where(structural, np.arange(count) + 50.0, 1.0)
     legends = {"tissue": ("brain", "liver", "skin", "gut")}
-    law = LawColumns.of(variance, np.zeros(count), structural, lengths, {}, annotations, legends)
-    names, columns = law.names, law.at(slice(None), variance)[0][:]
+    law = LawColumns.of(variance, 1000, np.zeros(count), structural, lengths, {}, annotations, legends)
+    names, columns = law.names, law.at(slice(None), variance, 1000)[0][:]
     # The liver is most common and no record is of the gut. What is missing in one annotation is missing in the others, and is said once.
     assert names == ("frequency", "SV", "SV length", "tissue brain", "tissue skin", "tissue missing", "distance", "distance missing", "coding")
     assert np.all(np.isfinite(columns))
@@ -244,18 +255,18 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
     np.testing.assert_allclose([law.means[place], law.spreads[place]], [np.nanmean(distance), np.nanstd(distance)])
     np.testing.assert_array_equal(np.delete(law.spreads, place), 1.0)
     np.testing.assert_allclose(of["coding"], (np.arange(count) == 1) - 1.0 / count)
-    in_megabases = LawColumns.of(variance, np.zeros(count), structural, lengths, {}, {**annotations, "distance": 1e-6 * distance}, legends)
-    np.testing.assert_allclose(in_megabases.at(slice(None), variance)[0][:], columns, atol=1e-12)
+    in_megabases = LawColumns.of(variance, 1000, np.zeros(count), structural, lengths, {}, {**annotations, "distance": 1e-6 * distance}, legends)
+    np.testing.assert_allclose(in_megabases.at(slice(None), variance, 1000)[0][:], columns, atol=1e-12)
     np.testing.assert_allclose(of["distance missing"], np.isnan(distance) - 3.0 / count)
     assert len(names) <= most_law_columns(annotations, {"tissue": ("brain", "liver", "skin", "gut")})
     # All levels and missing values that can be are there.
     some, legend = {name: annotations[name] for name in ("tissue", "distance")}, {"tissue": ("brain", "liver", "skin")}
     kinds = {"repeat": np.arange(count) == 4, "indel": np.isin(np.arange(count), (7, 8))}
-    assert len(LawColumns.of(variance, np.zeros(count), structural, lengths, kinds, some, legend).names) == most_law_columns(some, legend)
+    assert len(LawColumns.of(variance, 1000, np.zeros(count), structural, lengths, kinds, some, legend).names) == most_law_columns(some, legend)
     # A trait whose records lack a level or a missing value has their columns all the same.
     rows = np.array([0, 7, 10, 1, 4, 12])
-    np.testing.assert_array_equal(law.at(rows, variance[rows])[0][rows], columns[rows])
+    np.testing.assert_array_equal(law.at(rows, variance[rows], 1000)[0][rows], columns[rows])
     assert np.ptp(columns[rows, names.index("tissue missing")]) == 0.0
     # A cohort without structural variants has their two columns all the same, so that a number stands at the same place in every law.
-    law = LawColumns.of(variance, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {}, {})
+    law = LawColumns.of(variance, 1000, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {}, {})
     assert law.names == ("frequency", "SV", "SV length") and not law.others.any()

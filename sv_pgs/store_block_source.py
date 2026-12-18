@@ -291,7 +291,8 @@ processors this pass took 10.5 s at 512, 5.3 s at 2,048 and 3.4 s at 8,192."""
 
 PROBES = 32
 """The random columns for the sizes. A sum over all records of ||G e_j||^2 comes out with a relative standard error of at most
-sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). Only the start of the empirical Bayes reads it."""
+sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). More records don't make r large: G can have one eigenvalue far above
+the others, and with one column the sums over 262,144 records came out between .13 and 3.1 times those of 32. Only a fit's start reads them."""
 
 _EXACT, _ESTIMATE = float(np.finfo(np.float64).eps) / 2.0, float(np.finfo(np.float32).eps)
 """The relative errors a card's products are allowed: of the scores and copies, and of the sizes. The processors' are exact in both."""
@@ -341,9 +342,11 @@ def _copies(
     size = np.abs(projection)
     order = np.argsort(size, kind="stable")
     apart = np.diff(size[order]) > tolerance[order[1:]] + tolerance[order[:-1]]
-    for run in np.split(order, np.flatnonzero(apart) + 1):
+    borders = np.concatenate([[0], np.flatnonzero(apart) + 1, [order.size]])
+    several = np.flatnonzero(np.diff(borders) > 1)
+    for start, stop in zip(borders[several].tolist(), borders[several + 1].tolist()):
         firsts: list[int] = []
-        for record in np.sort(run).tolist() if run.shape[0] > 1 else ():
+        for record in np.sort(order[start:stop]).tolist():
             for first in firsts:
                 product = count * int(_product(codes.arrays, active[record], active[first], counted)) - int(sums[record]) * int(sums[first])
                 if product * product == int(variances[record]) * int(variances[first]):

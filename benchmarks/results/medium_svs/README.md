@@ -1,8 +1,29 @@
 # Why does the fit lose structural variants of medium strength?
 
-*The fits of this comparison have not been started. Everything on this page was written before any of them.*
+<!-- version -->
+*Made with 00588216 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
 
-**Answer.** Not known yet.
+*From "The question" to "What is expected" everything was written before the fits.*
+
+**Answer.** Mostly through the prior it learns: given the true prior, the same fit closes .93 (standard error .02) of the gap in r2 to the best possible score, and
+given only the SVs' own prior .68 (.05). Exact averaging under the learned prior closes .12 (.03). This is over all records of a trait; for the SVs of medium
+strength alone the split was never measured.
+
+## What was found
+
+The fits and their r2 are in `../error_profile/fits.tsv`, made with `a4c4258a` and `00588216`, all from before the package sampled measured traits. The gap is .078 (.007) in r2.
+
+| Made right | Traits | It closes, in r2 | Share of the gap | What was expected |
+|---|---|---|---|---|
+| the true prior instead of the learned one | 32 | .073 (.007) | .93 (.02) | .75 (.5 to 1) |
+| the exact posterior under the learned prior | 16 | .010 (.002) | .12 (.03) | .2 (0 to .4) |
+| the SVs' own prior given, the rest learned | 32 | .054 (.007) | .68 (.05) | .6 (.35 to .9) |
+| the exact posterior, learning SVs and others apart | 32 | .069 (.007) | .88 (.03) | .7 (.4 to 1) |
+
+- All four lie in the range that was written down before. Without the fits that didn't converge and the chains that differ, the shares are .93, .12, .70 and .87.
+- By rule 1 the prior is repaired first, as far as r2 can say. A class of the SVs' own is most of that repair, and 176 SVs are enough to learn it from. `../own_class` says how it is with fewer.
+- **Not measured:** what each score holds of the SVs that explain 3 to 30 times what one person's data can tell. Rule 1 asks for it as well, and rule 2 rests on it alone.
 
 ## The question
 
@@ -29,7 +50,7 @@ records with 176 SVs (the set `wide` of `benchmarks/prior_study`).
 
 At the commit of these fits `one_density` stands for the package's default prior, `full`, too: on these traits both came out the same to five decimals
 in r2. The default prior can give each class of variant its own density, but SVs aren't a class: a long deletion is in one class with all short ones
-(`../prior_sv_class`). In the default fits of these traits that converged, the classes' densities were tried and left off, and the annotations, of which
+(`prior_sv_class` at 6337da87). In the default fits of these traits that converged, the classes' densities were tried and left off, and the annotations, of which
 one is an SV's length, were never tried (`../prior_untried`).
 
 ## How it will be read
@@ -65,4 +86,14 @@ from. No other score of the table had been made for any of these traits.
 - What a real trait would gain. The signal here is about 60 times that of a real trait in this region, and the simulated people are mosaics of few
   haplotypes (`../ceilings` has what that does).
 
-The commands come with the results.
+## How to run it
+
+`benchmarks/prior_study/medium_svs.py` has the commands for the fits and the exact scores at its top. Its `shares` gives the table above:
+
+    uv run python -c "
+    from pathlib import Path
+    from benchmarks.prior_study.ceiling_tables import read
+    from benchmarks.prior_study.medium_svs import shares
+    for line in shares(read(Path('benchmarks/results/error_profile/fits.tsv')), []):
+        print(line['made_right'], *(line[name] for name in ('seeds', 'closed', 'closed_se', 'share', 'share_se')))"
+

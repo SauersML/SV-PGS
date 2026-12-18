@@ -1,0 +1,313 @@
+people	heritability	scenario	method	fits	lost	empty	converged	r2	slope	log_loss_saved	median_seconds	median_peak_gb
+10000	0.05	infinitesimal	bayesr	12	0	0		0.2707	1.053		390	1.7
+10000	0.05	infinitesimal	elastic	12	0	0		0.4245	1.128		7	1.7
+10000	0.05	infinitesimal	gvamp	12	0	1		0.1990	4.767		78	1.7
+10000	0.05	infinitesimal	lasso	12	0	0		0.2804	1.205		199	1.7
+10000	0.05	infinitesimal	ldpred2	12	0	0		0.3615	1.033		16	1.7
+10000	0.05	infinitesimal	megaprs	12	0	0		0.3945			8	1.7
+10000	0.05	infinitesimal	ridge	12	0	0		0.4315	1.047		53	4.9
+10000	0.05	infinitesimal	svpgs 0c139f4c	12	0	0	9	0.4129	1.515		73	0.6
+10000	0.05	infinitesimal_binary_0.1	bayesr	12	0	0		0.0002	0.000	-2.456498	270	1.7
+10000	0.05	infinitesimal_binary_0.1	elastic	12	0	0		0.0132	0.062	-0.231108	10	1.7
+10000	0.05	infinitesimal_binary_0.1	gvamp	12	0	0		0.0009	0.001	-3.210157	126	1.7
+10000	0.05	infinitesimal_binary_0.1	lasso	12	6	0		0.0001	0.020	-0.000366	inf	inf
+10000	0.05	infinitesimal_binary_0.1	ldpred2	12	0	10		0.0131	3.371	-0.003956	22	1.7
+10000	0.05	infinitesimal_binary_0.1	logistic_ridge	12	0	3		0.0188	0.479	0.000036	65	3.4
+10000	0.05	infinitesimal_binary_0.1	megaprs	12	0	0		0.0016			11	1.7
+10000	0.05	infinitesimal_binary_0.1	ridge	12	0	6		0.0184	1.017	-0.035102	50	4.9
+10000	0.05	infinitesimal_binary_0.1	svpgs 0c139f4c	12	0	0	0	0.0180	0.288	0.000378	276	0.6
+10000	0.05	infinitesimal_binary_1	bayesr	12	0	0		0.0019	0.013	-0.116868	307	1.7
+10000	0.05	infinitesimal_binary_1	elastic	12	0	0		0.0645	0.504	-0.072581	9	1.7
+10000	0.05	infinitesimal_binary_1	gvamp	12	0	0		0.0064	0.018	-0.150788	106	1.7
+10000	0.05	infinitesimal_binary_1	lasso	12	0	2		0.0135	1.202	0.000009	50	1.7
+10000	0.05	infinitesimal_binary_1	ldpred2	12	0	7		0.0604	13.780	0.000015	19	1.7
+10000	0.05	infinitesimal_binary_1	logistic_ridge	12	0	3		0.0832	1.019	0.000078	61	3.4
+10000	0.05	infinitesimal_binary_1	megaprs	12	0	0		0.0464			10	1.7
+10000	0.05	infinitesimal_binary_1	ridge	12	0	3		0.0836	1.045	0.000060	48	4.9
+10000	0.05	infinitesimal_binary_1	svpgs 0c139f4c	12	0	2	0	0.0684	1.391	0.000040	408	0.6
+10000	0.05	infinitesimal_binary_5	bayesr	12	0	0		0.0265	0.218	-0.005387	376	1.7
+10000	0.05	infinitesimal_binary_5	elastic	12	0	0		0.1570	1.128	0.000622	6	1.7
+10000	0.05	infinitesimal_binary_5	gvamp	12	0	0		0.0248	0.144	-0.007008	83	1.7
+10000	0.05	infinitesimal_binary_5	lasso	12	0	0		0.0624	1.493	0.000198	76	1.7
+10000	0.05	infinitesimal_binary_5	ldpred2	12	0	0		0.1508	4.423	0.000490	15	1.7
+10000	0.05	infinitesimal_binary_5	logistic_ridge	12	0	0		0.1881	2.427	0.000837	59	3.4
+10000	0.05	infinitesimal_binary_5	megaprs	12	0	0		0.1568			8	1.7
+10000	0.05	infinitesimal_binary_5	ridge	12	0	0		0.1878	1.967	0.000713	53	4.9
+10000	0.05	infinitesimal_binary_5	svpgs 0c139f4c	12	0	1	6	0.1588	1.582	0.000621	106	0.6
+10000	0.05	infinitesimal_binary_50	bayesr	12	0	0		0.2099	1.203	0.002866	387	1.7
+10000	0.05	infinitesimal_binary_50	elastic	12	0	0		0.3383	1.184	0.004147	7	1.7
+10000	0.05	infinitesimal_binary_50	gvamp	12	0	4		0.1717	7.517	0.000998	77	1.7
+10000	0.05	infinitesimal_binary_50	lasso	12	0	0		0.2204	1.211	0.003015	167	1.7
+10000	0.05	infinitesimal_binary_50	ldpred2	12	0	0		0.2940	1.066	0.003455	17	1.7
+10000	0.05	infinitesimal_binary_50	logistic_ridge	12	0	0		0.3575	1.044	0.005066	59	3.4
+10000	0.05	infinitesimal_binary_50	megaprs	12	0	0		0.3212			10	1.7
+10000	0.05	infinitesimal_binary_50	ridge	12	0	0		0.3576	1.067	0.004354	56	4.9
+10000	0.05	infinitesimal_binary_50	svpgs 0c139f4c	12	0	0	9	0.3355	1.507	0.004290	73	0.6
+10000	0.05	sparse	bayesr	12	0	0		0.6677	1.036		343	1.7
+10000	0.05	sparse	elastic	12	0	0		0.6938	1.040		8	1.7
+10000	0.05	sparse	gvamp	12	0	0		0.6511	1.348		73	1.7
+10000	0.05	sparse	lasso	12	0	0		0.6752	1.434		197	1.7
+10000	0.05	sparse	ldpred2	12	0	0		0.7319	1.118		13	1.7
+10000	0.05	sparse	megaprs	12	0	0		0.6912			8	1.7
+10000	0.05	sparse	ridge	12	0	0		0.3675	1.158		55	4.9
+10000	0.05	sparse	svpgs 0c139f4c	12	0	0	12	0.7139	1.012		62	0.6
+10000	0.05	sparse_binary_0.1	bayesr	12	0	0		0.0001	0.000	-2.467013	267	1.7
+10000	0.05	sparse_binary_0.1	elastic	12	0	0		0.0070	0.030	-0.189694	7	1.7
+10000	0.05	sparse_binary_0.1	gvamp	12	0	0		0.0003	0.001	-3.117315	121	1.7
+10000	0.05	sparse_binary_0.1	lasso	12	4	0		0.0000	0.012	-0.000441	3397	1.7
+10000	0.05	sparse_binary_0.1	ldpred2	12	0	12		0.0143		0.000000	15	1.7
+10000	0.05	sparse_binary_0.1	logistic_ridge	12	0	1		0.0190	0.865	-0.009196	61	3.4
+10000	0.05	sparse_binary_0.1	megaprs	12	0	0		0.0023			8	1.7
+10000	0.05	sparse_binary_0.1	ridge	12	0	3		0.0184	0.239	-0.000108	55	4.9
+10000	0.05	sparse_binary_0.1	svpgs 0c139f4c	12	2	0	0	0.0194	0.288	0.000632	351	0.6
+10000	0.05	sparse_binary_1	bayesr	12	0	0		0.0061	0.017	-0.149884	319	1.7
+10000	0.05	sparse_binary_1	elastic	12	0	0		0.0762	0.462	-0.019145	7	1.7
+10000	0.05	sparse_binary_1	gvamp	12	0	0		0.0092	0.017	-0.189657	89	1.7
+10000	0.05	sparse_binary_1	lasso	12	0	0		0.0293	0.771	-0.000000	54	1.7
+10000	0.05	sparse_binary_1	ldpred2	12	0	6		0.0649	4.467	-0.000094	18	1.7
+10000	0.05	sparse_binary_1	logistic_ridge	12	0	2		0.0820	1.065	0.000091	61	3.4
+10000	0.05	sparse_binary_1	megaprs	12	0	0		0.0653			10	1.7
+10000	0.05	sparse_binary_1	ridge	12	0	1		0.0806	2.140	0.000073	60	4.9
+10000	0.05	sparse_binary_1	svpgs 0c139f4c	12	0	2	1	0.1034	1.514	0.000099	282	0.6
+10000	0.05	sparse_binary_5	bayesr	12	0	0		0.1872	0.369	-0.002257	319	1.7
+10000	0.05	sparse_binary_5	elastic	12	0	0		0.3023	0.796	-0.019399	8	1.7
+10000	0.05	sparse_binary_5	gvamp	12	0	0		0.1273	0.270	-0.004783	71	1.7
+10000	0.05	sparse_binary_5	lasso	12	0	0		0.2259	1.719	0.001194	73	1.7
+10000	0.05	sparse_binary_5	ldpred2	12	0	0		0.3039	3.306	0.001244	14	1.7
+10000	0.05	sparse_binary_5	logistic_ridge	12	0	0		0.1753	1.251	0.001006	58	3.4
+10000	0.05	sparse_binary_5	megaprs	12	0	0		0.3170			9	1.7
+10000	0.05	sparse_binary_5	ridge	12	0	0		0.1749	1.312	0.000825	49	4.9
+10000	0.05	sparse_binary_5	svpgs 0c139f4c	12	0	0	10	0.3608	1.276	0.002121	75	0.6
+10000	0.05	sparse_binary_50	bayesr	12	0	0		0.5905	1.079	0.009260	389	1.7
+10000	0.05	sparse_binary_50	elastic	12	0	0		0.5900	1.097	0.008088	8	1.7
+10000	0.05	sparse_binary_50	gvamp	12	0	0		0.5876	1.568	0.008399	76	1.7
+10000	0.05	sparse_binary_50	lasso	12	0	0		0.5731	1.425	0.008514	145	1.7
+10000	0.05	sparse_binary_50	ldpred2	12	0	0		0.6545	1.169	0.009270	17	1.7
+10000	0.05	sparse_binary_50	logistic_ridge	12	0	0		0.3003	1.119	0.005025	64	3.4
+10000	0.05	sparse_binary_50	megaprs	12	0	0		0.6244			9	1.7
+10000	0.05	sparse_binary_50	ridge	12	0	0		0.3003	1.138	0.004376	56	4.9
+10000	0.05	sparse_binary_50	svpgs 0c139f4c	12	0	0	11	0.6435	1.007	0.010267	71	0.6
+10000	0.008	infinitesimal	bayesr	12	0	0		0.0611	0.988		382	1.7
+10000	0.008	infinitesimal	elastic	12	0	0		0.1430	0.803		6	1.7
+10000	0.008	infinitesimal	gvamp	12	0	7		0.0658	4.256		53	1.7
+10000	0.008	infinitesimal	lasso	12	0	0		0.0432	1.829		106	1.7
+10000	0.008	infinitesimal	ldpred2	12	0	0		0.1291	1.908		13	1.7
+10000	0.008	infinitesimal	megaprs	12	0	0		0.1285			7	1.7
+10000	0.008	infinitesimal	ridge	12	0	0		0.1680	1.859		50	4.9
+10000	0.008	infinitesimal	svpgs 0c139f4c	12	0	0	10	0.1600	3.808		27	0.6
+10000	0.008	infinitesimal_binary_0.1	bayesr	12	0	0		0.0000	-0.000	-2.403008	268	1.7
+10000	0.008	infinitesimal_binary_0.1	elastic	12	0	0		0.0015	0.010	-0.183774	7	1.7
+10000	0.008	infinitesimal_binary_0.1	gvamp	12	0	0		0.0001	0.000	-3.256808	100	1.7
+10000	0.008	infinitesimal_binary_0.1	lasso	12	5	0		-0.0000	-0.004	-0.000378	6434	1.7
+10000	0.008	infinitesimal_binary_0.1	ldpred2	12	0	11		0.0059	0.227	0.000000	17	1.7
+10000	0.008	infinitesimal_binary_0.1	logistic_ridge	12	0	5		0.0101	0.137	-0.000017	47	3.4
+10000	0.008	infinitesimal_binary_0.1	megaprs	12	0	0		0.0005			8	1.7
+10000	0.008	infinitesimal_binary_0.1	ridge	12	0	6		0.0102	0.126	-0.000698	57	4.9
+10000	0.008	infinitesimal_binary_0.1	svpgs 0c139f4c	12	1	1	1	0.0075	0.066	0.000300	250	0.6
+10000	0.008	infinitesimal_binary_1	bayesr	12	0	0		0.0002	0.001	-0.109868	339	1.7
+10000	0.008	infinitesimal_binary_1	elastic	12	0	0		0.0171	0.081	-0.001522	7	1.7
+10000	0.008	infinitesimal_binary_1	gvamp	12	0	0		0.0012	0.003	-0.151577	83	1.7
+10000	0.008	infinitesimal_binary_1	lasso	12	0	5		0.0004	0.090	-0.000030	41	1.7
+10000	0.008	infinitesimal_binary_1	ldpred2	12	0	0		0.0161	4.856	0.000001	14	1.7
+10000	0.008	infinitesimal_binary_1	logistic_ridge	12	0	6		0.0248	0.284	-0.000036	49	3.4
+10000	0.008	infinitesimal_binary_1	megaprs	12	0	0		0.0130			8	1.7
+10000	0.008	infinitesimal_binary_1	ridge	12	0	6		0.0248	0.445	-0.000040	40	4.9
+10000	0.008	infinitesimal_binary_1	svpgs 0c139f4c	12	0	4	0	0.0231	1.164	-0.000024	158	0.6
+10000	0.008	infinitesimal_binary_5	bayesr	12	0	0		0.0032	0.060	-0.004016	338	1.7
+10000	0.008	infinitesimal_binary_5	elastic	12	0	0		0.0330	0.304	-0.005304	6	1.7
+10000	0.008	infinitesimal_binary_5	gvamp	12	0	0		0.0027	0.027	-0.005651	69	1.7
+10000	0.008	infinitesimal_binary_5	lasso	12	0	5		0.0029	0.307	-0.000027	61	1.7
+10000	0.008	infinitesimal_binary_5	ldpred2	12	0	0		0.0367	3.214	0.000011	14	1.7
+10000	0.008	infinitesimal_binary_5	logistic_ridge	12	0	4		0.0465	1.186	0.000018	52	3.4
+10000	0.008	infinitesimal_binary_5	megaprs	12	0	0		0.0291			7	1.7
+10000	0.008	infinitesimal_binary_5	ridge	12	0	5		0.0464	0.920	0.000010	55	4.9
+10000	0.008	infinitesimal_binary_5	svpgs 0c139f4c	12	0	3	6	0.0364	0.941	0.000011	51	0.6
+10000	0.008	infinitesimal_binary_50	bayesr	12	0	0		0.0484	0.855	0.000089	370	1.7
+10000	0.008	infinitesimal_binary_50	elastic	12	0	0		0.1199	0.683	0.000151	6	1.7
+10000	0.008	infinitesimal_binary_50	gvamp	12	0	10		0.0619	16.615	0.000011	53	1.7
+10000	0.008	infinitesimal_binary_50	lasso	12	0	2		0.0435	1.451	0.000071	105	1.7
+10000	0.008	infinitesimal_binary_50	ldpred2	12	0	0		0.0984	1.427	0.000157	13	1.7
+10000	0.008	infinitesimal_binary_50	logistic_ridge	12	0	0		0.1306	1.773	0.000219	52	3.4
+10000	0.008	infinitesimal_binary_50	megaprs	12	0	0		0.0922			8	1.7
+10000	0.008	infinitesimal_binary_50	ridge	12	0	0		0.1306	1.830	0.000196	40	4.9
+10000	0.008	infinitesimal_binary_50	svpgs 0c139f4c	12	0	3	9	0.1111	1.399	0.000211	46	0.6
+10000	0.008	sparse	bayesr	12	0	0		0.2203	0.978		350	1.7
+10000	0.008	sparse	elastic	12	0	0		0.2091	0.907		6	1.7
+10000	0.008	sparse	gvamp	12	0	4		0.2114	3.583		57	1.7
+10000	0.008	sparse	lasso	12	0	1		0.1727	1.062		105	1.7
+10000	0.008	sparse	ldpred2	12	0	0		0.2723	1.749		13	1.7
+10000	0.008	sparse	megaprs	12	0	0		0.2388			7	1.7
+10000	0.008	sparse	ridge	12	0	3		0.1369	1.013		55	4.9
+10000	0.008	sparse	svpgs 0c139f4c	12	0	3	10	0.3051	1.178		48	0.6
+10000	0.008	sparse_binary_0.1	bayesr	12	0	0		0.0001	0.000	-2.587398	279	1.7
+10000	0.008	sparse_binary_0.1	elastic	12	0	0		0.0028	0.010	-0.051453	6	1.7
+10000	0.008	sparse_binary_0.1	gvamp	12	0	0		0.0001	0.000	-3.204383	95	1.7
+10000	0.008	sparse_binary_0.1	lasso	12	5	0		0.0001	0.003	-0.001779	5218	1.7
+10000	0.008	sparse_binary_0.1	ldpred2	12	0	11		0.0084	16.008	0.000000	14	1.7
+10000	0.008	sparse_binary_0.1	logistic_ridge	12	0	4		0.0096	0.167	-0.002162	51	3.4
+10000	0.008	sparse_binary_0.1	megaprs	12	0	0		0.0004			7	1.7
+10000	0.008	sparse_binary_0.1	ridge	12	0	5		0.0092	0.025	-0.000094	52	4.9
+10000	0.008	sparse_binary_0.1	svpgs 0c139f4c	12	2	0	0	0.0094	0.061	0.001204	229	0.6
+10000	0.008	sparse_binary_1	bayesr	12	0	0		0.0004	0.001	-0.151150	319	1.7
+10000	0.008	sparse_binary_1	elastic	12	0	0		0.0112	0.075	-0.020300	6	1.7
+10000	0.008	sparse_binary_1	gvamp	12	0	0		0.0013	0.002	-0.179690	79	1.7
+10000	0.008	sparse_binary_1	lasso	12	0	1		0.0004	0.022	-0.000076	39	1.7
+10000	0.008	sparse_binary_1	ldpred2	12	0	0		0.0131	5.530	-0.000071	13	1.7
+10000	0.008	sparse_binary_1	logistic_ridge	12	0	5		0.0211	0.298	-0.000019	48	3.4
+10000	0.008	sparse_binary_1	megaprs	12	0	0		0.0069			7	1.7
+10000	0.008	sparse_binary_1	ridge	12	0	4		0.0209	2.015	-0.000022	55	4.9
+10000	0.008	sparse_binary_1	svpgs 0c139f4c	12	0	3	0	0.0092	0.204	-0.000060	329	0.6
+10000	0.008	sparse_binary_5	bayesr	12	0	0		0.0042	0.032	-0.003484	325	1.7
+10000	0.008	sparse_binary_5	elastic	12	0	0		0.0511	0.277	-0.002814	6	1.7
+10000	0.008	sparse_binary_5	gvamp	12	0	0		0.0039	0.024	-0.005757	66	1.7
+10000	0.008	sparse_binary_5	lasso	12	0	3		0.0122	0.293	-0.000030	59	1.7
+10000	0.008	sparse_binary_5	ldpred2	12	0	0		0.0403	3.427	0.000025	12	1.7
+10000	0.008	sparse_binary_5	logistic_ridge	12	0	6		0.0437	0.416	-0.000017	50	3.4
+10000	0.008	sparse_binary_5	megaprs	12	0	0		0.0521			7	1.7
+10000	0.008	sparse_binary_5	ridge	12	0	6		0.0439	0.422	-0.000036	51	4.9
+10000	0.008	sparse_binary_5	svpgs 0c139f4c	12	0	4	6	0.0633	3.862	0.000026	52	0.6
+10000	0.008	sparse_binary_50	bayesr	12	0	0		0.1288	0.746	0.000275	385	1.7
+10000	0.008	sparse_binary_50	elastic	12	0	0		0.1531	0.672	0.000241	6	1.7
+10000	0.008	sparse_binary_50	gvamp	12	0	4		0.1460	8.064	0.000149	53	1.7
+10000	0.008	sparse_binary_50	lasso	12	0	1		0.0817	0.829	0.000166	100	1.7
+10000	0.008	sparse_binary_50	ldpred2	12	0	0		0.1717	1.478	0.000350	14	1.7
+10000	0.008	sparse_binary_50	logistic_ridge	12	0	3		0.1032	1.866	0.000233	58	3.4
+10000	0.008	sparse_binary_50	megaprs	12	0	0		0.2167			7	1.7
+10000	0.008	sparse_binary_50	ridge	12	0	3		0.1032	2.017	0.000179	53	4.9
+10000	0.008	sparse_binary_50	svpgs 0c139f4c	12	0	3	10	0.1953	0.906	0.000486	45	0.6
+30000	0.05	infinitesimal	elastic	10	0	0		0.6019	1.056		15	2.6
+30000	0.05	infinitesimal	gvamp	10	0	0		0.4120	1.328		165	2.6
+30000	0.05	infinitesimal	ldpred2	10	0	0		0.5381	0.974		19	2.6
+30000	0.05	infinitesimal	megaprs	10	0	0		0.5747			9	2.1
+30000	0.05	infinitesimal	ridge	10	0	0		0.6066	1.001		68	5.0
+30000	0.05	infinitesimal	svpgs 0c139f4c	10	0	0	3	0.5697	1.277		625	1.0
+30000	0.05	infinitesimal_binary_0.1	elastic	10	0	0		0.0282	0.111	-0.001013	16	2.0
+30000	0.05	infinitesimal_binary_0.1	gvamp	10	0	0		0.0035	0.004	-1.663811	282	2.0
+30000	0.05	infinitesimal_binary_0.1	ldpred2	10	0	10		0.0303		0.000000	21	2.1
+30000	0.05	infinitesimal_binary_0.1	logistic_ridge	10	0	4		0.0364	0.650	0.000002	297	5.6
+30000	0.05	infinitesimal_binary_0.1	megaprs	10	0	0		0.0107			9	2.1
+30000	0.05	infinitesimal_binary_0.1	ridge	10	0	5		0.0364	1.078	0.000007	63	5.0
+30000	0.05	infinitesimal_binary_0.1	svpgs 0c139f4c	10	0	5	5	0.0348	0.539	-0.000012	258	1.0
+30000	0.05	infinitesimal_binary_1	elastic	10	0	0		0.1072	0.606	-0.000384	14	2.0
+30000	0.05	infinitesimal_binary_1	gvamp	10	0	0		0.0180	0.086	-0.008220	171	2.0
+30000	0.05	infinitesimal_binary_1	ldpred2	10	0	0		0.1292	10.581	0.000059	18	2.1
+30000	0.05	infinitesimal_binary_1	logistic_ridge	10	0	0		0.1672	1.571	0.000222	355	5.6
+30000	0.05	infinitesimal_binary_1	megaprs	10	0	0		0.1085			8	2.1
+30000	0.05	infinitesimal_binary_1	ridge	10	0	0		0.1677	1.523	0.000184	63	5.0
+30000	0.05	infinitesimal_binary_1	svpgs 0c139f4c	10	0	0	1	0.1655	2.803	0.000170	369	1.0
+30000	0.05	infinitesimal_binary_5	elastic	10	0	0		0.3565	1.112	0.001434	12	2.0
+30000	0.05	infinitesimal_binary_5	gvamp	10	0	1		0.1088	1.769	0.000120	143	2.0
+30000	0.05	infinitesimal_binary_5	ldpred2	10	0	0		0.2997	1.112	0.001205	16	2.1
+30000	0.05	infinitesimal_binary_5	logistic_ridge	10	0	0		0.3567	1.072	0.001731	371	5.6
+30000	0.05	infinitesimal_binary_5	megaprs	10	0	0		0.3303			9	2.1
+30000	0.05	infinitesimal_binary_5	ridge	10	0	0		0.3562	1.079	0.001414	60	5.0
+30000	0.05	infinitesimal_binary_5	svpgs 0c139f4c	10	0	0	9	0.3462	1.630	0.001454	91	1.0
+30000	0.05	infinitesimal_binary_50	elastic	10	0	0		0.5264	1.090	0.005903	14	2.0
+30000	0.05	infinitesimal_binary_50	gvamp	10	0	0		0.3034	1.497	0.003771	155	2.0
+30000	0.05	infinitesimal_binary_50	ldpred2	10	0	0		0.4611	0.999	0.005174	17	2.1
+30000	0.05	infinitesimal_binary_50	logistic_ridge	10	0	0		0.5314	0.998	0.007455	380	5.6
+30000	0.05	infinitesimal_binary_50	megaprs	10	0	0		0.4954			9	2.1
+30000	0.05	infinitesimal_binary_50	ridge	10	0	0		0.5313	1.037	0.005867	64	5.0
+30000	0.05	infinitesimal_binary_50	svpgs 0c139f4c	10	0	0	3	0.4866	1.296	0.006482	456	1.0
+30000	0.05	sparse	elastic	10	0	0		0.8383	1.057		15	2.6
+30000	0.05	sparse	gvamp	10	0	0		0.8192	1.240		148	2.6
+30000	0.05	sparse	ldpred2	10	0	0		0.8742	1.058		12	2.6
+30000	0.05	sparse	megaprs	10	0	0		0.8045			8	2.1
+30000	0.05	sparse	ridge	10	0	0		0.5055	1.085		67	5.0
+30000	0.05	sparse	svpgs 0c139f4c	10	0	0	9	0.8843	1.042		100	1.0
+30000	0.05	sparse_binary_0.1	elastic	10	0	0		0.0178	0.069	-0.034361	12	2.0
+30000	0.05	sparse_binary_0.1	gvamp	10	0	0		0.0026	0.003	-1.571237	274	2.0
+30000	0.05	sparse_binary_0.1	ldpred2	10	0	7		0.0282	1.945	-0.000099	15	2.1
+30000	0.05	sparse_binary_0.1	logistic_ridge	10	0	2		0.0339	1.342	-0.000030	344	5.6
+30000	0.05	sparse_binary_0.1	megaprs	10	0	0		0.0101			7	2.1
+30000	0.05	sparse_binary_0.1	ridge	10	0	2		0.0330	0.668	-0.000038	62	5.0
+30000	0.05	sparse_binary_0.1	svpgs 0c139f4c	10	0	2	2	0.0440	0.502	-0.000025	397	1.0
+30000	0.05	sparse_binary_1	elastic	10	0	0		0.2741	0.610	-0.000456	12	2.0
+30000	0.05	sparse_binary_1	gvamp	10	0	0		0.0657	0.114	-0.014218	171	2.0
+30000	0.05	sparse_binary_1	ldpred2	10	0	1		0.2595	6.661	0.000289	14	2.1
+30000	0.05	sparse_binary_1	logistic_ridge	10	0	1		0.1507	2.655	0.000264	373	5.6
+30000	0.05	sparse_binary_1	megaprs	10	0	0		0.3065			8	2.1
+30000	0.05	sparse_binary_1	ridge	10	0	2		0.1496	1.934	0.000193	67	5.0
+30000	0.05	sparse_binary_1	svpgs 0c139f4c	10	0	0	6	0.3847	1.673	0.000592	284	1.0
+30000	0.05	sparse_binary_5	elastic	10	0	0		0.6131	1.016	0.002259	12	2.0
+30000	0.05	sparse_binary_5	gvamp	10	0	0		0.4699	0.848	0.001894	144	2.0
+30000	0.05	sparse_binary_5	ldpred2	10	0	0		0.6253	1.488	0.002244	13	2.1
+30000	0.05	sparse_binary_5	logistic_ridge	10	0	0		0.2713	1.082	0.001489	377	5.6
+30000	0.05	sparse_binary_5	megaprs	10	0	0		0.6096			8	2.1
+30000	0.05	sparse_binary_5	ridge	10	0	0		0.2698	1.116	0.000795	66	5.0
+30000	0.05	sparse_binary_5	svpgs 0c139f4c	10	0	0	8	0.6509	1.159	0.003274	141	1.0
+30000	0.05	sparse_binary_50	elastic	10	0	0		0.7655	1.066	0.009082	13	2.0
+30000	0.05	sparse_binary_50	gvamp	10	0	0		0.7704	1.273	0.010169	152	2.0
+30000	0.05	sparse_binary_50	ldpred2	10	0	0		0.8184	1.086	0.009728	12	2.1
+30000	0.05	sparse_binary_50	logistic_ridge	10	0	0		0.4296	1.029	0.006660	352	5.6
+30000	0.05	sparse_binary_50	megaprs	10	0	0		0.7658			8	2.1
+30000	0.05	sparse_binary_50	ridge	10	0	0		0.4296	1.063	0.005303	66	5.0
+30000	0.05	sparse_binary_50	svpgs 0c139f4c	10	0	0	10	0.8309	1.019	0.011691	121	1.0
+99999	0.05	infinitesimal	elastic	1	0	0		0.7546	1.015		34	7.9
+99999	0.05	infinitesimal	gvamp	1	0	0		0.6064	1.061		386	7.9
+99999	0.05	infinitesimal	ldpred2	1	0	0		0.6979	0.983		19	8.0
+99999	0.05	infinitesimal	megaprs	1	0	0		0.6919			14	6.3
+99999	0.05	infinitesimal	ridge	1	0	0		0.7560	0.987		56	8.0
+99999	0.05	infinitesimal	svpgs 0c139f4c	1	0	0	0	0.6465	0.999		1661	3.3
+99999	0.05	infinitesimal_binary_0.1	elastic	1	0	0		0.0129	0.035	-0.037127	30	3.1
+99999	0.05	infinitesimal_binary_0.1	gvamp	1	0	0		0.0039	0.012	-0.152724	354	3.1
+99999	0.05	infinitesimal_binary_0.1	ldpred2	1	0	0		0.0378	0.165	-0.000471	20	6.3
+99999	0.05	infinitesimal_binary_0.1	logistic_ridge	1	0	0		0.0692	0.916	0.000013	804	18.1
+99999	0.05	infinitesimal_binary_0.1	megaprs	1	0	0		0.0231			21	6.3
+99999	0.05	infinitesimal_binary_0.1	ridge	1	0	0		0.0618	0.360	-0.000039	56	6.6
+99999	0.05	infinitesimal_binary_0.1	svpgs 0c139f4c	1	1	0	0	0.0000			inf	inf
+99999	0.05	infinitesimal_binary_1	elastic	1	0	0		0.2129	0.713	0.000115	24	3.0
+99999	0.05	infinitesimal_binary_1	gvamp	1	0	0		0.0536	0.438	-0.000168	253	3.1
+99999	0.05	infinitesimal_binary_1	ldpred2	1	0	0		0.2375	0.718	0.000141	19	6.3
+99999	0.05	infinitesimal_binary_1	logistic_ridge	1	0	0		0.3264	1.088	0.000467	747	18.1
+99999	0.05	infinitesimal_binary_1	megaprs	1	0	0		0.1995			22	6.3
+99999	0.05	infinitesimal_binary_1	ridge	1	0	0		0.3268	0.949	0.000323	57	6.6
+99999	0.05	infinitesimal_binary_1	svpgs 0c139f4c	1	0	0	0	0.3054	1.601	0.000378	2046	3.1
+99999	0.05	infinitesimal_binary_5	elastic	1	0	0		0.5175	0.979	0.001260	26	3.1
+99999	0.05	infinitesimal_binary_5	gvamp	1	0	0		0.2652	0.945	0.001135	454	3.1
+99999	0.05	infinitesimal_binary_5	ldpred2	1	0	0		0.4391	0.882	0.001006	17	6.3
+99999	0.05	infinitesimal_binary_5	logistic_ridge	1	0	0		0.5165	0.988	0.002418	708	18.1
+99999	0.05	infinitesimal_binary_5	megaprs	1	0	0		0.4304			20	6.3
+99999	0.05	infinitesimal_binary_5	ridge	1	0	0		0.5193	0.952	0.001122	56	6.6
+99999	0.05	infinitesimal_binary_5	svpgs 0c139f4c	1	0	0	0	0.4505	1.202	0.002048	357	3.2
+99999	0.05	infinitesimal_binary_50	elastic	1	0	0		0.6921	1.018	0.004016	35	3.1
+99999	0.05	infinitesimal_binary_50	gvamp	1	0	0		0.5138	1.217	0.006700	513	3.1
+99999	0.05	infinitesimal_binary_50	ldpred2	1	0	0		0.6294	1.003	0.004366	19	6.3
+99999	0.05	infinitesimal_binary_50	logistic_ridge	1	0	0		0.6913	0.983	0.009393	638	18.1
+99999	0.05	infinitesimal_binary_50	megaprs	1	0	0		0.6384			24	6.3
+99999	0.05	infinitesimal_binary_50	ridge	1	0	0		0.6911	1.033	0.003949	88	6.6
+99999	0.05	infinitesimal_binary_50	svpgs 0c139f4c	1	0	0	0	0.6146	1.103	0.008273	1224	3.2
+99999	0.05	sparse	elastic	1	0	0		0.9356	0.946		51	7.9
+99999	0.05	sparse	gvamp	1	0	0		0.9361	1.038		372	7.9
+99999	0.05	sparse	ldpred2	1	0	0		0.9730	0.966		17	8.0
+99999	0.05	sparse	megaprs	1	0	0		0.7452			14	6.3
+99999	0.05	sparse	ridge	1	0	0		0.8652	0.992		56	8.0
+99999	0.05	sparse	svpgs 0c139f4c	1	0	0	0	0.9844	0.975		1215	3.3
+99999	0.05	sparse_binary_0.1	elastic	1	0	0		0.2731	0.446	-0.000535	23	3.1
+99999	0.05	sparse_binary_0.1	gvamp	1	0	0		0.0302	0.050	-0.081024	368	3.1
+99999	0.05	sparse_binary_0.1	ldpred2	1	0	0		0.3451	1.173	0.000088	22	6.3
+99999	0.05	sparse_binary_0.1	logistic_ridge	1	0	0		0.3280	1.314	0.000123	719	18.1
+99999	0.05	sparse_binary_0.1	megaprs	1	0	0		0.1250			14	6.3
+99999	0.05	sparse_binary_0.1	ridge	1	0	0		0.3195	1.161	0.000077	57	6.6
+99999	0.05	sparse_binary_0.1	svpgs 0c139f4c	1	0	0	0	0.4929	2.037	0.000146	917	3.2
+99999	0.05	sparse_binary_1	elastic	1	0	0		0.6863	0.823	0.000824	29	3.0
+99999	0.05	sparse_binary_1	gvamp	1	0	0		0.5459	0.681	0.000487	362	3.1
+99999	0.05	sparse_binary_1	ldpred2	1	0	0		0.7716	0.878	0.001054	15	6.3
+99999	0.05	sparse_binary_1	logistic_ridge	1	0	0		0.5749	0.989	0.001523	793	18.1
+99999	0.05	sparse_binary_1	megaprs	1	0	0		0.8180			13	6.3
+99999	0.05	sparse_binary_1	ridge	1	0	0		0.5745	0.965	0.001214	61	6.6
+99999	0.05	sparse_binary_1	svpgs 0c139f4c	1	0	0	1	0.8301	1.005	0.002190	531	3.1
+99999	0.05	sparse_binary_5	elastic	1	0	0		0.8666	0.968	0.005913	30	3.1
+99999	0.05	sparse_binary_5	gvamp	1	0	0		0.8581	1.179	0.006700	334	3.1
+99999	0.05	sparse_binary_5	ldpred2	1	0	0		0.9393	1.035	0.006934	13	6.3
+99999	0.05	sparse_binary_5	logistic_ridge	1	0	0		0.7147	1.010	0.005949	901	18.1
+99999	0.05	sparse_binary_5	megaprs	1	0	0		0.5880			13	6.3
+99999	0.05	sparse_binary_5	ridge	1	0	0		0.7149	1.018	0.005196	62	6.6
+99999	0.05	sparse_binary_5	svpgs 0c139f4c	1	0	0	1	0.9450	1.031	0.007853	279	3.2
+99999	0.05	sparse_binary_50	elastic	1	0	0		0.9484	1.050	0.021576	31	3.1
+99999	0.05	sparse_binary_50	gvamp	1	0	0		0.9136	1.139	0.021508	424	3.1
+99999	0.05	sparse_binary_50	ldpred2	1	0	0		0.9679	1.054	0.022026	16	6.3
+99999	0.05	sparse_binary_50	logistic_ridge	1	0	0		0.8237	0.989	0.019688	600	18.1
+99999	0.05	sparse_binary_50	megaprs	1	0	0		0.7166			14	6.3
+99999	0.05	sparse_binary_50	ridge	1	0	0		0.8239	1.052	0.018630	59	6.6
+99999	0.05	sparse_binary_50	svpgs 0c139f4c	1	0	0	0	0.9773	0.995	0.023429	1335	3.2

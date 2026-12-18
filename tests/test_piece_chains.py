@@ -3,25 +3,23 @@ from __future__ import annotations
 
 import tracemalloc
 from copy import deepcopy
-from dataclasses import replace
 from types import SimpleNamespace
 
 import numba
 import numpy as np
 import pytest
 
-from sv_pgs import piece_chains, piece_sweeps, visits
+from sv_pgs import exponentials, piece_chains, piece_sweeps, visits
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.covariates import Adjusted, shared_covariates
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes
-from sv_pgs.piece_sweeps import Part, Pieces, half_bytes
+from sv_pgs.piece_chains import Model, PieceChains, chains_bytes, explained_bytes
+from sv_pgs.piece_sweeps import PIECE, Pieces, half_bytes
 from sv_pgs.posterior_chains import _factor, rescaled
-from sv_pgs.shared_crosses import cross_bytes
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.visits import SUMS
-from tests.test_piece_sweeps import Source, made, part_of
+from sv_pgs.visits import SUMS, Law
+from tests.test_piece_sweeps import Source, made
 
 
 def linked_problem(seed: int, ancestry: bool = False, samples: int = 400) -> dict:
@@ -72,33 +70,46 @@ def exact(problem: dict) -> tuple[float, dict[str, np.ndarray]]:
     }
 
 
-def chains_over(problem: dict, parts: list, traits: list[int], adjusted: list[Adjusted] | None = None, source: Source | None = None, **options) -> PieceChains:
-    """The chains of each of ``parts``, all of one trait. Each trait number's covariates are its of ``adjusted``, or the problem's."""
-    names = [(trait, chain) for trait, part in zip(traits, parts, strict=True) for chain in range(len(part.pieces))]
-    covariates = [Adjusted.alone(problem["covariates"])] * len(traits) if adjusted is None else [adjusted[trait] for trait in sorted(traits)]
-    return PieceChains(source or Source(), problem["group"], problem["sign"], covariates, parts, names=np.array(names), **options)
+def model_of(problem: dict, number: int = 0, mean: np.ndarray | None = None) -> Model:
+    """The problem's model of this ``number``, which begins at the ``mean`` or without effects."""
+    law = Law(problem["log_density"][number], problem["grid"][number], problem["log_scale"][:, number], classes=problem["classes"].astype(np.uint8))
+    residual = problem["residuals"][number] - (0.0 if mean is None else problem["projected"][number] @ mean)
+    return Model(Adjusted.alone(problem["covariates"]), problem["masks"][number], residual, problem["factors"][number], problem["squares"][:, number], law, effect=mean)
 
 
-def adjusting(problem: dict, own: Adjusted, pieces: Pieces, count: int) -> Part:
-    """``count`` chains of the problem's first model as one that adjusts for ``own``."""
-    given = problem | dict(covariates=own.own, factors=[covariate_whitener(np, own.own * problem["masks"][0][:, None])])
-    return chains_of(replace(part_of(given, 0, pieces), columns=(own.columns,)), count)
+def adjusting(problem: dict, own: Adjusted) -> Model:
+    """The problem's first model as one that adjusts for ``own``."""
+    factor = covariate_whitener(np, own.own * problem["masks"][0][:, None])
+    return model_of(problem | {"factors": [factor]})._replace(adjusted=own)
+
+
+def chains_over(problem: dict, models: dict[int, tuple[Model, int]], source: Source | None = None, **options) -> PieceChains:
+    """So many chains of each trait's model, in the order in which these are named."""
+    names = np.array([(trait, chain) for trait, (_model, count) in models.items() for chain in range(count)])
+    given = {trait: model for trait, (model, _count) in models.items()}
+    return PieceChains(source or Source(), Pieces(problem["member_blocks"]), problem["group"], problem["sign"], given, names=names, **options)
+
+
+def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> list[np.ndarray]:
+    """``wanted``: chains, their noise and the pieces that move, None for all. Returns the residuals of each."""
+    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
+    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+        work.block(start, stop, tile, {}, {})
+    return work.answers()
 
 
 def read(chains: PieceChains, problem: dict, noise: np.ndarray, moving: list[int] | None = None) -> np.ndarray:
-    chains.begin(noise, moving)
-    for (start, _stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
-        chains.step(start, tile)
-    return chains.end()
+    residuals, = in_one_read(chains._source, problem, [(chains, noise, moving)])
+    return residuals
 
 
 @pytest.mark.parametrize("ancestry", [False, True])
 def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
     """Also where records are copies of each other or nearly so, with either sign, and where one doesn't vary. And the slopes are those of the evidence."""
     problem, count = linked_problem(1, ancestry), 16
-    pieces, noise = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], count)
-    assert pieces.members.tolist() == [0, 1, 2, 3, 4, 7, 5, 6]
-    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=range(count), passes=4, seed=5, numbers=2)
+    noise = np.repeat(problem["noise"], count)
+    assert Pieces(problem["member_blocks"]).members.tolist() == [0, 1, 2, 3, 4, 7, 5, 6]
+    chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=4, seed=5, numbers=2)
     # Two numbers that a law could be made of: how much more often the last two nodes come up, and one that widens the first and narrows the last.
     rates, stretches = np.array([[0.0, 1.0, 0.5], [-0.3, 0.0, 0.2]]), np.array([[0.0, 0.0, 0.0], [1.0, 0.0, -0.5]])
     chains.laws[0] = chains.laws[0]._replace(rates=rates, stretches=stretches)
@@ -106,7 +117,7 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-    assert chains.visits.tolist() == [[6_000] * 2] * count
+    assert chains.visits.tolist() == [6_000] * 8
     averages = chains.averages()
     of = dict(zip(SUMS, np.moveaxis(averages, 1, 0)))
     found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"], "shift": of["shift"]}
@@ -131,8 +142,8 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
 def test_the_overall_size_is_drawn_with_the_effects() -> None:
     """After every read all of a chain's effects and their variances go by a factor (``posterior_chains.rescaled``): the effects then have the posterior averaged over sizes."""
     problem, count = linked_problem(1), 16
-    pieces, noise, random = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], count), np.random.default_rng(3)
-    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=range(count), passes=2, seed=5)
+    noise, random = np.repeat(problem["noise"], count), np.random.default_rng(3)
+    chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=2, seed=5)
 
     def prior(size: float) -> float:
         return -0.5 * ((size - 1.0) / 1.2) ** 2
@@ -189,17 +200,16 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 def test_a_chain_never_holds_more_than_counted() -> None:
     """Neither while it is made nor in its reads. With many people and few records the people are all that matters; what doesn't grow with the chains goes with the difference, as long as both times
     there are enough of them to make the peak. Each number of chains is measured once before it counts: the room for a product's sums stays with the genotypes, whoever asked for it first, and is counted
-    there (``fit_memory.once_bytes``), kernels are compiled for some numbers of columns alone, and the source's tables are there afterwards. To make one takes room for every processor, which on many of
-    them is more than the chains have at any time."""
+    there (``fit_memory.once_bytes``), kernels are compiled for some numbers of columns alone, and the source's tables are there afterwards. To make one takes room for every processor, with
+    many of them more than the beginning of a read does."""
     samples, few, many, source = 20_000, 80, 160, Source()
     problem = linked_problem(1, samples=samples)
-    pieces = Pieces(problem["member_blocks"])
-    part = part_of(problem, 0, pieces)
+    model = model_of(problem)
 
     def most(count: int) -> tuple[int, int]:
         tracemalloc.start()
         try:
-            chains = chains_over(problem, [chains_of(part, count)], [0], source=source, sets=2 * np.arange(count) // count, passes=1, seed=1)
+            chains = chains_over(problem, {0: (model, count)}, source=source, sets=2 * np.arange(count) // count, passes=1, seed=1)
             made = tracemalloc.get_traced_memory()[1]
             for _read in range(2):
                 read(chains, problem, np.repeat(problem["noise"], count))
@@ -214,13 +224,21 @@ def test_a_chain_never_holds_more_than_counted() -> None:
     assert made <= whole <= 1.001 * counted <= 1.05 * whole
 
 
-def test_what_a_trait_s_chains_have_in_common_is_counted_once() -> None:
-    problem = made(3)
-    pieces = Pieces(problem["member_blocks"])
-    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 3)], [0], sets=range(3), passes=1, seed=1)
-    state = chains._models
-    common = {id(own): own.nbytes for own in (*state.held, *state.classes, *state.log_scale, *state.squares, chains._rows, chains._signs, chains.laws[0].log_scale)}
-    assert common_bytes(pieces.members.size) == sum(common.values())
+def test_a_trait_s_chains_keep_nothing_by_record_but_their_effects() -> None:
+    """All else is the fit's own: the model's arrays, the records' columns and their signs."""
+    records = 200_000
+    problem = dict(
+        member_blocks=[np.arange(records)], group=np.arange(records), sign=np.ones(records), covariates=np.ones((4, 1)), masks=np.ones((1, 4)), residuals=np.zeros((1, 4)), factors=[np.full((1, 1), 0.5)],
+        squares=np.full((records, 1), 4.0), classes=np.zeros(records, dtype=np.int64), grid=np.zeros((1, 1, 1)), log_density=np.zeros((1, 1, 1)), log_scale=np.zeros((records, 1)),
+    )
+    model, pieces, names = model_of(problem), Pieces(problem["member_blocks"]), np.array([(0, 0), (0, 1)])
+    tracemalloc.start()
+    try:
+        chains = PieceChains(Source(), pieces, problem["group"], problem["sign"], {0: model}, names=names, sets=[0, 0], passes=1, seed=1)
+        held = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+    assert chains.effect.nbytes <= held < chains.effect.nbytes + records
 
 
 def named(row: np.ndarray) -> np.ndarray:
@@ -240,52 +258,51 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     training = np.column_stack([np.ones((samples, 2), dtype=bool), side > 0.0])
     adjusted = [own for own, _coefficients in shared_covariates(covariates, np.array([[True, True], [True, False], [True, True]]), training)]
     problem = dict(
-        tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24)], bounds=[(0, 4)], group=np.arange(4), sign=np.ones(4), classes=np.zeros(4, dtype=np.int64), covariates=covariates,
+        tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24)], bounds=[(0, 4)], member_blocks=[np.arange(4)], group=np.arange(4), sign=np.ones(4), classes=np.zeros(4, dtype=np.int64), covariates=covariates,
         masks=np.ones((1, samples)), residuals=rng.standard_normal((1, samples)), grid=np.zeros((1, 1, 1)), log_density=np.zeros((1, 1, 1)), log_scale=np.zeros((4, 1)),
         squares=np.full((4, 1), float(samples)),
     )
-    pieces, parts = Pieces([np.arange(4)]), []
-    for own, people in zip(adjusted, training.T, strict=True):
-        parts.append(adjusting(problem | dict(masks=people[None].astype(np.float64), residuals=problem["residuals"] * people), own, pieces, 1))
+    models = [
+        adjusting(problem | dict(masks=people[None].astype(np.float64), residuals=problem["residuals"] * people), own) for own, people in zip(adjusted, training.T, strict=True)
+    ]
     wanted = [{(2, 3)}, {(0, 1), (0, 2), (0, 3), (1, 2), (1, 3)}, {(2, 3)}]
     beside_ancestry = 1.0 - np.corrcoef(side, codes)[0, 1:] ** 2
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
-        chains = chains_over(problem, [parts[trait] for trait in traits], traits, adjusted, sets=range(len(traits)), passes=1, seed=1)
+        chains = chains_over(problem, {trait: (models[trait], 1) for trait in traits}, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(chains._common.weighed) == len(traits) and len({id(own.tables) for own in chains._common.weighed}) == len({trait == 2 for trait in traits})
+        assert len(set(chains._by_trait)) == len(traits) and len({id(own.tables) for own in chains._by_trait}) == len({trait == 2 for trait in traits})
         for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
-            (linked, _ends, (partners,)), = own.links.values()
+            (linked, partners), = own.links.values()
             assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes)
             pairs = {(int(j), int(i)) for j in linked for i in named(partners[j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
 
 
-def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray, count: int) -> tuple[list[Adjusted], list[dict], list[Part]]:
-    """Eight records in one piece, and ``count`` chains for each trait, in which people have its column of ``weights``. A record that these don't vary at has a square of 0, as the package has it."""
+def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray) -> tuple[list[dict], list[Model]]:
+    """Eight records in one piece, and for each trait, in which people have its column of ``weights``, the problem and its model. A record that these don't vary at has a square of 0, as the package has it."""
     middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.ones((codes.shape[1], 1))
     adjusted = [own for own, _coefficients in shared_covariates(covariates, np.ones((weights.shape[1], 1), dtype=bool), weights > 0.0)]
-    records, pieces, problems, parts = (codes.T - middle) / scale, Pieces([np.arange(8)]), [], []
+    records, problems = (codes.T - middle) / scale, []
     for own, root in zip(adjusted, np.sqrt(weights.T), strict=True):
         basis = own.own * root[:, None] @ covariate_whitener(np, own.own * root[:, None])
         design, residual = (values - basis @ (basis.T @ values) for values in (records * root[:, None], outcome * root))
         left, whole = np.sum(design**2, axis=0), np.sum((records * root[:, None]) ** 2, axis=0)
         problems.append(dict(
-            tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24)], bounds=[(0, 8)], group=np.arange(8), sign=np.ones(8), classes=np.zeros(8, dtype=np.int64), covariates=covariates,
+            tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24)], bounds=[(0, 8)], member_blocks=[np.arange(8)], group=np.arange(8), sign=np.ones(8), classes=np.zeros(8, dtype=np.int64), covariates=covariates,
             masks=root[None], projected=[design], residuals=residual[None], grid=np.log([[[1e-4, 1e-2, 0.2]]]), log_density=np.log([[[0.7, 0.2, 0.1]]]),
             log_scale=np.zeros((8, 1)), squares=np.where(left > codes.shape[1] * np.finfo(np.float64).eps * whole, left, 0.0)[:, None], noise=np.array([1.0]),
         ))
-        parts.append(adjusting(problems[-1], own, pieces, count))
-    return adjusted, problems, parts
+    return problems, [adjusting(problem, own) for problem, own in zip(problems, adjusted, strict=True)]
 
 
-def have_their_posteriors(adjusted: list[Adjusted], problems: list[dict], parts: list[Part], count: int) -> None:
+def have_their_posteriors(problems: list[dict], models: list[Model], count: int) -> None:
     """The traits' chains beside each other have the exact mean and second moment of every effect, within their own error, which is small."""
-    chains = chains_over(problems[0], parts, list(range(len(parts))), adjusted, sets=range(len(parts) * count), passes=4, seed=5)
+    chains = chains_over(problems[0], {trait: (model, count) for trait, model in enumerate(models)}, sets=range(len(models) * count), passes=4, seed=5)
     for turn in range(450):
         if turn == 50:
             chains.restart()
-        read(chains, problems[0], np.ones(len(parts) * count))
+        read(chains, problems[0], np.ones(len(models) * count))
     of = dict(zip(SUMS, np.moveaxis(chains.averages(), 1, 0)))
     found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"]}
     for trait, problem in enumerate(problems):
@@ -307,7 +324,22 @@ def test_a_trait_goes_by_the_links_among_its_own_people() -> None:
         codes[copy] = np.where(quarter & (rng.random(samples) < 0.95), way * codes[0], codes[copy])
     outcome = (codes.T - codes.mean(axis=1)) / codes.std(axis=1) @ np.array([0.3, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0])
     outcome += rng.standard_normal(samples)
-    have_their_posteriors(*in_part(codes, outcome, np.column_stack([quarter, np.ones(samples), np.where(quarter, 1.0, 0.02)]), count), count)
+    have_their_posteriors(*in_part(codes, outcome, np.column_stack([quarter, np.ones(samples), np.where(quarter, 1.0, 0.02)])), count)
+
+
+def test_two_records_that_are_the_same_have_half_of_the_effect_each() -> None:
+    """Also where nothing else in their piece is linked, so that all trades are between these two. One counts the other allele, and effects are so rare that without trades a chain never brings
+    theirs from one to the other."""
+    rng, samples = np.random.default_rng(4), 1_600
+    codes = rng.integers(-60, 61, (8, samples)).astype(np.int8)
+    codes[1] = -codes[0]
+    outcome = 0.3 * (codes[0] - codes[0].mean()) / codes[0].std() + rng.standard_normal(samples)
+    (problem,), (model,) = in_part(codes, outcome, np.ones((samples, 1)))
+    rare = dict(grid=np.log([[[1e-8, 1e-2, 0.2]]]), log_density=np.log([[[1.0 - 2e-6, 1e-6, 1e-6]]]))
+    law = model.law._replace(grid=rare["grid"][0], log_density=rare["log_density"][0])
+    mean = exact(problem | rare)[1]["mean"]
+    assert mean[0] > 0.1 and abs(mean[0] + mean[1]) < 1e-6
+    have_their_posteriors([problem | rare], [model._replace(law=law)], 12)
 
 
 def test_a_trait_s_chains_have_the_same_bits_whether_its_tables_stay_or_are_made_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -315,15 +347,15 @@ def test_a_trait_s_chains_have_the_same_bits_whether_its_tables_stay_or_are_made
     rng, samples, again = np.random.default_rng(11), 1_600, list[tuple[str, int]]()
     quarter, codes = np.arange(samples) % 4 == 0, rng.integers(-60, 61, (8, samples)).astype(np.int8)
     codes[1] = np.where(rng.random(samples) < 0.8, codes[0], codes[1])
-    outcome, everybody_s, own = 0.01 * codes[0] + rng.standard_normal(samples), cross_bytes(8, samples), half_bytes(8)
-    adjusted, problems, parts = in_part(codes, outcome, np.column_stack([~quarter, quarter, rng.uniform(0.2, 1.0, samples)]), 2)
+    outcome, own = 0.01 * codes[0] + rng.standard_normal(samples), half_bytes(8)
+    problems, models = in_part(codes, outcome, np.column_stack([~quarter, quarter, rng.uniform(0.2, 1.0, samples)]))
     monkeypatch.setattr(piece_chains, "timing", lambda phase, _seconds, pieces: again.append((phase, pieces)))
 
     def run(room: int, taken: bool) -> PieceChains:
-        """With room for the tables of so many traits beside everybody's products, which somebody else may have ``taken`` after the first read."""
-        broker = MemoryBroker({HOST: everybody_s + room * own})
+        """With room for the tables of so many traits, which somebody else may have ``taken`` after the first read."""
+        broker = MemoryBroker({HOST: room * own})
         monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
-        chains = chains_over(problems[0], parts, [0, 1, 2], adjusted, sets=range(6), passes=2, seed=3)
+        chains = chains_over(problems[0], {trait: (model, 2) for trait, model in enumerate(models)}, sets=range(6), passes=2, seed=3)
         for turn in range(3):
             if taken and turn == 1:
                 broker.reserve(HOST, room * own, "something that a fit can't do without")
@@ -347,9 +379,9 @@ def test_records_that_none_of_a_trait_s_people_carries_leave_its_posterior_alone
     codes[6] = np.where(np.isin(np.arange(samples), [1, 2, 3, 5, 6, 7]), 0, -60)
     outcome = (codes.T - codes.mean(axis=1)) / codes.std(axis=1) @ np.array([0.3, 0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0])
     outcome += rng.standard_normal(samples)
-    adjusted, problems, parts = in_part(codes, outcome, quarter[:, None].astype(np.float64), count)
+    problems, models = in_part(codes, outcome, quarter[:, None].astype(np.float64))
     assert problems[0]["squares"][[5, 6], 0].tolist() == [0.0, 0.0] and np.all(problems[0]["squares"][[0, 1, 2, 3, 4, 7], 0] > 0.0)
-    have_their_posteriors(adjusted, problems, parts, count)
+    have_their_posteriors(problems, models, count)
 
 
 def ancestry_problem(seed: int, samples: int = 400) -> dict:
@@ -386,8 +418,7 @@ def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_lea
         joined = [np.concatenate([getattr(tile.host_codes, name) for tile in problem["tiles"]]) for name in ("means", "scales")]
         codes = np.rint(problem["records"] * problem["sign"] * joined[1] + joined[0]).T.astype(np.int8)
         problem |= {"tiles": [CodeBlockTile(codes, *joined, np, 1 << 24)], "bounds": [(0, 8)], "member_blocks": [np.arange(8)]}
-    pieces = Pieces(problem["member_blocks"])
-    chains = chains_over(problem, [chains_of(part_of(problem, model, pieces), count) for model in range(2)], [0, 1], sets=range(2 * count), passes=4, seed=7)
+    chains = chains_over(problem, {trait: (model_of(problem, trait), count) for trait in range(2)}, sets=range(2 * count), passes=4, seed=7)
     noise, scores = np.repeat(problem["noise"], count), problem["records"][:50]
     squares, means = np.zeros((2 * count, 50)), np.zeros((2 * count, 50))
     for turn in range(1_300):
@@ -420,11 +451,9 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     """From the means a chain starts at, with people's weights, and with covariates that its table knows nothing of."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
     problem = made(12)
-    pieces, rng, parts = Pieces(problem["member_blocks"]), np.random.default_rng(13), []
-    for model in range(3):
-        mean = rng.normal(0.0, 0.1, problem["group"].size)
-        parts.append(chains_of(part_of(problem, model, pieces, mean, problem["residuals"][model] - problem["projected"][model] @ mean), 2))
-    chains, models = chains_over(problem, parts, [0, 1, 2], sets=range(6), passes=3, seed=1), np.repeat(np.arange(3), 2)
+    pieces, rng = Pieces(problem["member_blocks"]), np.random.default_rng(13)
+    begun = {trait: (model_of(problem, trait, rng.normal(0.0, 0.1, problem["group"].size)), 2) for trait in range(3)}
+    chains, models = chains_over(problem, begun, sets=range(6), passes=3, seed=1), np.repeat(np.arange(3), 2)
     for _turn in range(2):
         assert_residuals(problem, models, chains, read(chains, problem, problem["noise"][models]))
     assert not np.array_equal(chains.effect[0], chains.effect[1])
@@ -456,12 +485,11 @@ def assert_same(chains: PieceChains, others: PieceChains, these: slice = slice(N
 def test_a_trait_s_chains_have_the_same_bits_whatever_stands_beside_them_and_on_any_number_of_threads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
     problem, workers = made(14, samples=2_500), numba.get_num_threads()
-    pieces = Pieces(problem["member_blocks"])
 
     def run(counts: dict[int, int]) -> PieceChains:
         """So many chains of each trait."""
         total = sum(counts.values())
-        chains = chains_over(problem, [chains_of(part_of(problem, trait, pieces), count) for trait, count in counts.items()], list(counts), sets=range(total), passes=2, seed=3)
+        chains = chains_over(problem, {trait: (model_of(problem, trait), count) for trait, count in counts.items()}, sets=range(total), passes=2, seed=3)
         for _turn in range(2):
             read(chains, problem, np.repeat(problem["noise"][list(counts)], list(counts.values())))
         return chains
@@ -482,24 +510,14 @@ def test_a_trait_s_chains_have_the_same_bits_beside_one_with_more_covariates() -
     covariates = np.column_stack([np.ones(samples), rng.standard_normal((samples, 70))])
     chosen = np.stack([np.arange(71) < 37, np.ones(71, dtype=bool)])
     adjusted = [own for own, _coefficients in shared_covariates(covariates, chosen, np.ones((samples, 2), dtype=bool))]
-    pieces = Pieces(problem["member_blocks"])
 
     def run(traits: list[int]) -> PieceChains:
-        parts = [adjusting(problem, adjusted[trait], pieces, 3) for trait in traits]
-        chains = chains_over(problem, parts, traits, adjusted, sets=range(3 * len(traits)), passes=2, seed=9)
+        chains = chains_over(problem, {trait: (adjusting(problem, adjusted[trait]), 3) for trait in traits}, sets=range(3 * len(traits)), passes=2, seed=9)
         for _turn in range(2):
             read(chains, problem, np.repeat(problem["noise"], 3 * len(traits)))
         return chains
 
     assert_same(run([0]), run([0, 1]), those=slice(0, 3))
-
-
-def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> None:
-    """``wanted``: chains, their noise and the pieces that move."""
-    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
-    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
-        work.block(start, stop, tile, {}, {})
-    work.answers()
 
 
 def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each_has_alone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -510,13 +528,13 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
     numbers = list(range(len(pieces.bounds) - 1))
     moving = [[None, None, numbers[::2]], [numbers[1:], None, None], [None, None, None]]
 
-    def launch(kernel, products, *arguments):
+    def launch(kernel, first, *arguments):
         if kernel is piece_chains.draw:
-            drawn.append(products.shape[1])
-        return launched(kernel, products, *arguments)
+            drawn.append(first.size)  # the chains
+        return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
-        return chains_over(problem, [chains_of(part_of(problem, trait, pieces), counts[trait])], [trait], source=source, sets=range(counts[trait]), passes=passes, seed=3)
+        return chains_over(problem, {trait: (model_of(problem, trait), counts[trait])}, source=source, sets=range(counts[trait]), passes=passes, seed=3)
 
     def noise(trait: int) -> np.ndarray:
         return np.full(counts[trait], problem["noise"][trait])
@@ -553,10 +571,10 @@ def test_fits_with_other_covariates_and_people_have_their_own_bits_in_one_set() 
     samples = problem["covariates"].shape[0]
     covariates = np.column_stack([np.ones(samples), rng.standard_normal((samples, 70))])
     adjusted = [own for own, _coefficients in shared_covariates(covariates, np.stack([np.arange(71) < 37, np.ones(71, dtype=bool)]), np.ones((samples, 2), dtype=bool))]
-    pieces, noise = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], 3)
+    noise = np.repeat(problem["noise"], 3)
 
     def begun(trait: int, source: Source) -> PieceChains:
-        return chains_over(problem, [adjusting(problem, adjusted[trait], pieces, 3)], [trait], {trait: adjusted[trait]}, source=source, sets=range(3), passes=2, seed=9)
+        return chains_over(problem, {trait: (adjusting(problem, adjusted[trait]), 3)}, source=source, sets=range(3), passes=2, seed=9)
 
     alone, source = [begun(trait, Source()) for trait in range(2)], Source()
     together = [begun(trait, source) for trait in range(2)]
@@ -586,7 +604,7 @@ def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypat
     """Two fits have no memory left in the middle of moving a piece. Each then reads by itself, and has the bits of a fit whose reads all went well."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 3)
     problem, moved, launched = linked_problem(3), list[int](), piece_sweeps.launch
-    pieces, noise = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], 4)
+    noise = np.repeat(problem["noise"], 4)
 
     def launch(kernel, image, *arguments):
         if kernel is piece_sweeps._move:
@@ -596,7 +614,7 @@ def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypat
         return launched(kernel, image, *arguments)
 
     def reading(source: Source, trait: int) -> PieceChains:
-        chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 4)], [trait], source=source, sets=[0, 0, 1, 1], passes=2, seed=5)
+        chains = chains_over(problem, {trait: (model_of(problem), 4)}, source=source, sets=[0, 0, 1, 1], passes=2, seed=5)
         for _turn in range(3):
             chains.read(noise)
         return chains
@@ -614,13 +632,10 @@ def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypat
 def test_a_chance_to_act_is_a_weight_of_the_nodes_that_do() -> None:
     """The same law with a class for every member, whose nodes have the chance in their weights."""
     problem, chance, acts = linked_problem(3), np.linspace(0.05, 0.9, 8), np.array([False, True, True])
-    pieces, options = Pieces(problem["member_blocks"]), {"sets": range(3), "passes": 3, "seed": 7}
-    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 3)], [0], **options)
-    chains.laws[0] = chains.laws[0]._replace(acting=chance, acts=acts)
-    own = problem["log_density"][:, problem["classes"]] + np.where(acts, np.log(chance)[:, None], np.log1p(-chance)[:, None])
-    other = chains_over(
-        problem, [chains_of(part_of(problem | {"classes": np.arange(8), "log_density": own, "grid": problem["grid"][:, problem["classes"]]}, 0, pieces), 3)], [0], **options,
-    )
+    model, options = model_of(problem), {"sets": range(3), "passes": 3, "seed": 7}
+    own = problem["log_density"][0, problem["classes"]] + np.where(acts, np.log(chance)[:, None], np.log1p(-chance)[:, None])
+    laws = model.law._replace(acting=chance, acts=acts), model.law._replace(log_density=own, grid=problem["grid"][0, problem["classes"]], classes=np.arange(8, dtype=np.uint8))
+    chains, other = (chains_over(problem, {0: (model._replace(law=law), 3)}, **options) for law in laws)
     for _turn in range(5):
         for each in (chains, other):
             read(each, problem, np.repeat(problem["noise"], 3))
@@ -630,8 +645,8 @@ def test_a_chance_to_act_is_a_weight_of_the_nodes_that_do() -> None:
 def test_chains_go_on_elsewhere_to_the_bit() -> None:
     """Also after all effects have changed their size, which is then in the law as well as in the chains."""
     problem = made(16)
-    pieces, noise, factors = Pieces(problem["member_blocks"]), np.full(3, problem["noise"][2]), np.full(3, 1.25)
-    here, there, plain = (chains_over(problem, [chains_of(part_of(problem, 2, pieces), 3)], [2], sets=range(3), passes=2, seed=6) for _place in range(3))
+    noise, factors = np.full(3, problem["noise"][2]), np.full(3, 1.25)
+    here, there, plain = (chains_over(problem, {2: (model_of(problem, 2), 3)}, sets=range(3), passes=2, seed=6) for _place in range(3))
     for _turn in range(2):
         read(here, problem, noise)
     here.resize(factors, problem["residuals"][[2]])
@@ -645,10 +660,83 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
     np.testing.assert_array_equal(here.effect, plain.effect)
 
 
+def long_problem(seed: int, samples: int = 300, members: int = 1_500) -> dict:
+    """One block of more records than a piece has, under a normal law. The two on either side of the first piece's end are nearly the same, and one of them acts."""
+    rng = np.random.default_rng(seed)
+    codes = rng.integers(-60, 61, (members, samples)).astype(np.int8)
+    codes[PIECE] = np.where(rng.random(samples) < 0.97, codes[PIECE - 1], codes[PIECE])
+    middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.ones((samples, 1))
+    design = (codes.T - middle) / scale
+    outcome = 0.5 * design[:, PIECE - 1] + rng.standard_normal(samples)
+    return dict(
+        tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 26)], bounds=[(0, members)], member_blocks=[np.arange(members)], group=np.arange(members), sign=np.ones(members),
+        classes=np.zeros(members, dtype=np.int64), covariates=covariates, masks=np.ones((1, samples)), factors=[covariate_whitener(np, covariates)], projected=[design],
+        residuals=(outcome - outcome.mean())[None], grid=np.full((1, 1, 1), np.log(0.5 / members)), log_density=np.zeros((1, 1, 1)), log_scale=np.zeros((members, 1)),
+        squares=np.sum(design**2, axis=0)[:, None], noise=np.array([1.0]),
+    )
+
+
+def test_reads_that_take_turns_between_layouts_have_the_posterior_s_means() -> None:
+    """Each record's rows, sign and table are those of its piece, wherever that ends: the residuals say so to the digits of single precision."""
+    problem, count, passes = long_problem(21), 16, 5
+    noise, chains = np.ones(count), chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=passes, seed=5, layouts=2)
+    assert [own.pieces.bounds.tolist() for own in chains._layouts] == [[0, PIECE, 1_500], [0, PIECE // 2, 1_500]]
+    for turn in range(50):
+        if turn == 10:
+            chains.restart()
+        read(chains, problem, noise)
+    assert chains.visits.tolist() == [40 * passes] * 1_500
+    design, outcome = problem["projected"][0], problem["residuals"][0]
+    np.testing.assert_allclose(chains.residuals(), outcome - chains.effect @ design.T, atol=1e-4)
+    wanted = design.T @ np.linalg.solve(design @ design.T + 1_500 / 0.5 * np.eye(outcome.size), outcome)
+    found = chains.averages()[:, SUMS.index("mean")]
+    apart = (found.mean(axis=0) - wanted) / (found.std(axis=0, ddof=1) / np.sqrt(count))
+    # A share of t with 15 degrees of freedom, whose variance is 15 / 13.
+    assert 0.8 < np.mean(apart**2) < 1.6 and np.max(np.abs(apart)) < 8.0, (np.mean(apart**2), np.max(np.abs(apart)))
+
+
+def test_chains_go_on_elsewhere_in_the_layout_whose_turn_it_is() -> None:
+    problem = long_problem(22)
+    noise = np.ones(3)
+    plain, here, there = (chains_over(problem, {0: (model_of(problem), 3)}, sets=range(3), passes=2, seed=6, layouts=layouts) for layouts in (1, 2, 2))
+    for chains in (plain, here):
+        read(chains, problem, noise)
+    assert_same(plain, here)
+    there.go_on(**here.held())
+    for chains in (plain, here, there):
+        read(chains, problem, noise)
+    assert_same(here, there)
+    assert not np.array_equal(plain.effect, here.effect)
+    # A read of some pieces means the first layout's, whichever read it is.
+    read(here, problem, noise)
+    before = here.effect.copy()
+    read(here, problem, noise, [1])
+    np.testing.assert_array_equal(here.effect[:, :PIECE], before[:, :PIECE])
+    assert np.all(here.effect[:, PIECE:] != before[:, PIECE:])
+
+
+def test_a_layout_is_made_once_and_only_where_a_block_is_longer_than_a_piece() -> None:
+    problem, source, options = long_problem(23), Source(), {"sets": range(2), "passes": 1, "seed": 7}
+    one, two = (chains_over(problem, {0: (model_of(problem), 2)}, source, layouts=layouts, **options) for layouts in (1, 2))
+    for chains in (one, two):
+        read(chains, problem, np.ones(2))
+    first, second = two._layouts
+    assert first.by_trait == one.weighed and second.by_trait == [None] and [own.pieces.bounds[1] for own in (first, second)] == [PIECE, PIECE // 2]
+    read(two, problem, np.ones(2))
+    made_there, = second.by_trait
+    for _read in range(2):
+        read(two, problem, np.ones(2))
+    assert two._by_trait == [made_there] and len(made_there.links) == 2 and first.by_trait == one.weighed
+    short = made(16)
+    chains = chains_over(short, {2: (model_of(short, 2), 2)}, layouts=2, **options)
+    assert len(chains._layouts) == 1 and chains._pieces.origin is None
+    with pytest.raises(ValueError, match="neighbours in their own order"):
+        Pieces([np.arange(1_500)[::-1]]).moved(PIECE // 2)
+
+
 def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None:
     values = np.concatenate([-np.geomspace(1e-30, 87.0, 5_001), [0.0, -5_000.0, -np.inf]]).astype(np.float32)
-    found = values.copy()
-    visits._exponentials(found, np.empty(values.size, dtype=np.float32))
+    found = np.array([exponentials.exponential(value) for value in values])
     np.testing.assert_allclose(found[:-2], np.exp(values[:-2].astype(np.float64)), rtol=3.0 * np.finfo(np.float32).eps)
     assert np.all((0.0 <= found[-2:]) & (found[-2:] < 1e-37))
 
@@ -657,15 +745,20 @@ def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None
 @pytest.mark.parametrize("pull", [0.0, 1.0, -30.0, 300.0])
 @pytest.mark.parametrize("log_scale", [-9.0, 0.0, 9.0])
 def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_scale: float) -> None:
-    grid, density, scratch = np.linspace(-24.0, 2.0, 67), np.log(np.random.default_rng(6).dirichlet(np.ones(67))), np.empty((5, 67))
-    piece_sweeps._nodes(omega, log_scale, density, grid, scratch)
-    h = pull * np.sqrt(omega)
-    _top, mean, variance = piece_sweeps._law(h, omega, scratch)
+    grid, density = np.linspace(-24.0, 2.0, 67), np.log(np.random.default_rng(6).dirichlet(np.ones(67)))
+    h, prior = pull * np.sqrt(omega), np.exp(log_scale + grid)
+    # An effect of a normal prior's variance, seen with the precision omega and the pull h: each node's own normal law, and how likely the node is.
+    own = prior / (1.0 + omega * prior)
+    height = density - 0.5 * np.log1p(omega * prior) + 0.5 * h * h * own
+    chance = np.exp(height - height.max())
+    chance /= chance.sum()
+    mean = h * (chance @ own)
+    variance = chance @ (own + np.square(h * own - mean))
     terms = np.empty((1, len(visits._TERMS), 72), dtype=np.float32)
     visits._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms, np.empty(1))
-    weights, powers = np.empty(72, dtype=np.float32), np.empty(72, dtype=np.float32)
-    _total, middle, spread = visits._weigh(np.float32(0.5 * pull * pull), *terms[0], weights, powers)
-    np.testing.assert_allclose(weights[:67] / weights.sum(), scratch[3] / scratch[3].sum(), atol=1e-5 + 1e-7 * pull * pull)
+    weights = np.empty(72, dtype=np.float32)
+    _total, middle, spread = visits._weigh(np.float32(0.5 * pull * pull), *terms[0], weights)
+    np.testing.assert_allclose(weights[:67] / weights.sum(), chance, atol=1e-5 + 1e-7 * pull * pull)
     assert not weights[67:].any()
     # A digit of half the squared pull is one of the exponent.
     within = 1e-5 + 1e-7 * pull * pull
@@ -680,7 +773,7 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(half: float) -> None:
     terms, least = np.empty((1, len(visits._TERMS), 64), dtype=np.float32), np.empty(1)
     visits._lay_out(np.zeros(1), np.zeros(1), np.zeros(1, dtype=np.uint8), np.log(density)[None], grid[None], np.ones(64, dtype=np.bool_), np.zeros(1), np.zeros(1), 64, 1.0, terms, least)
     weights, seen = np.empty(64, dtype=np.float32), np.zeros((2, 64), dtype=np.float32)
-    total, middle, _spread = visits._weigh(np.float32(half), *terms[0], weights, np.empty(64, dtype=np.float32))
+    total, middle, _spread = visits._weigh(np.float32(half), *terms[0], weights)
     np.testing.assert_allclose(weights / total, density, atol=1e-6)
     np.testing.assert_allclose(middle / visits._LEAST, density @ np.exp(grid), rtol=1e-5)
     visits._count_in(weights, np.float32(1.0 / total), np.float32(2.0 * half / total), seen)
@@ -717,10 +810,10 @@ def test_no_node_without_a_weight_is_drawn_from_what_rounding_leaves_over() -> N
 def test_chains_go_on_within_a_read_after_any_of_its_blocks(moving: list[int] | None) -> None:
     """Others take on what they hold after a block: the rest of that read and the next ones are the same to the bit."""
     problem, count = linked_problem(3), 4
-    pieces, noise, blocks = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], count), list(zip(problem["bounds"], problem["tiles"], strict=True))
+    noise, blocks = np.repeat(problem["noise"], count), list(zip(problem["bounds"], problem["tiles"], strict=True))
 
     def chains() -> PieceChains:
-        return chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=[0, 0, 1, 1], passes=3, seed=5)
+        return chains_over(problem, {0: (model_of(problem), count)}, sets=[0, 0, 1, 1], passes=3, seed=5)
 
     def after(own: PieceChains) -> dict[str, np.ndarray]:
         read(own, problem, noise, moving)
@@ -733,9 +826,9 @@ def test_chains_go_on_within_a_read_after_any_of_its_blocks(moving: list[int] | 
     for stop in range(len(blocks)):
         stopped, other = chains(), chains()
         read(stopped, problem, noise)
-        stopped.begin(noise, moving)
-        for (start, _stop), tile in blocks[: stop + 1]:
-            stopped.step(start, tile)
+        work = piece_chains.one_read(stopped._source, [(stopped, noise, moving, None)])
+        for (start, end), tile in blocks[: stop + 1]:
+            work.block(start, end, tile, {}, {})
         other.go_on(**deepcopy(stopped.held()))
         found = after(other)
         assert found.keys() == expected.keys() and "midway" not in found

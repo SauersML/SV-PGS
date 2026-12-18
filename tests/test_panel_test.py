@@ -13,7 +13,7 @@ from all_of_us import held_out_comparison as comparison, output_tables
 from all_of_us import report
 from all_of_us.config import PanelInputs
 from all_of_us.output_tables import read_table
-from all_of_us.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
+from all_of_us.probability_calibration import proper_scores
 from sv_pgs.config import TraitType
 
 
@@ -35,28 +35,13 @@ def test_the_panel_z_is_stouffers_for_independent_traits_and_refuses_negative_we
         comparison.panel_z(z, np.array([1.0, -1.0, 1.0]), np.eye(3))
 
 
-def test_the_influences_give_each_statistics_standard_error():
-    rng = np.random.default_rng(5)
-    labels = (rng.uniform(size=400) < 0.3).astype(float)
-    baseline, candidate = rng.normal(size=400) + labels, rng.normal(size=400) + 1.5 * labels
-    families = np.arange(400) // 2
-    gain = paired_frozen_gain(labels, baseline - 1, candidate - 1, families)
-    _estimate, influence = frozen_gain_influence(labels, baseline - 1, candidate - 1)
-    totals = comparison.cluster_totals(influence, families)
-    assert gain.standard_error == pytest.approx(np.sqrt(totals @ totals * 200 / 199))
-    auc = comparison.paired_delta_auc(labels, baseline, candidate, families)
-    estimate, auc_influence = comparison.delta_auc_influence(labels, baseline, candidate)
-    totals = comparison.cluster_totals(auc_influence, families)
-    assert estimate == pytest.approx(auc.estimate)
-    assert auc.standard_error == pytest.approx(np.sqrt(totals @ totals * 200 / 199))
-
-
 @pytest.mark.parametrize("metric", ["log_loss", "brier"])
 def test_the_frozen_gains_error_over_few_equal_families_is_that_of_their_means(metric):
     rng = np.random.default_rng(12)
     labels = (np.arange(60) % 3 == 0).astype(float)
     baseline, candidate = rng.normal(size=60) + labels, rng.normal(size=60) + 1.5 * labels
-    gain = paired_frozen_gain(labels, baseline, candidate, np.repeat(np.arange(3), 20), metric=metric)
+    first, second = (comparison.mean_of(proper_scores(labels, logits)[metric], np.repeat(np.arange(3), 20)) for logits in (baseline, candidate))
+    gain = first - second
     of_family = (proper_scores(labels, baseline)[metric] - proper_scores(labels, candidate)[metric]).reshape(3, 20).mean(axis=1)
     assert gain.estimate == pytest.approx(of_family.mean())
     assert gain.standard_error == pytest.approx(of_family.std(ddof=1) / np.sqrt(3))
@@ -110,10 +95,10 @@ def test_the_report_writes_the_panel_on_the_primary_fold_and_it_is_exportable(tm
     assert [row["metric"] for row in rows[:3]] == ["log_likelihood_gain", "log_likelihood_gain", "delta_pgs_partial_r2"]
     # Each trait's z is its paired test on the primary fold alone.
     fold = cohort.folds == 1
-    expected = paired_frozen_gain(
-        cohort.targets[fold, 0], scores.held_out_calibrated_logits[0, fold, 0], scores.held_out_calibrated_logits[1, fold, 0], cohort.families[fold]
+    without, with_sv = (
+        comparison.mean_of(proper_scores(cohort.targets[fold, 0], logits)["log_loss"], cohort.families[fold]) for logits in scores.held_out_calibrated_logits[:, fold, 0]
     )
-    assert float(by_trait["asthma"]["z"]) == pytest.approx(expected.z_score, rel=1e-5)
+    assert float(by_trait["asthma"]["z"]) == pytest.approx((without - with_sv).z_score, rel=1e-5)
     assert by_trait["asthma"]["n"] == "1000"
     z = np.array([float(by_trait[name]["z"]) for name in cohort.trait_names])
     assert np.all(z > 0) and summary["panel"]["panel_z"] > 3

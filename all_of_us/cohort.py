@@ -15,7 +15,7 @@ import numpy as np
 from scipy.sparse import coo_array
 from scipy.sparse.csgraph import connected_components
 
-from all_of_us.phenotypes import reportable_count
+from all_of_us.small_counts import reportable_count
 from all_of_us.sample_crosswalk import SampleCrosswalk, store_research_ids
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.dosage_store import HalfSamples, ResearchId, SequencingId

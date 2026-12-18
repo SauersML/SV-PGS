@@ -12,10 +12,10 @@ For which genes, and is it where the other records predict the SV badly?
 
 **Compared.** The expression of genes of chromosome 22 in the 730 people of MAGE, all of them in the public 1000 Genomes panel. A gene's records
 are those within 1 Mb of its transcription start. Each gene is held out in about 145 people and trained on the other 585, families whole, with
-MAGE's 66 covariates (`benchmarks/expression.py`). Each gene is fitted twice with one commit of SV-PGS: with all records, and without the SVs.
+MAGE's 66 covariates (`CONTEST.md`). Each gene is fitted twice with one commit of SV-PGS: with all records, and without the SVs.
 Repeats and small indels are in both.
 
-**Which genes.** 369 of the 419 in `expression.py`. The other fifty are kept for the final comparison of `CONTEST.md` and stay
+**Which genes.** 369 of the 419 that `CONTEST.md` leaves for comparisons. The other fifty are kept for the final comparison of `CONTEST.md` and stay
 out. The 369 are fitted in an order fixed by a hash of their names, so whatever is finished is a fair sample. For half an hour this page
 said that only the first 192 would be fitted, because an older version of SV-PGS was slower. Nobody had looked at a score when either was written.
 
@@ -133,27 +133,12 @@ first genes showed: the mean gain over the genes whose fits both converged, and 
 
 ## How to repeat it
 
-```
-PANEL=DATA/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz
-PED=DATA/20130606_g1k_3202_samples_ped_population.txt
-alias run='uv run --with msprime python -m'
-run benchmarks.fetch DATA
-run benchmarks.bench_real.fetch_mage MAGE
-run benchmarks.expression --mage MAGE --vcf $PANEL --ped $PED --repeats DATA/simpleRepeat.txt.gz --refseq DATA/ncbiRefSeqCurated.txt.gz --chrom chr22 --out COHORTS
-run benchmarks.expression_tagging --svs benchmarks/results/expression/svs.tsv --cohorts COHORTS --mage MAGE --vcf $PANEL --ped $PED
-```
+`python -m benchmarks.reproduce expression` runs `run.toml`, and with `--dry` it shows the commands. The scripts have left the main branch; they stand at 4416905699a0. Nobody has run them there from the beginning.
 
-The first two fetch the public files and check them against the ones used here. The last writes `svs.tsv`: every SV near one of the 419 genes, with
-its kind, length, frequency and how well the other records predict it.
+The first step fetches the public files, checks them against the ones used here, and makes a cohort for each gene and `svs.tsv`: every SV near one of the 419 genes, with
+its kind, length, frequency and how well the other records predict it. The second makes the two fits of every gene, with the commit that `fits.tsv` names. The third writes `fits.tsv`
+(one row for each fit), `genes.tsv` (the SVs' fitted part in the training people), `errors.tsv` (squared errors in the held-out people, by family), and from these `summary.tsv` and `gains.tsv`.
 
-```
-run benchmarks.contest fit --cohort $(run benchmarks.expression_gain genes COHORTS) --methods svpgs --commit COMMIT --traits 'expression_s*' --limit 2400 --workers 4 --out FITS
-run benchmarks.expression_gain read COHORTS FITS --mage MAGE --vcf $PANEL --ped $PED
-```
-
-The first makes the two fits of every gene, with the commit that `fits.tsv` names; it can be stopped and started again. The second writes `fits.tsv`
-(one row for each fit), `genes.tsv` (the SVs' fitted part in the training people) and `errors.tsv` (squared errors in the held-out people, by family).
-
-The other tools come from the first command with `--methods bayesr ldpred2 --workers 4 --limit 2400` on 16 cores, so 4 for
+The other tools come from the second step with `--methods bayesr ldpred2 --workers 4 --limit 2400` on 16 cores, so 4 for
 each fit, on the forty genes of `other_tools.tsv`. A first run at 9a89e2ec was cut off after two hours, and a second at 7c62ecaa fitted the rest; neither tool changed between them.
 `benchmarks/rivals_environment.sh` installs them.

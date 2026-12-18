@@ -33,7 +33,7 @@ BUCKET = "ops-bucket"
 
 FAKE_SUBMIT = """import json, os, sys
 names = '''RUN_ID BUDGET_SLOT THROUGH STAGED_SOURCE BASE_RUN FIT_ARMS MACHINE_TYPE GPU_TYPE GPU_COUNT PROVISIONING_MODEL
-  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME MAX_RUN_HOURS PROJECT_ID'''.split()
+  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME MAX_RUN_HOURS PROJECT_ID TASK_COUNT STORE_SHARDS'''.split()
 for file, line in (("submitted.jsonl", json.dumps({name: os.environ.get(name, "") for name in names})), ("commands.log", sys.argv[1])):
     with open(os.environ["FAKE_CLOUD"] + "/" + file, "a") as log:
         log.write(line + "\\n")
@@ -68,7 +68,7 @@ def _spec(commit: str, count: int = 11, **changes) -> dict:
         "round": "r7", "source_commit": commit,
         "traits": [{"name": name, "code": code, "base_run": f"aou-w{code}5"} for name, code in TRAITS[:count]],
         "machine_type": "a2-highgpu-2g", "gpu_type": "nvidia-tesla-a100", "gpu_count": 2,
-        "spend_cap_usd": 100,
+        "spend_cap_usd": 1000,
     }
     spec.update(changes)
     return spec
@@ -183,6 +183,31 @@ def test_a_round_the_study_cannot_pay_for_is_refused_before_anything_changes(tmp
     (fake / "gcs" / BUCKET / "svpgs" / budget_guard.LEDGER).unlink()
     with pytest.raises(budget_guard.BudgetError, match="nothing is started"):
         planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
+
+
+def test_a_round_starts_only_the_jobs_its_cap_pays_for_side_by_side(tmp_path, cloud, capsys) -> None:
+    repository, commit = _repository(tmp_path / "repo")
+    fake = _bucket(tmp_path, repository, "l")
+    each = 2 * 9 * (4.40802 + 0.0433 * 1500 / 730)
+
+    def planned(cap: float) -> tuple:
+        plan = planner.build(planner.read_spec(_spec(commit, count=1, spend_cap_usd=cap)), planner.Gcloud(BUCKET, True), repository)
+        ((state, text),) = [check for check in plan.checks if check[1].startswith("the round's money")]
+        return plan, state, text
+
+    _plan, state, text = planned(round(2 * each + 0.01, 2))
+    assert state == "ok" and "is enough for all 2 jobs side by side" in text
+    plan, state, text = planned(round(each - 1, 2))
+    assert state == "FAIL" and "one job alone can cost" in text and text.endswith("$1.00 more")
+    with pytest.raises(planner.RoundError):
+        planner.execute(plan, planner.Gcloud(BUCKET, True), cloud)
+    assert not (fake / "submitted.jsonl").exists()
+    plan, state, text = planned(round(2 * each - 1, 2))
+    assert state == "ok" and "they run one after the other" in text
+    capsys.readouterr()
+    planner.execute(plan, planner.Gcloud(BUCKET, True), cloud)
+    assert [json.loads(line)["BUDGET_SLOT"] for line in (fake / "submitted.jsonl").read_text().splitlines()] == ["train-1"]
+    assert "Only --follow submits those that wait: svpgs-aou-r7-l-train-2" in capsys.readouterr().out
 
 
 def test_a_dry_run_takes_every_step_from_the_base_and_changes_nothing(tmp_path, cloud, capsys) -> None:

@@ -1,6 +1,6 @@
 # Do structural variants make a score of a real trait better? 241 growth traits of wild yeast
 
-*Nothing has been fitted yet. The split, the rule and the expectations on this page were written before the first fit.*
+*No fit has ended with a score yet: three stopped at c37523a6 without a certified fixed point. The split, the rule and the expectations on this page were written before the first fit.*
 
 **Question.** For how many of 241 real traits does a score explain more in new strains when it also gets the structural variants (SVs), and which SVs are
 behind it?
@@ -38,3 +38,9 @@ them, over all five fifths.
 `predicted.tsv`. In 710 strains only strong effects can be found, and common SVs that sit among well-tagged SNPs add nothing. What SNPs tell badly are genes with many copies, such as the
 ones that make strains resist copper or salt. So a few traits should gain a lot and most nothing: a sure gain for 8% of the traits, and a mean gain of .004. Somewhat more than half of
 all traits should have a gain above 0, most of them by chance.
+
+## A second guess
+
+*Written on 17 December 2026 by who took the experiment over, before reading the first guess or any score.* With SV-PGS, 10% of the traits have a sure gain (4 to 20%), 25% one above .01 (15 to 40%) and 62%
+any gain above 0 (52 to 75%); the mean gain is +.005 (0 to +.012). Ridge regression gains nearly as much, +.004. About 710 strains train, so the scores are weak, and near SNPs already carry much of
+what the SVs say. The sure gains should lie where the number of copies of a gene decides, as for copper, salt and arsenic.

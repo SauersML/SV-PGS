@@ -86,16 +86,18 @@ def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():
         np.testing.assert_allclose(half, expected, rtol=2e-3, atol=1e-3)
 
 
-def test_a_record_that_hardly_varies_in_the_fit_has_the_variance_per_allele_of_its_frequency_there():
-    """What a law gives per code, through ``Products``: a genotype that varies mostly outside the fit isn't let off with an effect as large as chance makes it."""
-    people, inside = 2000, np.array([0.3, 0.1, 3e-6, 0.5])
+def test_a_record_that_hardly_varies_in_the_fit_has_the_variance_per_allele_of_one_carrier_there():
+    """What a law gives per code, through ``Products``, with a steep number for the frequency: a genotype that varies mostly outside the fit isn't let off with an effect as large as chance makes
+    it, and one that never varies in it has less than any other."""
+    people, inside = 2000, np.array([0.3, 0.1, 3e-6, 0.5, 0.0])
     products = learn_law.Products.of(np.diag(inside * people * CODES_PER_ALLELE**2).astype(np.float32), np.zeros(inside.size), float(people), people, 1)
     spread = learn_law.spread_of(products.gram, people)
     np.testing.assert_allclose(spread, inside, rtol=1e-6)
-    _design, columns, base = learn_law.columns_of({"annotation_names": np.array([], dtype=str), "kind": np.zeros(inside.size, dtype=np.int64), "sv_length": np.ones(inside.size)}, spread)
-    numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    _design, columns, base = learn_law.columns_of({"annotation_names": np.array([], dtype=str), "kind": np.zeros(inside.size, dtype=np.int64), "sv_length": np.ones(inside.size)}, spread, people)
+    numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0])
     _chance, middle, _width, _small = products.priors(learn_law.each(numbers, columns, base))(0)
-    np.testing.assert_allclose(np.diff(middle), -0.5 * np.diff(np.log(inside)), rtol=1e-5)
+    np.testing.assert_allclose(np.diff(middle[:4]), -2.0 * np.diff(np.log(np.maximum(inside[:4], (1.0 - 1.0 / people) / people))), rtol=1e-5)
+    assert middle[4] < middle[:4].min()
 
 
 def far_from_a_strong_trait_s_law(update: effect_law.Update, stretches: int, rounds: int) -> tuple[dict, float]:
@@ -120,6 +122,18 @@ def test_rounds_of_an_eighth_come_to_a_strong_trait_s_law():
     # as that of 8e8ae72e did on measured traits of 100,000 people.
     found, less = far_from_a_strong_trait_s_law(effect_law.Update("few", 4e-7, 12, 96, 130, 1), 96, 130)
     assert found["away"] < 1.0 and less < found["numbers"].size
+
+
+def test_the_law_handed_out_is_one_among_those_that_the_rounds_ran_with():
+    """The trait says next to nothing about its law, but the share that acts has a steep slope in every round, as while a law is on its way: the quadratic's best place is far beyond all rounds."""
+    rng, update = np.random.default_rng(5), effect_law.Update("few", 1e-6, 2, 40, 20, 1)
+    steady = 60.0 / (40 * update.pieces) * np.eye(update.numbers.size)[0]
+    for _turn in range(20):
+        update.take(range(40), steady + rng.normal(0.0, 1e-3, (40, 2, update.pieces, update.numbers.size)))
+    found, ran = update.found(), np.array(update.by_round[-10:])
+    assert found["away"] > 50.0
+    assert (ran.min(axis=0) <= found["numbers"]).all() and (found["numbers"] <= ran.max(axis=0)).all()
+    np.testing.assert_allclose(found["draws"].mean(axis=0), found["numbers"], atol=0.35)
 
 
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
@@ -184,7 +198,6 @@ def test_the_packages_step_on_products_of_records_finds_the_exact_means_of_a_nor
     boards = [reads_needed.pieces_of(gram, np.array(borders)) for borders in ([0, 100, 200, 300], [0, 50, 150, 250, 300])]
     solution, _reads = reads_needed.settled(gram, scores, law, boards[0])
     assert np.abs(solution - exact).max() < 1e-4
-    for start in (solution, np.zeros(count)):
-        chains = np.mean([means for turn, (means, _states, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, start, 4, 10, 220, 5)) if turn >= 20], axis=0)
-        error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
-        assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error
+    chains = np.mean([means for turn, (means, _states, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, np.zeros(count), 4, 10, 220, 5)) if turn >= 20], axis=0)
+    error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
+    assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error

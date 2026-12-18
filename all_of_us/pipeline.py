@@ -30,7 +30,7 @@ from typing import Any, Mapping, Sequence
 from all_of_us.bucket import Remote
 from all_of_us.config import ARMS, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, direct_sv_step
-from all_of_us.effects import CONFIDENCE_LEVEL, JACKKNIFE_BLOCKS, arm_done, effects_step
+from all_of_us.effects import arm_done, effects_step
 from all_of_us.fit import fit_memory, fit_ready, fit_step
 from all_of_us.measurement import measurement_step
 from all_of_us.mirror import fetch_units, supersede
@@ -60,6 +60,7 @@ from all_of_us.samples import samples_inputs, samples_step
 from all_of_us.score import score_step
 from all_of_us.store import NO_CALL_FILL, store_inputs, store_step
 from all_of_us.traits import phenotype_inputs, phenotypes_step
+from sv_pgs import known_genes
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.finished import RECORD, bytes_digest, sync
 from sv_pgs.progress import timing
@@ -151,7 +152,7 @@ def _run_step(run: Run, step: Step) -> dict[str, Any] | None:
     """``_made``'s summary of ``step``. Whichever way it ends, one line ``timing: step_<name> <seconds> s
     state=<reused|computed|part|failed>`` (``sv_pgs.progress``) says so, its seconds from before its key: a step reused costs
     its key's input digests, and a step made again where a copy of it was meant to be reused shows as computed. So a
-    run's progress log names each step it passed, and benchmarks/round_timeline.py checks that no step went unlogged."""
+    run's progress log names each step it passed."""
     started = time.perf_counter()
     try:
         state, summary = _made(run, step)
@@ -189,7 +190,7 @@ def _made(run: Run, step: Step) -> tuple[str, dict[str, Any] | None]:
     (place / KEY_FILE).write_text(key, encoding="utf-8")
     write_marker(run.config, step.name, "started")
     if run.mirror is not None:
-        fetch_units(run.mirror, place, key, run.arms)
+        fetch_units(run.mirror, place, key, run.arms, run.store_chromosomes if step.name == "store" else None)
     summary = step.body(run, place)
     if summary is None:
         return "part", None
@@ -237,16 +238,13 @@ _STEPS = (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
         *(() if config.mode_orders is None else (("mode_search", config.mode_orders),)),
+        bytes_digest(known_genes.FILE),  # the package's table of genes, which the fit reads and no config names
     ), fit_step, if_finished=_refit_cost, ready=fit_ready),
     Step("score", ("cohort", "fit"), lambda config: None, score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     Step("report", ("cohort", "score"), report_inputs, report_step),
     Step(
-        "effects", ("cohort", "fit", "score"), lambda config: {
-            "jackknife_blocks": JACKKNIFE_BLOCKS, "confidence": CONFIDENCE_LEVEL,
-            "locus_panel": None if config.locus_panel is None else bytes_digest(Path(config.locus_panel)),
-        },
-        effects_step,
+        "effects", ("cohort", "fit", "score"), lambda config: None if config.locus_panel is None else bytes_digest(Path(config.locus_panel)), effects_step,
     ),
     Step("export", ("report", "effects"), lambda config: config.export, _export_step),
 )
@@ -254,7 +252,7 @@ _STEPS = (
 
 def _steps(run: Run, steps: Sequence[Step], through: str | None, place: str = "") -> dict[str, dict[str, Any]]:
     """Run ``steps`` in order, through ``through`` when given, and return the summaries of the finished ones, each named after
-    ``place``. A store shard's run ends at the store, of which it makes only a part. The run's opened store is closed at the end,
+    ``place``. A store shard's run ends at the store, of which it makes only a part. The run is closed at the end (``Run.close``),
     however it ends."""
     summaries = {}
     try:
@@ -269,9 +267,7 @@ def _steps(run: Run, steps: Sequence[Step], through: str | None, place: str = ""
             if step.name == through:
                 break
     finally:
-        if run.store is not None:
-            run.store.close()
-            run.store = None
+        run.close()
     return summaries
 
 

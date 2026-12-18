@@ -6,14 +6,13 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 import json
 import multiprocessing
-import os
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
 from all_of_us.config import WorkspaceConfig
-from all_of_us.run import Run, each, genotype_file_fingerprint, json_digest, remove_own, write_json, write_marker
+from all_of_us.run import BATCHES, Run, each, genotype_file_fingerprint, json_digest, remove_own, write_json, write_marker
 from all_of_us.samples import Samples, header_samples, read_samples
 from all_of_us.sites import (
     ChromosomeSites,
@@ -27,6 +26,17 @@ from all_of_us.sites import (
     store_variant_classes,
     strata_complexity_legend,
     strata_manifest,
+)
+from all_of_us.store_converter import (
+    ExpectedSites,
+    TrLoci,
+    assemble_half,
+    decode_called_batch,
+    encoding_flattened,
+    gene_overlap,
+    no_call_fill,
+    tr_loci,
+    write_store_manifest,
 )
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.code_arrays import write_column
@@ -42,18 +52,7 @@ from sv_pgs.dosage_store import (
     statistic_column_directory,
     write_variant_columns,
 )
-from sv_pgs.finished import IDENTITY_FILE, bytes_digest, chromosome_identity, sync
-from sv_pgs.store_converter import (
-    ExpectedSites,
-    TrLoci,
-    assemble_half,
-    decode_called_batch,
-    encoding_flattened,
-    gene_overlap,
-    no_call_fill,
-    tr_loci,
-    write_store_manifest,
-)
+from sv_pgs.finished import IDENTITY_FILE, Unit, bytes_digest, chromosome_identity, clean, sync
 
 NO_CALL_FILL = "its ancestry group's mean, drawn towards the common one"
 """What ``no_call_fill`` gives a missing call, named in each chromosome's facts; those that name nothing are of the older rule."""
@@ -66,8 +65,11 @@ class _DecodeTask:
     path: Path
     decoder: Callable[..., Any]
     groups: I64Array
-    codes_path: Path
-    statistics_path: Path
+    unit: Unit
+
+    @property
+    def codes_path(self) -> Path:
+        return self.unit.place / _CODES
 
     @property
     def called(self) -> bool:
@@ -75,6 +77,8 @@ class _DecodeTask:
 
 
 _DECODER: dict[str, Any] = {}
+_CODES, _STATISTICS = "codes.npy", "statistics.npz"
+"""The files of a decoded batch."""
 
 
 def _start_decoder(expected: ExpectedSites, group_count: int) -> None:
@@ -82,29 +86,27 @@ def _start_decoder(expected: ExpectedSites, group_count: int) -> None:
 
 
 def _decode(task: _DecodeTask) -> None:
-    """Decode one batch file and write its codes, then its statistics, whose presence marks the batch done."""
-    decoded = task.decoder(task.path, _DECODER["expected"], task.groups, _DECODER["group_count"], task.codes_path)
-    temporary = task.statistics_path.with_name(task.statistics_path.stem + ".partial.npz")
-    np.savez(
-        temporary,
-        group_sums=decoded.group_sums,
-        group_counts=decoded.group_counts,
-        zeroed=decoded.zeroed,
-        unmatched_low=decoded.unmatched_low,
-        no_calls=decoded.no_calls,
-        sample_ids=np.array(decoded.sample_ids),
-        reported_info=decoded.reported_info,
-        sites_md5=np.array(decoded.sites_md5),
-        dosage_range=decoded.dosage_range,
-        code_range=decoded.code_range,
-    )
-    sync(task.codes_path, temporary)
-    os.replace(temporary, task.statistics_path)
+    """Decode one batch file and keep its codes and statistics, a unit that the mirror carries too: a chromosome can take longer than a machine lives."""
+    with task.unit.make() as folder:
+        decoded = task.decoder(task.path, _DECODER["expected"], task.groups, _DECODER["group_count"], folder / _CODES)
+        np.savez(
+            folder / _STATISTICS,
+            group_sums=decoded.group_sums,
+            group_counts=decoded.group_counts,
+            zeroed=decoded.zeroed,
+            unmatched_low=decoded.unmatched_low,
+            no_calls=decoded.no_calls,
+            sample_ids=np.array(decoded.sample_ids),
+            reported_info=decoded.reported_info,
+            sites_md5=np.array(decoded.sites_md5),
+            dosage_range=decoded.dosage_range,
+            code_range=decoded.code_range,
+        )
 
 
 def _decode_all(tasks: Sequence[_DecodeTask], expected: ExpectedSites, group_count: int, budget: ComputeBudget) -> None:
-    """Decode every batch whose statistics are not written yet, one process per CPU thread."""
-    pending = [task for task in tasks if not task.statistics_path.is_file()]
+    """Decode every batch that is not kept yet, one process per CPU thread."""
+    pending = [task for task in tasks if task.unit.record() is None]
     if not pending:
         return
     workers = min(budget.cpu_threads, len(pending))
@@ -123,8 +125,8 @@ def _decode_tasks(
     config: WorkspaceConfig, directory: Path, chromosome: str, samples: Samples, decoder: Callable[..., Any]
 ) -> list[_DecodeTask]:
     """Every batch file of the chromosome, decoded by ``decoder``, and the long-read calls by ``decode_called_batch``."""
-    batches = directory / "batches" / chromosome
-    batches.mkdir(parents=True, exist_ok=True)
+    batches = directory / BATCHES / chromosome
+    clean(batches)
     tasks = []
     for half_index, half in enumerate(config.batched_halves()):
         start = 0
@@ -134,7 +136,7 @@ def _decode_tasks(
             tasks.append(
                 _DecodeTask(
                     half_index, batch_index, path, decoder, samples.groups[half_index][start : start + width],
-                    batches / f"half{half_index}.batch{batch_index}.npy", batches / f"half{half_index}.batch{batch_index}.statistics.npz",
+                    Unit(batches / f"half{half_index}.batch{batch_index}", {}),
                 )
             )
             start += width
@@ -143,7 +145,7 @@ def _decode_tasks(
         tasks.append(
             _DecodeTask(
                 half_index, 0, config.truth_path(chromosome), decode_called_batch, samples.groups[half_index],
-                batches / f"half{half_index}.batch0.npy", batches / f"half{half_index}.batch0.statistics.npz",
+                Unit(batches / f"half{half_index}.batch0", {}),
             )
         )
     return tasks
@@ -218,7 +220,7 @@ def _variant_columns(
 def _decoded_statistics(tasks: Sequence[_DecodeTask], samples: Samples, chromosome: str, sites_md5: str) -> list[Any]:
     """Each decoded batch's statistics, once every half's batches list its manifest's samples and every imputed batch has
     ``sites_md5``."""
-    statistics = [np.load(task.statistics_path) for task in tasks]
+    statistics = [np.load(task.unit.place / _STATISTICS) for task in tasks]
     for half_index, half in enumerate(samples.halves):
         decoded_names = tuple(name for task, values in zip(tasks, statistics) if task.half == half_index for name in values["sample_ids"].tolist())
         if decoded_names != half.names:
@@ -387,7 +389,7 @@ def store_step(run: Run, directory: Path) -> dict[str, Any] | None:
             record_chromosome(directory, chromosome, len(samples.halves), fact, [f"fill/{chromosome}.npy", f"reported/{chromosome}.npy"])
             write_marker(config, "store", f"converted-{chromosome}")
         # Also where an earlier run was stopped after it wrote the record: what stays here is a part of the finished store.
-        remove_own(directory / "batches" / chromosome, directory)
+        remove_own(directory / BATCHES / chromosome, directory)
     remaining = [chromosome for chromosome in config.chromosomes if not (directory / "chromosomes" / f"{chromosome}.json").is_file()]
     if remaining:
         return None

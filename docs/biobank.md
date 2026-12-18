@@ -64,9 +64,20 @@ records, with research IDs as sample names, or null.
 
 All are for GRCh38, with `chr` before the chromosome's number.
 
+What each variant does to genes needs no file and no key in the config. The fit reads it from `sv_pgs/known_genes.npz`, a table for GRCh38 that comes
+with the package, so the machine needs no way to the internet. It is made from
+
+| What | File | Version | Terms | SHA-256 |
+|---|---|---|---|---|
+| genes | [gencode.v49.basic.annotation.gtf.gz](https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/gencode.v49.basic.annotation.gtf.gz) | GENCODE 49, September 2025 | open access | `5ad879da17040b5b032e694b1a766413bcc262d0a6a78bed3e81294320ab7c88` |
+| how well each gene tolerates a loss | [gnomad.v4.1.constraint_metrics.tsv](https://storage.googleapis.com/gcp-public-data--gnomad/release/4.1/constraint/gnomad.v4.1.constraint_metrics.tsv) | gnomAD 4.1, April 2024 | gnomAD's primary data are CC0; its terms don't name this table | `68d8abdb7fc48f570869b02dfaa74b9fecaece7fcc5f301ddca40ec1ce12da00` |
+| promoters and enhancers | [GRCh38-cCREs.bed](https://downloads.wenglab.org/V3/GRCh38-cCREs.bed) | ENCODE candidate regulatory elements, registry 3 | free to use and publish without restrictions | `d53dd192912eee5ac8f37ab39daf0dde3e81d8b95d2d9b4d54edceb971872ebc` |
+
+With these files in the folder `TABLES`, under the names that they have there, `python -m sv_pgs.known_genes TABLES OUT` makes the same table again.
+
 ## Diseases and measured traits
 
-`diseases` and `traits` name definitions in [`all_of_us/phenotypes.py`](../all_of_us/phenotypes.py): which codes, drugs and
+`diseases` and `traits` name definitions in [`all_of_us/trait_definitions.py`](../all_of_us/trait_definitions.py): which codes, drugs and
 readings make a case, a control or a value. They are read from tables in the OMOP common data model.
 
 A disease that isn't there is an entry of its own in `diseases`:

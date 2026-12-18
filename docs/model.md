@@ -78,8 +78,8 @@ $d_j$ to $\mathrm{logit}\,p_j$ and one to $\log u_j$. While chains sample the ef
 
 $$\nabla_x\log p(y\mid x)=E\Big[\sum_j\nabla_x\log p(\beta_j\mid x)\,\Big|\,y,x\Big],$$
 
-and the pieces of the genome, whose slopes scatter, give the information. Two starts, with few large effects and with many small ones, learn a law each from chains of their own. The trait has settled where their
-scores agree or the trait can't tell their laws apart, and the numbers have stopped moving (`settled`).
+and the pieces of the genome, whose slopes scatter, give the information. Two starts, with few large effects and with many small ones, learn a law each from chains of their own. A measured trait has settled where the
+average of their scores has stopped changing, a yes/no trait where the two agree or it can't tell their laws apart, and neither still moves (`settled`).
 
 ## A yes/no trait's prior by empirical Bayes
 

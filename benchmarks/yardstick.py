@@ -14,7 +14,6 @@ was stopped or crashed has no r2 and is counted by itself.
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import shutil
 import subprocess
@@ -22,13 +21,14 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from statistics import NormalDist, fmean, median
 
 import numpy as np
 
-from benchmarks import drivers, hunt
+from benchmarks import hunt, side_by_side
+from benchmarks.studies import Study
 from benchmarks.summarize import REPOSITORY, Row, read_table, table_text
 
 FOLDER = REPOSITORY / "benchmarks" / "results" / "yardstick"
@@ -199,7 +199,7 @@ def _over_all(lines: Sequence[Mapping]) -> dict[str, object]:
     return whole | {name: fmean(line[name] for line in lines if line.get(name) is not None) for name in ("r2", "converged") if any(line.get(name) is not None for line in lines)}
 
 
-def per_piece(study: drivers.Study, knobs: hunt.Knobs) -> dict[str, float]:
+def per_piece(study: Study, knobs: hunt.Knobs) -> dict[str, float]:
     """How many acting records there are for each independent piece of the study's region, among the records with a minor allele frequency from 1 % on.
     ``pieces`` = P^2 / (sum of r^2 over all pairs of these P records), each with itself included, without the covariates' part and without what chance adds to r^2,
     as in ``results/independent_pieces``. ``acting``: how many of them act on average over traits. ``strength`` and ``signal``: people x heritability that these records explain,
@@ -240,7 +240,7 @@ def unpacked(commit: str, folder: Path) -> str:
     It also gets the benchmark modules that are newer than itself, because a script of this checkout that is put there may import them."""
     short = subprocess.run(["git", "rev-parse", "--short=10", f"{commit}^{{commit}}"], cwd=REPOSITORY, check=True, capture_output=True, text=True).stdout.strip()
     folder.mkdir()
-    archive = subprocess.run(["git", "archive", short, "sv_pgs", "all_of_us", ":(glob)benchmarks/*.py", ":(glob)benchmarks/prior_study/*.py", ":(glob)tests/*.py"], cwd=REPOSITORY, check=True, capture_output=True).stdout
+    archive = subprocess.run(["git", "archive", commit, "sv_pgs", "all_of_us", ":(glob)benchmarks/*.py", ":(glob)benchmarks/prior_study/*.py", ":(glob)tests/*.py"], cwd=REPOSITORY, check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(folder)], input=archive, check=True)
     shutil.copy(Path(hunt.__file__), folder / "benchmarks" / "hunt.py")
     for path in Path(__file__).parent.glob("*.py"):
@@ -271,10 +271,9 @@ def fit(folder: Path, commits: Mapping[str, str], note: str, settings: Sequence[
             if time.monotonic() < end and any((commit, setting, seed) not in held for commit in short.values()):
                 runner(hunt.MIDDLE | hunt.SETTINGS[setting], seed, {"setting": setting}, others=others.get((setting, seed)))
 
-        with ThreadPoolExecutor(workers) as pool:
-            list(pool.map(one, [(seed, setting) for seed in seeds for setting in settings]))
+        runner.workers.each(one, [(seed, setting) for seed in seeds for setting in settings])
     if out.exists():
-        keep(hunt.read(out), short, note)
+        keep(side_by_side.read(out), short, note)
 
 
 def keep_rivals(studies: Iterable[Mapping], folder: Path = FOLDER) -> None:
@@ -313,7 +312,7 @@ def main() -> None:
     elif given.command == "pieces":
         pieces(given.workers)
     else:
-        keep([study for study in hunt.read(given.lines) if study.get("setting") in EVERY and study["seed"] in SEEDS], dict(given.versions), given.note)
+        keep([study for study in side_by_side.read(given.lines) if study.get("setting") in EVERY and study["seed"] in SEEDS], dict(given.versions), given.note)
     for name, text in tables(FOLDER).items():
         (FOLDER / name).write_text(text, encoding="utf-8")
         print(name, text, sep="\n")
