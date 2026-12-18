@@ -204,23 +204,23 @@ class Machine:
         """Whether a restart unit whose name ends so, in the form of ``fnmatch``, is whole on the mirror."""
         return any(fnmatch(name, f"{RESTART_DIRECTORY}/*/{what}/{RECORD}") for name in self.mirror.objects(f"{RESTART_DIRECTORY}/"))
 
-    def _can_go_on(self) -> str | None:
-        """The number of a model whose fit has saved and has its genotypes packed, both on the disk."""
-        for course in (self.disk / RESTART_DIRECTORY).glob(f"*/{UNDER_WAY}/*/course*/{RECORD}"):
-            journal = course.parent.parent
-            if (journal.parent.parent / f"model{journal.name}" / "genotypes" / RECORD).is_file():
-                return journal.name
+    def _can_go_on(self) -> tuple[str, str] | None:
+        """The units of a save of a fit and of its packed genotypes that are both on the disk, by their folders in the run's."""
+        for record in (self.disk / RESTART_DIRECTORY).glob(f"*/model*/{UNDER_WAY}/*/course*/{RECORD}"):
+            course = record.parent
+            if ((genotypes := course.parents[2] / "genotypes") / RECORD).is_file():
+                return course.relative_to(self.disk).as_posix(), genotypes.relative_to(self.disk).as_posix()
         return None
 
-    def stands(self) -> str | None:
-        """The same number, and the driver stands still from then on: a small study's fit would end before both are on the mirror."""
+    def stands(self) -> tuple[str, str] | None:
+        """The same two, and the driver stands still from then on: a small study's fit would end before both are on the mirror."""
         with contextlib.suppress(FileNotFoundError):  # the fit clears up while it is looked at
             if self._can_go_on() is None:
                 return None
         os.killpg(self.driver.pid, signal.SIGSTOP)
-        if (model := self._can_go_on()) is None:
+        if (units := self._can_go_on()) is None:
             os.killpg(self.driver.pid, signal.SIGCONT)
-        return model
+        return units
 
     def sent_models(self) -> bool:
         """Whether every model that the fit has saved is whole on the mirror."""
@@ -406,11 +406,11 @@ def restarts(study: Path, count: int, saves: float, environment: dict[str, str],
     """Writes restarts.tsv, saved.tsv and results.tsv."""
     url, rows, weighed, now = "gs://rehearsal/again/run", [], [], End("fit", "at any moment", 0.0)
     first = Machine(study, "first", url, saves, environment)
-    while (model := first.stands()) is None:
+    while (units := first.stands()) is None:
         if first.driver.poll() is not None:
             raise SystemExit(f"the fit ended before it could be stopped: {(study / 'first.log').read_text()[-3000:]}")
         time.sleep(0.2)
-    while not (first.sent(f"model{model}/genotypes") and first.sent(f"{UNDER_WAY}/{model}/course*")):
+    while not {f"{unit}/{RECORD}" for unit in units} <= first.mirror.objects(f"{RESTART_DIRECTORY}/").keys():
         time.sleep(1.0)
     ended = first.lost(now)
     weighed.append({"machine": first.name, "lost_s": ended["lost_s"], **saved(url)})
