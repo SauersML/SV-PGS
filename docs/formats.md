@@ -118,6 +118,10 @@ A variance or a share is the mean over draws of all effects, so the shares of al
 model that found no genetic variance it can measure gets a single row. The table draws no conclusions, such as that one type matters more than another, and its
 numbers don't support any yet.
 
+**A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published slope with frequency of -0.5, flatter below a frequency of about 0.6%, and from no difference between
+structural and small variants or between short and long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
+say so; how much of each number the trait itself gave isn't in the table yet.
+
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the
 variants' own variances added up to 70% of the truth for single letters, 66% for indels and 57% for deletions. So the share of deletions comes out too low as well, by about a sixth in
 these sums. With the true prior given it was 92, 85 and 67%: for small variants most of the gap comes from the learned prior, for deletions most of it doesn't.
