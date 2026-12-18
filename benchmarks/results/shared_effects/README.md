@@ -106,7 +106,15 @@ What else the runs say:
 
 ## Chains side by side
 
-*Written before the first run; no result yet.*
+*Question, model, bar and guesses were written before the first run.*
+
+**So far** (thirty parts each; the tables follow when private effects have run in all three scenarios):
+
+- **Without private effects** nobody loses in `share_0`, and rare traits gain more than with `relatives`: at .1 / 1.1 % cases r2 is .236 / .240 in `share_50` (.114 / .136) and .039 / .064 in `share_25` (.030 / .058).
+  Points 4 and 5 are missed: the most frequent traits lose .018 in `share_50` and .013 in `share_25`, and in `share_25` the slopes at .1 and .18 % cases are .88 and .85. In `share_0` one slope, .943, is just outside
+  the limit of point 1. The standard error for point 3 isn't calculated yet.
+- **With private effects** in `share_50` every kind of trait is within .003 of the ceiling, which knows what is shared: .251 at .1 % cases (.253) and .410 at 20 % (.411), where the fit alone has .325. This scenario suits
+  them: half of the effects are private in truth, as the odds say, and what relatives share is equal in all. `share_0` and `share_25` are still to come.
 
 **Question.** `relatives` adds up effects that each trait has already shrunk by itself. How much more is there if nothing is finished first: all traits' chains run together, and at every record each trait
 is told what its relatives' effects are at that moment (`chains`, `benchmarks/prior_study/chains_together.py`)?
@@ -144,15 +152,19 @@ It is the first in the order. Everything it has is expected in the nine others, 
 
 **Bar,** on all thirty parts of `share_0`, `share_25` and `share_50`, compared part by part:
 
-1. In `share_50` the traits with 20 % cases gain at least .04 against their own fits, about half of what the ceiling gains, with slopes .95 to 1.05.
+1. In `share_50` the traits with 20 % cases gain at least .04 against their own fits, about half of what the ceiling gains, with slopes .95 to 1.05. *Met: +.085 (standard error .002), slope 1.00.*
 2. No other kind has less than without private effects by more than .005 or two standard errors, whichever is larger.
 3. In all three points 1 to 5 above hold.
 
-**Guess:** +.06 for the traits with 20 % cases, the others within .003.
+**Guess:** +.06 for the traits with 20 % cases, the others within .003. *Wrong for the others: they gain .015 to .017.*
 
 **Attempt 1, stopped before its run on these data.** In the small test (eight traits in two families, .7 shared) private effects made the two most frequent traits worse, r2 .222 against .232, although with
-known relations both versions give the exact result. Likely reason, not shown: a clear effect that sits in the inherited part can't become private, for in between it would have to be missing. Attempt 2 lets it
+known relations both versions give the exact result. I took the reason to be that a clear effect that sits in the inherited part can't become private, for in between it would have to be missing. Attempt 2 lets it
 change place in one step. Bar and guess stay.
+
+**That wasn't the main reason.** Attempt 2 brought the small test from .222 to .225 only. On twenty such data sets, for the two most frequent traits, private effects reach the ceiling when the relations are given (.263, ceiling .263, own fit .199), and with
+learned relations there is no difference between the versions (-.0015, standard error .0017), with seven times the sweeps neither. So little data doesn't show the relations: .65 and .08 are found where 1 is true. With the
+thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
 
 If 1 is missed, my explanation is wrong or incomplete, and private effects don't stay in just because they do no harm.
 
