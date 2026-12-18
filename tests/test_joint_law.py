@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+from scipy.stats import ks_2samp
 
 from benchmarks.averages import joint_law
 from sv_pgs.effect_law import MATTERS, PRIOR_SPREAD, SHARES, SPREAD, WIDTHS
@@ -27,6 +28,7 @@ def test_where_the_data_say_nothing_the_law_goes_where_its_prior_does():
             if turn < rounds // 10:
                 law.look(square)
             law.move(square)
+            law.carry(np.sqrt(square) * rng.choice([-1.0, 1.0], records), lambda _before, _after: 0.0)
             if turn >= rounds // 10:
                 kept.append([*law.numbers, *(law.width > 0), *WIDTHS[law.width]])
         return np.array(kept)
@@ -39,6 +41,35 @@ def test_where_the_data_say_nothing_the_law_goes_where_its_prior_does():
     assert (np.abs(middles - expected) < 4.5 * error + 1e-3).all(), (middles, expected, error)
     np.testing.assert_allclose(found[:, :, :4].std(axis=(0, 1)), PRIOR_SPREAD, rtol=0.15)
     assert (error[:4] < 0.15 * PRIOR_SPREAD).all(), error
+
+
+def test_effects_taken_along_at_their_ranks_have_the_other_law_and_come_back():
+    rng, records = np.random.default_rng(3), 20_000
+
+    def drawn(odds: float, middle: float, width: float, small: float) -> tuple[np.ndarray, tuple]:
+        nodes, acts = np.exp(0.5 * (middle + width * SPREAD)), rng.random(records) < 1.0 / (1.0 + np.exp(-odds))
+        deviation = np.where(acts, nodes[rng.choice(SPREAD.size, records, p=SHARES)], small)
+        return 2.0 * deviation * rng.standard_normal(records), (np.full(records, odds), np.full(records, 2.0), nodes, small)
+
+    (few, from_few), (many, to_many) = drawn(-5.0, 2.0, 1.0, 0.01), drawn(2.0, -3.0, 0.5, 0.05)
+    there, back = np.empty(records), np.empty(records)
+    assert joint_law.carried(few, *from_few, *to_many, there) and joint_law.carried(there, *to_many, *from_few, back)
+    np.testing.assert_allclose(back, few, rtol=1e-6)
+    assert (np.argsort(np.abs(few)) == np.argsort(np.abs(there))).all() and (np.sign(few) == np.sign(there)).all()
+    assert ks_2samp(there, many).pvalue > 1e-3 > ks_2samp(few, many).pvalue
+
+
+def test_an_effect_at_its_limit_gets_a_place_from_there_on_as_the_law_has_them():
+    rng, records, least = np.random.default_rng(6), 40_000, 1.5
+    centre = np.array([-1.0, -0.5, 0.0, -1.0, 0.0, 0.0])
+    law = joint_law.LawChain(centre, joint_law.Prior(centre), np.zeros((records, 1)), np.full(records, 0.3), rng)
+    _odds, scale, sds, small = law.laid(centre)
+    acts = rng.random(records) < 1.0 / (1.0 + np.exp(1.0))
+    drawn = scale * np.where(acts, sds[rng.choice(SPREAD.size, records, p=SHARES)], small) * rng.standard_normal(records)
+    beyond = np.abs(drawn) >= least
+    found = law.outward(np.clip(drawn, -least, least), np.full(records, least))
+    assert (found[~beyond] == drawn[~beyond]).all() and (np.sign(found) == np.sign(drawn)).all()
+    assert (np.abs(found[beyond]) >= least).all() and ks_2samp(np.abs(found[beyond]), np.abs(drawn[beyond])).pvalue > 1e-3
 
 
 def test_a_chain_of_effects_and_law_finds_the_acting_records_and_leaves_noise_alone():

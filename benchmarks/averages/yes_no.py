@@ -276,6 +276,27 @@ def both(bend_j, bend_k, pull_j, pull_k, shift_j, shift_k, onto_j, onto_k, far_j
     return 0.5 * (first + second)
 
 
+@compiled(nogil=True, error_model="numpy")
+def risen(bend, scores, scale, diagonal, reference, before, after, image_before, image_after):
+    """How far the log likelihood of all effects together rises from ``before`` to ``after``, with the ``reference``'s and their own products with all records. Along the straight way from one to the other the
+    place on each record's K moves evenly, its own effect and what the others do to its carriers together, so the slopes that ``sampled`` goes by add up to a difference of K. For one record alone this is its
+    likelihood in ``sampled``. For all it is exact where K is a parabola, for unlinked records and for perfect copies, and the way back falls by as much as this one rises."""
+    found = 0.0
+    for j in range(scale.shape[0]):
+        step = (after[j] - before[j]) * scale[j]
+        if step == 0.0 or diagonal[j] <= 0.0:
+            continue
+        first, last = (image_before[j] - reference[j]) * scale[j] / diagonal[j], (image_after[j] - reference[j]) * scale[j] / diagonal[j]
+        middle = 0.5 * (first + last)
+        # Between two knots the table's straight pieces have slopes of their own; there the slope at the middle is the one that ``sampled`` goes by.
+        if abs(last - first) > GAP * max(1.0, abs(middle) / EVEN):
+            slope = (lost(bend[j], last) - lost(bend[j], first)) / (last - first)
+        else:
+            slope = leaning(bend[j], middle)[0]
+        found += step * (scores[j] / scale[j] - slope)
+    return found
+
+
 def parts_of(chance: np.ndarray, middle: np.ndarray, width: float, small: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``learn_law.Law`` as each part's variance and weight for every record, and how far its log variance goes with the log width. The first part is for records that don't act."""
     along = np.concatenate([[0.0], width * SPREAD])
@@ -511,6 +532,13 @@ class YesNo(Products):
         omega, per_odd = np.maximum(np.diag(self.gram)[rows].astype(np.float64), 1e-9) / noise, noise * self.weight[rows]
         return omega, units(omega * per_odd**2) / per_odd
 
+    def farthest(self) -> np.ndarray:
+        return self.most / self.measures(slice(None))[1]
+
+    def rise(self, noise: float, before: np.ndarray, after: np.ndarray, image_before: np.ndarray, image_after: np.ndarray) -> float:
+        diagonal = np.diag(self.gram).astype(np.float64)
+        return float(risen(self.bend, self.own / noise, self.measures(slice(None))[1], diagonal, self.scores - self.own, before, after, image_before.astype(np.float64), image_after.astype(np.float64)))
+
     def beyond(self, effect: np.ndarray) -> np.ndarray:
         """Which of ``step``'s effects are at ``most`` [records]. They stand for all of the law's mass from there outwards on their side, not for its density there: whoever learns a law from the effects
         themselves has to count them so, or it comes out too narrow."""
@@ -528,6 +556,16 @@ class YesNo(Products):
 
     def per_code(self, effect: np.ndarray) -> np.ndarray:
         return effect / self.weight
+
+    def of_code(self, effect: np.ndarray) -> np.ndarray:
+        return effect * self.weight
+
+    def scattered(self, means: np.ndarray, squares: np.ndarray) -> tuple[float, float]:
+        """The variance of a person's log odds over the draws of several chains, about the mean of them all, and what of it lies between the chains. ``means`` [chains, records] are per code, ``squares`` each
+        chain's mean sum of ``apart``. Chains that have settled at the same place have next to nothing between them."""
+        own = (means * self.weight).astype(np.float32)
+        shared, unit = own @ (own @ self.gram).T, self.noise(means) * self.open * self.people
+        return float((squares.mean() - shared.mean()) / unit), float((shared.trace() / len(own) - shared.mean()) / unit)
 
     def about(self, means: np.ndarray, effect: np.ndarray, square: float) -> tuple[YesNo, np.ndarray]:
         own, noise = means * self.weight, self.noise(means)
