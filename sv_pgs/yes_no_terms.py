@@ -1,4 +1,4 @@
-"""What the people say about one record's effect on a yes/no trait, in four numbers a record, for the chains of its effects (``piece_chains``).
+"""What the people say about one record's effect on a yes/no trait, in a few numbers a record, for the chains of its effects (``piece_chains``).
 
 All chains of a trait write its likelihood about the same log odds eta0 of each person (``Reference``). There a person has a chance p to be a case, the weight w = p (1 - p) and the
 response eta0 + (y - p) / w, and in this metric a chain is one of a measured trait with a noise of 1. But a record that few people have, or few cases, is far from the parabola that
@@ -6,27 +6,30 @@ this gives it: six cases among 20 carriers at 5 % cases are 13 nats in it, and 6
 
     b s - K(b + B),   s = sum of x (y - p),   K(u) = min over a of the sum of log(1 + p (e^(a + u x) - 1)) - p (a + u x),
 
-with B = (s - h) / omega what the others have moved since eta0 along the record's own genotype, h the shift of the parabola and omega = K''(0) its square. This is exact for records
+a the covariates' part, with B = (s - h) / omega what the others have moved since eta0 along the record's own genotype, h the shift of the parabola and omega = K''(0) its square. This is exact for records
 that aren't linked, for perfect copies, and wherever K is a parabola. Here
 
-    K(u) = omega / (c^2 q (1 - q)) (log(1 + q (e^(c u) - 1)) - q c u),
+    K(u) = sum over up to three groups of n (log(1 + q (e^(c u) - 1)) - q c u),
 
-whose third and fourth derivative at 0 are K's own (``_shaped``), and whose slope far out is never less than s: where all carriers are cases the likelihood gets flat and doesn't rise for ever. That is K itself for a rare allele, q the chance of its carriers, for a rare disease, q the allele's share, and for a
-parabola, c = 0. Where the dosages of a rare allele differ so much that no q has both derivatives, the third counts and q is 0.
+the likelihood of groups of n people each with one chance q, who all have the genotype c. For the carriers of a rare allele that is K itself: the groups are those of a Gauss rule of their
+chances, which has the numbers of people and the first five powers of the chances, so K has the slopes that it ends in and does not rise where all carriers are cases. For a common allele the covariates, the constant
+among them, follow the effect. Then the third and the fourth derivative at 0 tell most, and c and a common shift of the chances q give K's own (``_curve_of``).
 
 The curve changes its shape within 1 / |c|, one log odd per allele for called genotypes. Where hardly a case is expected among a record's carriers that is far less than its standard error 1 / omega^1/2, and
-where many more cases than expected are found the likelihood is narrower at its peak than at eta0. The unit of all distances is the smallest of the three (``in_units``). Across a node of the law that is narrow in that unit the likelihood is the parabola at u = B, and all goes in closed form: the many small
+where many more cases than expected are found the likelihood is narrower at its peak than at eta0. The unit of all distances is the smallest of the three (``in_units``). Across a node of the law that is narrow in that unit the likelihood is the parabola at u = B, whose
 effects are there. The wide nodes are summed over points (``_points``)."""
 from __future__ import annotations
 
 from typing import Any, NamedTuple
 
+import numba
 import numpy as np
 from scipy.special import expit
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
-from sv_pgs.compiled import compiled
+from sv_pgs.compiled import compiled, launch
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.piece_sweeps import _exponentials, _largest
 from sv_pgs.single_precision import WIDEST, _growths, _logarithms
@@ -45,7 +48,16 @@ _PARTS = 8
 """The steps of Runge and Kutta's fourth order from one point to the next."""
 
 _FLATTEST, _RAREST = 1e-3, 1e-6
-"""The least c, per standard error, and the least q. Below them K is what it is at them to single precision."""
+"""The least c, per standard error, and the least q and 1 - q. Below them K is what it is at them to single precision."""
+
+_ROUNDED, _FOUND = 1e-6, 1e-12
+"""What a sum in single precision, and the solution of an equation in double, can be off by, as a part of it."""
+
+_ALIKE = 0.001
+"""Up to this variance of 1 - 2 p, by the carriers' parts of the curvature, one chance stands for all of them."""
+
+_PEOPLE, _TOGETHER = 1024, 64
+"""The people whose genotypes beside the covariates are held at once, in a core's first cache, and the records whose codes are."""
 
 
 class Reference(NamedTuple):
@@ -97,106 +109,255 @@ def about(labels: F64Array, covariates: F64Array, score: F64Array, training: Boo
     return Reference(*found, factor)
 
 
+GROUPS = 3
+"""The most groups of people with one chance each."""
+
+CURVE = ("pull", "bend", *(f"share {group}" for group in range(GROUPS)), *(f"size {group}" for group in range(GROUPS)), "square")
+"""A likelihood's numbers in a unit of its record: s, c, each group's q and n, 0 people in a group that there isn't, and the square omega of the unit."""
+
+SQUARE = CURVE.index("square")
+
+
 class Terms(NamedTuple):
-    """Of each record or member: ``square`` omega per standard deviation, and in standard errors ``pull`` s, ``bend`` c and ``share`` q."""
+    """Of each record or member: ``square`` omega per standard deviation, and in ``own`` [``CURVE`` but the square, records] the others in standard errors."""
 
     square: F64Array
-    pull: F64Array
-    bend: F64Array
-    share: F64Array
+    own: F64Array
 
     def of(self, record: I64Array, sign: F64Array) -> Terms:
         """Those of members, each a ``record`` or its negation."""
-        return Terms(self.square[record], self.pull[record] * sign, self.bend[record] * sign, self.share[record])
+        own = self.own[:, record]
+        own[:2] *= sign
+        return Terms(self.square[record], own)
 
 
-def _shaped(powers: F64Array, square: F64Array, pull: F64Array, scales: F64Array) -> tuple[F64Array, F64Array]:
-    """``bend`` and ``share`` from ``powers`` [5, records, 3], the sums over the people of a record's code to the power 0 to 4, counted from any origin, times w, w (1 - 2 p) and
-    w (1 - 6 p (1 - p)). The constant is fitted anew at every effect. With the share r of the ``square`` that all covariates leave, K(u) is K0(r u) / r, K0 that of the constant alone: its curvature is
-    the ``square``, and far out its slope is K0's, since the score isn't shared with them. Where people's chances differ much, the curve with both derivatives can still end in a slope below the score, which
-    the exact one never does. Then the score takes the place of the fourth derivative."""
-    none, first, second, third, fourth = powers
-    middle = (first[:, 0] / none[:, 0])[:, None]
-    squares = second - 2.0 * middle * first + middle**2 * none
-    cubes = third - 3.0 * middle * second + 3.0 * middle**2 * first - middle**3 * none
-    fourths = fourth - 4.0 * middle * third + 6.0 * middle**2 * second - 4.0 * middle**3 * first + middle**4 * none
-    there = (square > 0.0) & (squares[:, 0] > 0.0)
-    whole, unit = np.where(there, squares[:, 0], 1.0), scales * np.sqrt(np.where(there, square, 1.0))
-    # From here on per standard error: r / unit is unit / whole.
-    lean, peak = cubes[:, 1] / whole * unit / whole, (fourths[:, 2] - 3.0 * np.square(squares[:, 1]) / none[:, 0]) / whole * np.square(unit / whole)
-    size = np.abs(lean)
-    steep = np.sqrt(np.maximum(np.maximum(3.0 * lean**2 - 2.0 * peak, lean**2), _FLATTEST**2))
-    share = 0.5 * (1.0 - size / steep)
-    # The slope's ends are 1 / (steep share) towards the bend and 1 / (steep (1 - share)) away from it.
-    most, towards = 1.0 / np.maximum(np.abs(pull), np.finfo(np.float64).tiny), (pull < 0.0) == (lean < 0.0)
-    short = steep * np.where(towards, share, 1.0 - share) > most
-    steep = np.where(short, np.where(towards, size + 2.0 * most, np.maximum(2.0 * most - size, most)), steep)
-    share = np.where(short, np.where(towards, most / steep, 1.0 - most / steep), share)
-    return np.where(there, np.where(lean < 0.0, -steep, steep), _FLATTEST), np.where(there, np.clip(share, _RAREST, 0.5), 0.5)
+@compiled(nogil=True, error_model="numpy")
+def _groups(powers, chance, size):
+    """The nodes and the weights of the Gauss rule for people's chances, of whom ``powers`` has the weighed number and the sums of the powers of their chances up to the fifth."""
+    chance[:], size[:] = 0.0, 0.0
+    people, mean = powers[0], powers[1] / powers[0]
+    chance[0], size[0] = mean, people
+    second, third, fourth, fifth = powers[2] / people / mean**2, powers[3] / people / mean**3, powers[4] / people / mean**4, powers[5] / people / mean**5
+    # The chances' powers about the mean, in units of it.
+    two, three, four = second - 1.0, third - 3.0 * second + 2.0, fourth - 4.0 * third + 6.0 * second - 3.0
+    five = fifth - 5.0 * fourth + 10.0 * third - 10.0 * second + 4.0
+    if two <= _ROUNDED * second:
+        return
+    steps, lean = np.zeros((GROUPS, GROUPS)), three / two
+    steps[0, 1] = steps[1, 0] = np.sqrt(two)
+    steps[1, 1] = lean
+    left = four - lean * three - two * two
+    if left > _ROUNDED * fourth:
+        steps[1, 2] = steps[2, 1] = np.sqrt(left / two)
+        steps[2, 2] = (five - 2.0 * lean * four + (lean * lean - 2.0 * two) * three + 2.0 * lean * two * two) / left
+    places, axes = np.linalg.eigh(steps)
+    for group in range(GROUPS):
+        chance[group], size[group] = min(max(mean * (1.0 + places[group]), 0.0), 1.0), people * axes[0, group] ** 2
+
+
+@compiled(nogil=True, error_model="numpy")
+def _curve_of(pull, lean, peak, usual, powers, own):
+    """``own`` (``Terms``) of a record with this ``pull``. ``lean`` and ``peak``: the third and the fourth derivative of its K at 0. ``powers``: the sums of y^2 p^k, k from 0 to 5, y the genotype beside the covariates.
+    ``usual``: the mean genotype of its carriers. All in standard errors.
+
+    With shares v of the curvature a group's level is t = 1 - 2 q, and the derivatives are c M and c^2 (3 (M^2 + V) - 1) / 2 for the levels' mean M and variance V. So c^2 (1 - 3 V) is 3 ``lean``^2 - 2 ``peak``,
+    which says nothing of c where V is a third. There c is the carriers' genotype, which it is anyway for a rare allele; with one group it is what the derivatives say."""
+    chance, size, shares, levels = np.empty(GROUPS), np.empty(GROUPS), np.zeros(GROUPS), np.zeros(GROUPS)
+    _groups(powers, chance, size)
+    whole = 0.0
+    for group in range(GROUPS):
+        shares[group], levels[group] = size[group] * chance[group] * (1.0 - chance[group]), 1.0 - 2.0 * chance[group]
+        whole += shares[group]
+    middle = spread = 0.0
+    for group in range(GROUPS):
+        shares[group] /= whole
+        middle += shares[group] * levels[group]
+    for group in range(GROUPS):
+        spread += shares[group] * (levels[group] - middle) ** 2
+    if spread < _ALIKE:
+        shares[:], levels[:], spread = 0.0, middle, 0.0
+        shares[0] = 1.0
+    lowest, highest = 0.0, 0.0
+    for group in range(GROUPS):
+        if shares[group] > 0.0:
+            lowest, highest = min(lowest, levels[group] - middle), max(highest, levels[group] - middle)
+    known = 1.0 - 3.0 * spread
+    bend = np.sqrt(max((known * (3.0 * lean * lean - 2.0 * peak) + spread * usual * usual) / (known * known + spread), lean * lean, _FLATTEST * _FLATTEST))
+    # No level is beyond 1. If the third derivative asks for one, c is larger.
+    towards = lean if usual > 0.0 else -lean
+    if towards > bend * (1.0 - highest) > 0.0:
+        bend = towards / (1.0 - highest)
+    elif -towards > bend * (1.0 + lowest) > 0.0:
+        bend = -towards / (1.0 + lowest)
+    middle = min(max(towards / bend, -1.0 - lowest), 1.0 - highest) - middle
+    end = 0.0
+    for group in range(GROUPS):
+        chance[group] = min(max(0.5 * (1.0 - levels[group] - middle), _RAREST), 1.0 - _RAREST)
+        # The people of a group for a c of 1, and the slope that all of them have far out on the side of the pull.
+        size[group] = shares[group] / (chance[group] * (1.0 - chance[group]))
+        end += size[group] * (1.0 - chance[group] if (pull > 0.0) == (usual > 0.0) else chance[group])
+    if abs(pull) * bend > end:
+        bend = end / abs(pull)
+    own[0], own[1] = pull, bend if usual > 0.0 else -bend
+    for group in range(GROUPS):
+        own[2 + group], own[2 + GROUPS + group] = chance[group], size[group] / (bend * bend)
 
 
 class Asked(NamedTuple):
-    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], with the sums ``whole``, and ``curved``, its first three columns; and the reference's ``factor``."""
+    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], the weights, the slopes and the weighed covariates, with the sums ``whole``; the reference's ``factor``; and in single precision
+    the ``chance`` of each person and ``design`` [covariates, people], the covariates, orthonormal in the weights. Both are 0 for people who don't count."""
 
     linear: F64Array
     whole: F64Array
-    curved: F64Array
     factor: F64Array
+    chance: F32Array
+    design: F32Array
 
     @classmethod
     def about(cls, reference: Reference, covariates: F64Array) -> Asked:
-        weights, spread = reference.weights, reference.chance * (1.0 - reference.chance)
-        curved = np.column_stack([weights, weights * (1.0 - 2.0 * reference.chance), weights * (1.0 - 6.0 * spread)])
-        linear = np.column_stack([curved, reference.pull, weights[:, None] * covariates])
-        return cls(linear, linear.sum(axis=0), curved, reference.factor)
+        weights = reference.weights
+        linear, design = np.column_stack([weights, reference.pull, weights[:, None] * covariates]), np.ascontiguousarray((covariates @ reference.factor).T, dtype=np.float32)
+        return cls(linear, linear.sum(axis=0), reference.factor, reference.chance.astype(np.float32), design * (weights > 0.0))
+
+
+@compiled(parallel=True, nogil=True, error_model="numpy", fastmath={"contract", "reassoc", "nsz"})
+def _curves(codes, means, scales, square, pull, slopes, chance, design, own):
+    """``own`` (``Terms``) of each record of the signed ``codes`` [records, people], whose genotypes have the ``slopes`` [records, covariates] on the ``design``.
+
+    With y the genotype beside the covariates, d a person's of the design, the third derivative of K is the sum of w (1 - 2 p) y^3, and the fourth that of w (1 - 6 w) y^4 less 3 times the square of the sums of
+    w (1 - 2 p) y^2 d: so much the covariates' part follows."""
+    people, wide, one = codes.shape[1], design.shape[0], np.float32(1.0)
+    two, three, six, seven, twelve = np.float32(2.0), np.float32(3.0), np.float32(6.0), np.float32(7.0), np.float32(12.0)
+    for record in numba.prange(codes.shape[0]):
+        if square[record] <= 0.0:
+            continue
+        rest, leaning, sums, along = np.empty(_PEOPLE, np.float32), np.empty(_PEOPLE, np.float32), np.zeros(10), np.zeros(wide)
+        # The carriers are those of the rarer allele.
+        without = np.float32(-CODES_PER_DOSAGE if means[record] <= 0.0 else CODES_PER_DOSAGE)
+        scale, start = np.float32(1.0 / scales[record]), np.float32(np.float64(without) - means[record])
+        for first in range(0, people, _PEOPLE):
+            here = slice(first, min(first + _PEOPLE, people))
+            code, risk = codes[record, here], chance[here]
+            s0 = s1 = s2 = s3 = s4 = s5 = third = fourth = squares = cubes = np.float32(0.0)
+            for i in range(code.shape[0]):
+                risen = np.float32(code[i]) - without
+                rest[i] = (risen + start) * scale
+                weighed = risk[i] * (one - risk[i]) * (risen * risen)
+                squares += weighed
+                cubes += weighed * risen
+            for column in range(wide):
+                slope, values = np.float32(slopes[record, column]), design[column, here]
+                for i in range(code.shape[0]):
+                    rest[i] -= slope * values[i]
+            for i in range(code.shape[0]):
+                y, p = rest[i], risk[i]
+                counts = one if p > 0.0 else np.float32(0.0)
+                none = y * y * counts
+                first_, second = none * p, none * p * p
+                third_ = second * p
+                fourth_ = third_ * p
+                leaning[i] = first_ - three * second + two * third_
+                s0 += none
+                s1 += first_
+                s2 += second
+                s3 += third_
+                s4 += fourth_
+                s5 += fourth_ * p
+                third += y * leaning[i]
+                fourth += y * y * (first_ - seven * second + twelve * third_ - six * fourth_)
+            for number, value in enumerate((s0, s1, s2, s3, s4, s5, third, fourth, squares, cubes)):
+                sums[number] += value
+            for column in range(wide):
+                found, values = np.float32(0.0), design[column, here]
+                for i in range(code.shape[0]):
+                    found += leaning[i] * values[i]
+                along[column] += found
+        whole, follows = square[record], 0.0
+        for column in range(wide):
+            follows += along[column] * along[column]
+        root = np.sqrt(whole)
+        _curve_of(pull[record], sums[6] / (whole * root), (sums[7] - 3.0 * follows) / (whole * whole), sums[9] / sums[8] / (scales[record] * root), sums[:6], own[:, record])
 
 
 def terms_of(codes: Any, asked: Asked) -> Terms:
     """The terms of the records of ``codes`` (``SharedRows``). A record that doesn't vary beside the covariates among a trait's people has none at all: what rounding leaves of its products must not be
     divided by a standard error."""
-    linear, whole, curved, factor = asked
+    linear, whole, factor, chance, design = asked
     first, shift = codes.back_powers(linear, 1), codes.shift
-    powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *(codes.back_powers(curved, power) for power in (2, 3, 4))])
-    products = (first[:, 3:] + shift[:, None] * whole[3:]) / codes.scales[:, None]
-    plain = (powers[2, :, 0] + shift * (2.0 * powers[1, :, 0] + shift * whole[0])) / np.square(codes.scales)
-    square = plain - np.square(products[:, 1:] @ factor).sum(axis=1)
+    products = (first[:, 1:] + shift[:, None] * whole[1:]) / codes.scales[:, None]
+    plain = (codes.back_powers(linear[:, :1], 2)[:, 0] + shift * (2.0 * first[:, 0] + shift * whole[0])) / np.square(codes.scales)
+    slopes = products[:, 1:] @ factor
+    square = plain - np.square(slopes).sum(axis=1)
     square[square <= codes.samples * np.finfo(np.float64).eps * plain] = 0.0
     pull = np.divide(products[:, 0], np.sqrt(square), out=np.zeros(square.size), where=square > 0.0)
-    return Terms(square, pull, *_shaped(powers, square, pull, codes.scales))
-
-
-CURVE = ("pull", "bend", "share", "square")
-"""A member's terms in its unit (``in_units``), and the square omega of the unit, at most 1."""
+    own = np.zeros((len(CURVE) - 1, square.size))
+    own[1], own[2], own[2 + GROUPS] = _FLATTEST, 0.5, 4.0 / _FLATTEST**2  # a parabola
+    for start in range(0, square.size, _TOGETHER):
+        here = slice(start, start + _TOGETHER)
+        launch(_curves, codes.packed.signed(codes.place[here]), codes.means[here], codes.scales[here], square[here], pull[here], slopes[here], chance, design, own[:, here])
+    return Terms(square, own)
 
 
 @compiled(nogil=True, error_model="numpy")
-def _lost(far, bend, share, square):
-    """K at ``far`` units from the reference."""
-    along = bend * far
+def _lost(far, curve):
+    """K at ``far`` from the reference."""
+    along, found = curve[1] * far, 0.0
     over = max(along - np.float64(WIDEST), 0.0)
-    return square * (np.log1p(share * np.expm1(along - over)) + over - share * along) / (bend * bend * share * (1.0 - share))
+    growth = np.expm1(along - over)
+    for group in range(GROUPS):
+        share, size = curve[2 + group], curve[2 + GROUPS + group]
+        if size > 0.0:
+            found += size * (np.log1p(share * growth) + over - share * along)
+    return found
 
 
 @compiled(nogil=True, error_model="numpy")
-def _leaning(far, bend, share, square):
+def _leaning(far, curve):
     """K's slope and curvature there."""
+    bend, slope, curvature = curve[1], 0.0, 0.0
     growth = np.expm1(min(bend * far, np.float64(WIDEST)))
-    whole = 1.0 + share * growth
-    return square * growth / (bend * whole), square * (1.0 + growth) / (whole * whole)
+    for group in range(GROUPS):
+        share, size = curve[2 + group], curve[2 + GROUPS + group]
+        if size > 0.0:
+            inside, whole = size * share * (1.0 - share), 1.0 + share * growth
+            slope += inside * growth / whole
+            curvature += inside * (1.0 + growth) / (whole * whole)
+    return bend * slope, bend * bend * curvature
 
 
 @compiled(nogil=True, error_model="numpy")
-def _peak(pull, bend, share, square):
-    """Where K's slope is the ``pull``. With cases or controls alone among the carriers that is nowhere: then where the likelihood gets flat, at one expected control or case."""
-    left, even, whole = square - share * bend * pull, (1.0 - share) / share, square / (bend * bend * share * (1.0 - share))
-    growth = 1.0 + bend * pull / left if left > 0.0 else np.inf
-    return np.log(min(max(growth, min(1.0, even / whole)), max(1.0, even * whole))) / bend
+def _peak(curve):
+    """Where K's slope is the pull: there as many cases are expected as there are. With cases or controls alone among the carriers that is nowhere: then where the likelihood gets flat, at one expected control or case."""
+    bend, people, cases, low, high = curve[1], 0.0, 0.0, np.inf, -np.inf
+    for group in range(GROUPS):
+        people += curve[2 + GROUPS + group]
+        cases += curve[2 + GROUPS + group] * curve[2 + group]
+    wanted = min(max(cases + curve[0] / bend, min(1.0, cases)), people - min(1.0, people - cases))
+    # With the wanted share of cases in a group its odds would have grown so much.
+    for group in range(GROUPS):
+        if curve[2 + GROUPS + group] > 0.0:
+            along = np.log(wanted / (people - wanted)) - np.log(curve[2 + group] / (1.0 - curve[2 + group]))
+            low, high = min(low, along), max(high, along)
+    along = 0.5 * (low + high)
+    while high - low > _FOUND * (1.0 + abs(along)):
+        found = steep = 0.0
+        for group in range(GROUPS):
+            share, size = curve[2 + group], curve[2 + GROUPS + group]
+            if size > 0.0:
+                now = share / (share + (1.0 - share) * np.exp(-along))
+                found, steep = found + size * now, steep + size * now * (1.0 - now)
+        low, high = (along, high) if found < wanted else (low, along)
+        step = along + (wanted - found) / steep
+        if abs(step - along) <= _FOUND * (1.0 + abs(along)):
+            break
+        along = step if low < step < high else 0.5 * (low + high)
+    return along / bend
 
 
 @compiled(nogil=True, error_model="numpy")
-def _gain(shift, peak, pull, bend, share, square):
+def _gain(shift, peak, curve):
     """What the likelihood wins from no effect to its ``peak``."""
-    return pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
+    return curve[0] * (peak - shift) - _lost(peak, curve) + _lost(shift, curve)
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -207,41 +368,43 @@ def _end(gain, variance):
 
 @compiled(nogil=True, error_model="numpy")
 def in_units(terms, curve):
-    """The ``CURVE`` [4, members] of members with these ``terms`` [``Terms`` but the square, members], in standard errors. In a unit neither c nor the likelihood's curvature at its peak is above 1."""
-    for j in range(terms.shape[1]):
-        pull, bend, share = np.float64(terms[0, j]), np.float64(terms[1, j]), np.float64(terms[2, j])
-        within = max(1.0, abs(bend), np.sqrt(_leaning(_peak(pull, bend, share, 1.0), bend, share, 1.0)[1]))
-        curve[0, j], curve[1, j], curve[2, j], curve[3, j] = pull / within, bend / within, share, 1.0 / (within * within)
+    """The ``curve`` [``CURVE``] of a member with these ``terms`` [``Terms.own``], in standard errors. In a unit neither c nor the likelihood's curvature at its peak is above 1."""
+    for number in range(SQUARE):
+        curve[number] = terms[number]
+    within = max(1.0, abs(curve[1]), np.sqrt(_leaning(_peak(curve), curve)[1]))
+    curve[0], curve[1], curve[SQUARE] = curve[0] / within, curve[1] / within, 1.0 / (within * within)
 
 
 @compiled(nogil=True, error_model="numpy", fastmath={"contract"})
-def _heights(far, shift, pull, bend, share, square, heights, lines, powers, exponents):
+def _heights(far, shift, curve, heights, growths, inside, powers, exponents):
     """The log likelihood of an effect at each of the points ``far``, but for what is the same at all: ``_lost`` in single precision."""
-    size = np.float32(np.float64(square) / (np.float64(bend) * np.float64(bend) * np.float64(share) * (1.0 - np.float64(share))))
+    pull, bend, none = np.float32(curve[0]), np.float32(curve[1]), np.float32(0.0)
     for p in range(far.shape[0]):
-        lines[p] = bend * (far[p] + shift)
-        heights[p] = WIDEST if lines[p] > WIDEST else lines[p]
-    _growths(heights, powers)
-    for p in range(far.shape[0]):
-        heights[p] *= share
-    _logarithms(heights, powers, exponents)
-    for p in range(far.shape[0]):
-        over = lines[p] - WIDEST if lines[p] > WIDEST else np.float32(0.0)
-        heights[p] = far[p] * pull - size * ((heights[p] + over) - share * lines[p])
+        along = bend * (far[p] + shift)
+        growths[p] = WIDEST if along > WIDEST else along
+        heights[p] = far[p] * pull
+    _growths(growths, powers)
+    for group in range(GROUPS):
+        share, size = np.float32(curve[2 + group]), np.float32(curve[2 + GROUPS + group])
+        if size > none:
+            for p in range(far.shape[0]):
+                inside[p] = share * growths[p]
+            _logarithms(inside, powers, exponents)
+            for p in range(far.shape[0]):
+                along = bend * (far[p] + shift)
+                over = along - WIDEST if along > WIDEST else none
+                heights[p] -= size * ((inside[p] + over) - share * along)
 
 
 @compiled(nogil=True, error_model="numpy")
 def _together(curve, j, i, shift_j, shift_i, link_j, link_i, far_j, far_i):
     """The log likelihood of two linked effects against none, each in its own unit: one first and then the other, the mean of the two orders. The ``shift`` of each is without the other, which adds its effect
     times the ``link`` of the one it shifts."""
-    pull_j, bend_j, share_j, square_j = curve[j]
-    pull_i, bend_i, share_i, square_i = curve[i]
+    one, other = curve[j], curve[i]
     beside_j, beside_i = shift_j + link_j * far_i, shift_i + link_i * far_j
-    first = _lost(shift_j, bend_j, share_j, square_j) - _lost(shift_j + far_j, bend_j, share_j, square_j)
-    first += _lost(beside_i, bend_i, share_i, square_i) - _lost(beside_i + far_i, bend_i, share_i, square_i)
-    second = _lost(shift_i, bend_i, share_i, square_i) - _lost(shift_i + far_i, bend_i, share_i, square_i)
-    second += _lost(beside_j, bend_j, share_j, square_j) - _lost(beside_j + far_j, bend_j, share_j, square_j)
-    return far_j * pull_j + far_i * pull_i + 0.5 * (first + second)
+    first = _lost(shift_j, one) - _lost(shift_j + far_j, one) + _lost(beside_i, other) - _lost(beside_i + far_i, other)
+    second = _lost(shift_i, other) - _lost(shift_i + far_i, other) + _lost(beside_j, one) - _lost(beside_j + far_j, one)
+    return far_j * one[0] + far_i * other[0] + 0.5 * (first + second)
 
 
 @compiled(nogil=True, error_model="numpy")
