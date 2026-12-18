@@ -55,7 +55,7 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
     assert len(found) == 2 and all((tmp_path / f"{trait}.{name}.npz").exists() for name in ("few", "many"))
     for name, own in zip(("few", "many"), found):
         by_round = np.load(tmp_path / f"{trait}.{name}.npz")["by_round"]
-        assert len(by_round) == own["rounds"] and np.allclose(by_round[own["way"][1]["round"] + 1, : law_learning.NUMBERS], own["way"][1]["numbers"], atol=0.01), own
+        assert len(by_round) == own["rounds"] and np.allclose(by_round[own["way"][1]["round"] + 1, : effect_law.trait_numbers(trait == "ill")], own["way"][1]["numbers"], atol=0.01), own
         assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
         assert abs(own["r2"] - own["with the true law"]["r2"]) < 0.1, own
         assert 0.0 < own["varies"] < 1.0, own
