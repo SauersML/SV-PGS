@@ -150,7 +150,7 @@ def true_law(file: Path, engine: Engine, slope: float) -> effect_law.Nodes | Non
     # A record that doesn't act keeps e^-16 of the variance that it has if it does, as in ``learn_law.true_law``.
     return effect_law.Nodes(
         np.clip(kept["share"][kept["kind"][rows], 1], 1e-12, 1.0 - 1e-12), np.log(np.maximum(variance, 1e-30)), np.array([False, True]), np.zeros(2), np.array([-16.0, 0.0]),
-        np.zeros((law_learning.NUMBERS, 2)), np.zeros((law_learning.NUMBERS, 2)),
+        *np.zeros((2, effect_law.trait_numbers(engine.trait.labels is not None), 2)),
     )
 
 
@@ -200,7 +200,7 @@ def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawCo
 def begun(by_round: np.ndarray, parts: list[tuple[int, int]], names: Sequence[str]) -> dict[str, float]:
     """The numbers of the law that the rounds with the whole genome begin with, of all ``by_round``: what a part of it has said before."""
     numbers = by_round[sum(rounds for _pieces, rounds in parts[:-1])]
-    return dict(zip([*effect_law.TRAIT, *(f"{name}, {what}" for what in ("odds", "variance") for name in names)], np.round(numbers, 2).tolist(), strict=True))
+    return dict(zip([*effect_law.TRAIT[: effect_law.own_count(numbers, len(names))], *(f"{name}, {what}" for what in ("odds", "variance") for name in names)], np.round(numbers, 2).tolist(), strict=True))
 
 
 def write(path: Path, engine: Engine, records: int, found: dict, design: LawColumns, columns: effect_law.OwnColumns, base: np.ndarray, label: str, r2: float) -> None:

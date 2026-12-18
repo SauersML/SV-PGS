@@ -13,7 +13,6 @@ from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
 from sv_pgs.visits import SUMS
 
-NUMBERS = len(effect_law.TRAIT)
 # A launch's threads: eight warps of 32, as everywhere; no result depends on it.
 _THREADS = 256
 
@@ -31,11 +30,11 @@ class CardLaws:
     changes nothing. An array that several laws share is on the card once.
 
     The slopes are those of the pieces of ``layout`` that this card draws, with whose groups the sampler has to read, by parts of a trait's own records there. ``owner`` [chain] is each chain's law
-    and ``sets`` [chain] its half of that law's chains, 2 law or 2 law + 1. ``passes`` count in a read."""
+    and ``sets`` [chain] its half of that law's chains, 2 law or 2 law + 1. ``passes`` count in a read. ``numbers``: how many a law has of its own."""
 
     def __init__(
         self, cupy: Any, others: np.ndarray, frequencies: Sequence[np.ndarray], bases: Sequence[np.ndarray], own: Sequence[np.ndarray], layout: Layout, owner: np.ndarray, sets: np.ndarray,
-        passes: int,
+        passes: int, numbers: int,
     ) -> None:
         self._cupy, self._layout, self._passes, records, self._width = cupy, layout, passes, len(others), 1 + others.shape[1]
         self._others, self._held, self._places = cupy.asarray(np.ascontiguousarray(others), dtype=np.float32), [], []
@@ -54,8 +53,8 @@ class CardLaws:
             (cupy.asarray(np.stack([np.pad(one, ((0, 0), (0, parts + 1 - one.shape[1])), mode="edge") for one in of_group]), dtype=np.int32), cupy.asarray(numbers[drawn], dtype=np.int32))
             for of_group, numbers, drawn in zip(zip(*cuts), map(np.array, layout.pieces), layout.own, strict=True)
         ]
-        self._sums = cupy.zeros((2 * len(own), sum(map(len, layout.pieces)), parts, NUMBERS + 2 * self._width), dtype=np.float32)
-        self._constants = {"LAWS": len(SUMS), "NUMBERS": NUMBERS, "COLUMNS": self._width, "PARTS": parts}
+        self._sums = cupy.zeros((2 * len(own), sum(map(len, layout.pieces)), parts, numbers + 2 * self._width), dtype=np.float32)
+        self._constants = {"LAWS": len(SUMS), "NUMBERS": numbers, "COLUMNS": self._width, "PARTS": parts}
 
     def _cut(self, own: np.ndarray) -> tuple[list[np.ndarray], dict[int, int]]:
         """Where in each group the parts of a trait's ``own`` records begin and end [piece that this card draws][part + 1], and how many parts each piece has, by its number."""

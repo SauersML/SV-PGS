@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 
 from sv_pgs import effect_law
-from sv_pgs.card_law import NUMBERS, CardLaws
+from sv_pgs.card_law import CardLaws
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.law_learning import NO_EFFECT
+from sv_pgs.law_learning import NO_EFFECT, NUMBERS
 from sv_pgs.visits import SUMS
 
 cupy = _try_import_cupy()
@@ -37,7 +37,7 @@ def test_laws_and_slopes_are_those_of_the_learner(annotations: int) -> None:
         pieces=GROUPS, own=[slice(0, 2)] * 2, numbers=[np.concatenate([members[piece] for piece in group]) for group in GROUPS], members=[cupy.asarray(np.concatenate([members[piece] for piece in group]), dtype=np.int32) for group in GROUPS],
         genotypes=SimpleNamespace(groups=[SimpleNamespace(starts=[0, *np.cumsum(LENGTHS[group]).tolist()]) for group in GROUPS]),
     )
-    laws = CardLaws(cupy, others, [one.frequency for one in columns], bases, own, layout, owner, 2 * owner + 2 * chain // CHAINS, PASSES)
+    laws = CardLaws(cupy, others, [one.frequency for one in columns], bases, own, layout, owner, 2 * owner + 2 * chain // CHAINS, PASSES, NUMBERS)
     numbers = np.stack([effect_law.start(name, 1e-5, annotations) for name in ("few", "many", "wide")])
     numbers[:, NUMBERS:] = rng.normal(0.0, 0.7, (LAWS, 2 * annotations))
     prior, expected = laws.at(numbers, cupy.ones((records, LAWS), dtype=np.float32)), [effect_law.nodes_of(*law) for law in zip(numbers, columns, bases, strict=True)]

@@ -93,7 +93,7 @@ def growing(count: int, first: int) -> list[Sequence[int]]:
 
 def nothing_yet(trait: Trait, reference: Reference | None = None) -> Model:
     """The trait without effects; its chains bring their laws, of as many nodes as this one has. ``reference``: what a yes/no trait's likelihood is written about."""
-    adjusted, nodes = trait.gaussian.adjusted, np.zeros((1, effect_law.NODES))
+    adjusted, nodes = trait.gaussian.adjusted, np.zeros((1, effect_law.node_count(effect_law.trait_numbers(trait.labels is not None))))
     law = Law(nodes, nodes, np.broadcast_to(0.0, trait.own.size))
     return Model(adjusted, trait.root, trait.target, trait.gaussian.unit_factor[0], trait.squares, law) if reference is None else Model.yes_no(adjusted, reference, law)
 
@@ -165,7 +165,7 @@ class Starts:
         self._parts, self._often = effect_law.pieces_of(len(self.stretches)), (passes * np.bincount(sets))[:, None, None]
         self._slopes: dict[int, list[np.ndarray]] = {}
         self._midway = False
-        self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
+        self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, effect_law.trait_numbers(trait.labels is not None))
 
     def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, paired: bool = False) -> PieceChains:
         """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``paired``: ``PieceChains``'."""
@@ -401,9 +401,9 @@ class _Rounds:
                 farthest = [round(float(own), 1) for own in np.abs(starts.explained()).reshape(len(updates), -1).max(axis=1)]
                 odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}"
             for update, gain, noise, far, way in zip(updates, gains, starts.noise, farthest, self.ways, strict=True):
-                way.append({"round": len(update.by_round) - 1, "promised": gain, "noise": float(noise), "farthest": far, "numbers": update.numbers[:NUMBERS].tolist()})
+                way.append({"round": len(update.by_round) - 1, "promised": gain, "noise": float(noise), "farthest": far, "numbers": update.numbers[: update.own].tolist()})
             log(f"the effects' law, round {turn + 1} of {self._rounds}{self._where}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}; "
-                f"{', '.join(effect_law.TRAIT)}: {'; '.join(f'{name} ' + ', '.join(f'{number:.3g}' for number in update.by_round[-1][:NUMBERS]) for name, update in zip(self._names, updates))}")
+                f"{', '.join(effect_law.TRAIT)}: {'; '.join(f'{name} ' + ', '.join(f'{number:.3g}' for number in update.by_round[-1][: update.own]) for name, update in zip(self._names, updates))}")
 
     def journal_state(self) -> _Standing:
         explained = None if self._explained is None else vars(self._explained)
@@ -431,7 +431,8 @@ def learned(
 ) -> list[dict]:
     """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds``, the number of ``rounds`` and the ``parts`` that they were with (``_Rounds.parts``). Each law begins at a start of
     ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read in the last half of the rounds. ``first``: how many stretches it begins on (``Starts.parts``), and ``later`` how many rounds it gets with each further part. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
-    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed, known) for name, level in zip(names, levels, strict=True)]
+    own = effect_law.trait_numbers(starts.trait.labels is not None)
+    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed, known, own) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, starts.parts(first), later)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
@@ -499,9 +500,6 @@ def learn(
         explained, usual = Explained(trait.target, len(starts), chains), len(side.stretches)
     else:
         explained, usual = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains), FIRST
-        # One class of acting records until two comparisons of the second class, together with a prior on the genetic share of the variance, against the law before there was a second class: in the
-        # benchmark's exact chain on ten new draws of yes/no traits, and if it is better there, with this learner on the same people and random numbers. Where it isn't, one class stays and this says why.
-        known = effect_law.one_class(columns.shape[1], known)
     # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
     level = trait.expected / float(np.exp(base[trait.own]).mean())
     laws = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, usual if first is None else first, later, known)

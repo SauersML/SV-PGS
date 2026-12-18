@@ -14,7 +14,7 @@ import numpy as np
 from sv_pgs import law_learning
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
-from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
+from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors, own_count
 from sv_pgs.first_fit import Ended
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.posterior_chains import sample_further
@@ -74,7 +74,7 @@ def _saved(law: LawColumns, learned: law_learning.Learned) -> SavedLaw:
     if published.any():
         log(f"the effects' law has a published prior for {', '.join(np.array(law.names)[published])}")
     for start, own in zip(law_learning.STARTS, learned.laws, strict=True):
-        log(f"the effects' law from the start {start}: {', '.join(f'{name} {number:.3g}' for name, number in zip(TRAIT, own['numbers']))}; "
+        log(f"the effects' law from the start {start}: {', '.join(f'{name} {number:.3g}' for name, number in zip(TRAIT, own['numbers'][: own_count(own['numbers'], len(law.names))]))}; "
             f"columns that matter: {', '.join(f'{name} ({chance:.0%})' for name, chance in zip(law.names, np.where(published, 0.0, own['matters'])) if chance > 0.5) or 'none'}")
     told = learned.verdict
     log(f"the effects' law {'has settled' if told.settled else 'has not settled: ' + '; '.join(told.reasons)}; from the first to the second half of the counted reads the score changed by {told.change:.2g} "

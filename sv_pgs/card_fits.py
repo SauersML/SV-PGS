@@ -24,7 +24,7 @@ import numpy as np
 from sv_pgs import effect_law
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.card_genotypes import Covariates, People
-from sv_pgs.card_law import NUMBERS, CardLaws
+from sv_pgs.card_law import CardLaws
 from sv_pgs.card_log_odds import LogOdds
 from sv_pgs.card_sampler import (
     CardSampler,
@@ -156,6 +156,7 @@ class _Shared:
 
         records, laws = first.base.size, len(asked) * count
         self._yes_no = first.trait.labels is not None
+        numbers = effect_law.trait_numbers(self._yes_no)
         labels = np.stack([np.where(one.trait.counted, one.trait.labels, np.nan) for one in asked]) if self._yes_no else None
         frequencies, own_records = by_law(lambda one: one.columns.frequency), by_law(lambda one: one.trait.own)
         bases = by_law(lambda one: np.where(one.trait.own, one.base - np.log(one.trait.left), NO_EFFECT))
@@ -179,9 +180,9 @@ class _Shared:
                 weighed = cupy.repeat(cupy.asarray(np.stack([one.trait.squares for one in asked], axis=1), dtype=np.float32), count, axis=1)
             learning = CardSampler(
                 cupy, layout, People(cupy, covariates, weights, without, self._law, share), None, cupy.zeros((records, self._law.size), dtype=np.float32),
-                names=np.column_stack([self._law % count, chain]), sets=sets, passes=first.passes, seed=first.seed, before=first.before, numbers=NUMBERS,
+                names=np.column_stack([self._law % count, chain]), sets=sets, passes=first.passes, seed=first.seed, before=first.before, numbers=numbers,
             )
-            of_laws = CardLaws(cupy, first.columns.others, frequencies, bases, own_records, layout, self._law, sets, first.passes)
+            of_laws = CardLaws(cupy, first.columns.others, frequencies, bases, own_records, layout, self._law, sets, first.passes, numbers)
             card = _OnCard(targets, weighed, of_laws, learning, about, told)
             if about is not None:
                 self._written(card, slice(0, len(asked)), learning.effect[:, :0])

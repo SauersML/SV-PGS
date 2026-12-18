@@ -12,7 +12,7 @@ import numpy as np
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.config import TraitType
-from sv_pgs.effect_law import TRAIT, SavedLaw
+from sv_pgs.effect_law import TRAIT, SavedLaw, own_count
 from sv_pgs.posterior_chains import CHAINS, Stood
 
 if TYPE_CHECKING:
@@ -58,7 +58,8 @@ class Ended:
 def moved_law(law: SavedLaw, columns: LawColumns) -> SavedLaw:
     """``law`` in numbers for columns less the means of ``columns`` over their spreads, and scales less their level: every record keeps its chance to act and its variances. One whose annotation is
     missing counts as an average one, and so moves with the average."""
-    first, count, names = len(TRAIT), len(columns.names), list(columns.names)
+    count, names = len(columns.names), list(columns.names)
+    first = own_count(law.numbers, count)
     # The length is that of structural variants alone, so what its middle moves is theirs and not every record's.
     step, length = names.index("SV"), names.index("SV length")
     everybody_s = np.arange(count) != length

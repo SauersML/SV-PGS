@@ -146,7 +146,7 @@ def test_a_common_traits_scores_are_as_large_as_a_chain_over_the_people_makes_th
 
 
 def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path):
-    """40 cases, 200 records with 1 to 5 carriers, half of them copies of others, and 20 common ones, under the law that the start "wide" begins with."""
+    """40 cases, 200 records with 1 to 5 carriers, half of them copies of others, and 20 common ones, under the law that the start "wide" begins with, of one class as yes/no traits have it."""
     rng, people = np.random.default_rng(9), 2000
     covariates, values = np.column_stack([np.arange(people) < 100, rng.standard_normal(people)]).astype(float), np.zeros(people)
     values[rng.choice(people, 40, replace=False)] = 1.0
@@ -156,7 +156,7 @@ def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path)
         codes[record + 1] = codes[record]
     codes[200:] = rng.random((20, people)) < 0.2
     mean = 1e-4
-    law = learn_law.Law(np.full(220, 0.95), np.zeros(220), effect_law.start("wide", mean, 0))
+    law = learn_law.Law(np.full(220, 0.95), np.zeros(220), effect_law.start("wide", mean, 0, effect_law.trait_numbers(True)))
     with ThreadPoolExecutor(1) as pool:
         products = _read(tmp_path, codes, values, covariates)
         odds = learn_law.means_of(products, [law], 60, 3, pool) / products.noise(np.zeros(1)) * 127.0

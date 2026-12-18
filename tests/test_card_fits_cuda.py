@@ -80,7 +80,8 @@ class Made:
         return law_learning._begun(self.trait(trait, source), self.columns[trait], self.base, len(STARTS), CHAINS, PASSES, 3)
 
     def numbers(self, trait: int) -> list[np.ndarray]:
-        return [effect_law.start(name, self.starting[trait].mean_variance, self.columns[trait].shape[1]) for name in STARTS]
+        own = effect_law.trait_numbers(self.labels[trait] is not None)
+        return [effect_law.start(name, self.starting[trait].mean_variance, self.columns[trait].shape[1], own) for name in STARTS]
 
     def learnt(self, trait: int, source: Any) -> dict[str, np.ndarray]:
         """The trait's fit as ``learned_fit`` has it, in few rounds; a yes/no trait's effects are averaged where they were learned."""
