@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 
 from benchmarks.filed_genotypes import from_disk, mounted, processor
-from sv_pgs import shared_codes, shared_rows, store_block_source
+from sv_pgs import shared_codes, shared_rows
 from sv_pgs.dosage_store import DosageStore, StoreRowReader
 from sv_pgs.finished import tree_digest
 from sv_pgs.shared_codes import GROUP, Disk, SharedCodes, TrainingCodes, held_bytes, read_together
@@ -127,7 +127,7 @@ def other_steps(store: DosageStore, records: int, threads: int) -> None:
 
 
 def with_other_seeds(store: DosageStore, records: int, threads: int, seeds: int) -> None:
-    """The sums of the columns' sizes, plain and weighted by the records' variances, for each seed with as many random columns as a fit takes, against ``PROBES`` columns."""
+    """The sums of the columns' sizes, plain and weighted by the records' variances, for each seed, against their mean over all of them."""
     rng, people = np.random.default_rng(0), store.n_samples
     codes, budget = TrainingCodes(store, np.arange(records), np.arange(people)), cpu_budget(cpu_threads=threads)
     covariates, trait = np.column_stack([np.ones(people), rng.standard_normal((people, 10))]), rng.standard_normal((people, 1))
@@ -137,11 +137,9 @@ def with_other_seeds(store: DosageStore, records: int, threads: int, seeds: int)
         weights = np.bincount(found.ties.group, np.square(found.scales), found.ties.group_count)
         return np.array([found.square_columns.sum(), weights @ found.square_columns])
 
-    few = [sums(seed) for seed in range(1, seeds + 1)]
-    store_block_source.PROBED = records  # so that these records need them all
-    all_of_them = sums(seeds + 1)
-    print("seed\tsum\tweighted sum\n" + "\n".join(f"{seed}\t{plain:+.2%}\t{weighted:+.2%}" for seed, (plain, weighted) in enumerate(np.array(few) / all_of_them - 1, 1)))
-    print(f"# off from {store_block_source.PROBES} columns with another seed; {people} people, {records} records", flush=True)
+    found = np.array([sums(seed) for seed in range(1, seeds + 1)])
+    print("seed\tsum\tweighted sum\n" + "\n".join(f"{seed}\t{plain:+.2%}\t{weighted:+.2%}" for seed, (plain, weighted) in enumerate(found / found.mean(axis=0) - 1, 1)))
+    print(f"# off from their mean; {people} people, {records} records", flush=True)
 
 
 def main() -> None:
