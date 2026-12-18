@@ -252,7 +252,7 @@ def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit
     if others and not np.allclose(study.genetic.var(axis=0), others["genetic_variance"], rtol=1e-4):
         raise SystemExit(f"study {seed} is not the one whose scores are stored; msprime 1.3.4 and numpy 1.26.4 made that one")
     row: dict[str, object] = {"knobs": dict(knobs), "seed": seed, "genetic_variance": study.genetic.var(axis=0).tolist(), "cases": study.traits[: study.training].sum(axis=0).tolist() if knobs["cases"] else None,
-                              **({name: others[name] for name in RIVALS} if others else rivals(study, threads)), "best": best_score.best(study) if ladder and not any(knobs[name] for name in ("equal", "huge", "apart")) else None,  # else no normal prior drew the effects
+                              **(rivals(study, threads) if others is None else {name: others.get(name, []) for name in RIVALS}), "best": best_score.best(study) if ladder and not any(knobs[name] for name in ("equal", "huge", "apart")) else None,  # else no normal prior drew the effects
                               "engines": {}}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         path = Path(directory) / "study"
@@ -396,11 +396,13 @@ class Runner:
 
     def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int, limit: int, ladder: bool = False, laws: Mapping[str, str] | None = None) -> None:
         self.out, self.engines, self.workers, self.threads, self.limit, self.ladder, self.laws = out, engines, side_by_side.Workers(workers, threads), threads, limit, ladder, laws or {}
-        self.about = {name: value for name, value in machine.provenance().items() if name != "commit"} | {"cores": threads}
+        self.about, self.given = {name: value for name, value in machine.provenance().items() if name != "commit"} | {"cores": threads}, []
+        out.parent.mkdir(parents=True, exist_ok=True)
 
     def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True, others: Mapping[str, list] | None = None) -> None:
         task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder, "others": others, "laws": dict(self.laws)})
         row, *_ = self.workers.told("hunt", "one", task)
+        self.given.append("status" not in row)
         if "status" in row:
             print("no result:", dict(more), seed, *row["last"][-3:], flush=True)
             return
@@ -409,9 +411,16 @@ class Runner:
         told = {name: [round(fit["r2"], 3) for fit in row[name]] for name in RIVALS} | {name: ["no end" if not scored(fit) else "failed" if fit["converged"] == "failed" else round(fit["r2"], 3) for fit in fits] for name, fits in row["engines"].items()}
         print(*[f"{name} {value}" for name, value in more.items() if name != "point"], seed, told, f"{sum(fit.get('seconds', 0) for fits in row['engines'].values() for fit in fits):.0f} s", flush=True)
 
-    def warm(self) -> None:
-        """Every engine compiles its loops once, so that no fit's time holds that."""
-        self(MIDDLE | {"people": 1_000, "records": 500}, 1, {"first": "to compile"}, keep=False)
+    def warm(self, others: Mapping[str, list] | None = None) -> None:
+        """Every engine compiles its loops once, so that no fit's time holds that. ``others`` is empty where the other methods' scores are stored: then their programs may be missing here."""
+        self(MIDDLE | {"people": 1_000, "records": 500}, 1, {"first": "to compile"}, keep=False, others=others)
+        if not self.given.pop():
+            raise SystemExit("the first study, which is there to compile the loops, gave no result: its reason stands above")
+
+    def ended(self) -> None:
+        """A run that lost every study mustn't look like one that had none to make."""
+        if self.given and not any(self.given):
+            raise SystemExit(f"none of {len(self.given)} studies gave a result: each one's reason stands above")
 
 
 def search(folder: Path, goal: str, number: int, minutes: float, runner: Runner) -> None:
@@ -448,6 +457,7 @@ def confirm(names: Sequence[str], seeds: range, minutes: float, runner: Runner, 
             runner(MIDDLE | SETTINGS[task[1]] | moved, CONFIRM_SEEDS + task[0], {"setting": " ".join([task[1], *[f"{name}={value:g}" for name, value in moved.items()]])})
 
     runner.workers.each(fit, [(seed, name) for seed in seeds for name in names])
+    runner.ended()
 
 
 # The tables.

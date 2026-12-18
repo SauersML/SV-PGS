@@ -117,7 +117,7 @@ def fit(folder: Path, commits: Mapping[str, str], laws: Sequence[str], settings:
             shutil.copy(Path(drivers.__file__), Path(trees) / name / "benchmarks" / "drivers.py")
         out = folder / "learned_laws.jsonl"
         runner = hunt.Runner(out, {f"{name}/{law}": str(Path(trees) / name) for name in short for law in laws}, workers, 2, 900, laws={f"{name}/{law}": law for name in short for law in laws})
-        runner.warm()
+        runner.warm(others={})
 
         def one(task: tuple[int, str]) -> None:
             if time.monotonic() < end:
@@ -126,6 +126,7 @@ def fit(folder: Path, commits: Mapping[str, str], laws: Sequence[str], settings:
         runner.workers.each(one, [(seed, setting) for seed in seeds for setting in settings])
     if out.exists():
         add(rows_of(side_by_side.read(out), short))
+    runner.ended()
 
 
 def main() -> None:

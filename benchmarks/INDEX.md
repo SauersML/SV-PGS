@@ -143,7 +143,7 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What this can't show | 1 | sv_gain |
 | [docs/files.md](../docs/files.md) | A published score: `--published-score FILE` | 1 | no source: “- In the model the score is part of …” |
 | [docs/files.md](../docs/files.md) | `accuracy.tsv`: how good the first model is in the people held out from it | 1 | no source: “Column --- --- trait , kind the trait, and …” |
-| [docs/files.md](../docs/files.md) | `held_out_scores.tsv`, and the table that `sv-pgs score` writes | 2 | correctness: 5 open |
+| [docs/files.md](../docs/files.md) | `held_out_scores.tsv`, and the table that `sv-pgs score` writes | 2 | ranges_of_scores; correctness: 5 open |
 | [docs/files.md](../docs/files.md) | `variant_types.tsv`: what each type of variant contributes | 5 | variant_effects; ranges_by_type: 1 open; evolved_traits: 1 open |
 | [docs/running.md](../docs/running.md) | Memory and disk | 1 | no source: “sv-pgs fit ... --check reads the files, says whom …” |
 | [docs/running.md](../docs/running.md) | Graphics cards | 1 | no source: “There is nothing to choose: the commands use every …” |

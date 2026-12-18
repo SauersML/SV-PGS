@@ -264,7 +264,7 @@ def fit(folder: Path, commits: Mapping[str, str], note: str, settings: Sequence[
         held = {(row["commit"], row["setting"], int(row["seed"])) for row in read_table(FOLDER / "fits.tsv", FITS)}
         out = folder / "yardstick.jsonl"
         runner = hunt.Runner(out, {name: str(Path(trees) / name) for name in short}, workers, threads, limit)
-        runner.warm()
+        runner.warm(others={})
 
         def one(task: tuple[int, str]) -> None:
             seed, setting = task
@@ -274,6 +274,7 @@ def fit(folder: Path, commits: Mapping[str, str], note: str, settings: Sequence[
         runner.workers.each(one, [(seed, setting) for seed in seeds for setting in settings])
     if out.exists():
         keep(side_by_side.read(out), short, note)
+    runner.ended()
 
 
 def keep_rivals(studies: Iterable[Mapping], folder: Path = FOLDER) -> None:
