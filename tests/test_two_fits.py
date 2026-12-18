@@ -93,7 +93,7 @@ def test_a_trait_that_is_the_same_for_everybody_is_refused_before_a_fit(tmp_path
     _records, store, _finished, table = _result(tmp_path)
     lines = table.read_text().splitlines()
     table.write_text("\n".join([f"{lines[0]}\tshoes\thats", *(f"{line}\t2\t1" for line in lines[1:])]) + "\n")
-    with pytest.raises(InputError, match="nothing can be learned about shoes, hats: everybody who counts has the same value"):
+    with pytest.raises(InputError, match="the same for everybody who counts: shoes is 2, hats is 1. Leave that out"):
         fit_people(store, table, tmp_path / "alike", ["shoes", "hats"], (), "0.3", (), cpu_budget())
 
 
