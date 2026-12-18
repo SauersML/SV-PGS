@@ -42,8 +42,9 @@ from sv_pgs.yes_no_terms import Reference, about
 NUMBERS = len(effect_law.TRAIT)
 
 STARTS = ("few", "many")
-"""Two starts of ``effect_law.start``: three records in a thousand act, or one in five. From "wide", where nearly all do and with very different sizes, a strong trait's law comes to the same place, but at one
-step a round, which takes several times as many (benchmarks/results/learning_schedules)."""
+"""Two starts of ``effect_law.start``: three records in a hundred act, or one in five. "wide", where nearly all do and with very different sizes, isn't one of them: with one class of acting records it took
+several times as many rounds (benchmarks/results/learning_schedules), and with two it can end at a worse law. In six traits with one kind of effects r2 was .0021 lower from there on average, .0053 at most, and
+from these two the same to .0001."""
 
 # Nine passes over the genome, chosen by hand among schedules of the learner with a table of all pairs, where half as many lost r2
 # (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for.
@@ -498,8 +499,8 @@ def learn(
         explained, usual = Explained(trait.target, len(starts), chains), len(side.stretches)
     else:
         explained, usual = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains), FIRST
-        # One class of acting records until one comparison has been made, on ten new draws of yes/no traits that both sides fit: the second class together with a prior on the genetic share of the
-        # variance, against this. Its answer ends this line either way.
+        # One class of acting records until two comparisons of the second class, together with a prior on the genetic share of the variance, against the law before there was a second class: in the
+        # benchmark's exact chain on ten new draws of yes/no traits, and if it is better there, with this learner on the same people and random numbers. Where it isn't, one class stays and this says why.
         known = effect_law.one_class(columns.shape[1], known)
     # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
     level = trait.expected / float(np.exp(base[trait.own]).mean())

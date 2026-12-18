@@ -146,7 +146,7 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
     products = products_of(effect, 100_000, rng)
     columns = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1)
     with ThreadPoolExecutor(4) as pool:
-        for name, rounds, share in (("few", 40, 1), ("wide", 40, 1), ("wide", 65, 4)):
+        for name, rounds, share in (("few", 40, 1), ("many", 40, 1), ("many", 65, 4)):
             found = learn_law.learn(products, columns, np.zeros(len(columns)), name, rounds, 40, pool, 3, share)
             told = learn_law.told(found, ["useful", "noise"])
             assert abs(told["log odds of acting"][0] - np.log(0.03 / 0.97)) < 0.7, told
