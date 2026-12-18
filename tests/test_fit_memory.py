@@ -14,8 +14,8 @@ from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, Learning, coming_bytes, kept_bytes, learned_bytes, learned_within, once_bytes, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
-from sv_pgs.product_statistics import BLOCK_RECORDS
 from sv_pgs.shared_rows import sums_bytes
+from sv_pgs.store_block_source import BLOCK_RECORDS
 from tests.stores import trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)

@@ -14,7 +14,7 @@ which the host or that folder has no room has no fit, and says how much it needs
 (``binary_likelihood``), and its reported noise variance is that problem's known unit noise, which its predictive never reads.
 
 Every fit sweeps the genotypes and is made once: one that misses its criterion returns its own state and says why. Where the records are
-cut into blocks comes from the data and ``product_statistics.BLOCK_RECORDS``. Free memory decides how many blocks are held or worked on at
+cut into blocks comes from the data and ``store_block_source.BLOCK_RECORDS``. Free memory decides how many blocks are held or worked on at
 once, and nothing that is fitted.
 """
 
@@ -66,7 +66,6 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
-from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import GB, log, spelled, timing
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
@@ -74,7 +73,9 @@ from sv_pgs.scale_mixture import (
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.shared_covariates import shared_covariates
-from sv_pgs.store_block_source import GenotypeSufficientStatistics, StoreGenotypeBlockSource, load_statistics, save_statistics
+from sv_pgs.store_block_source import (
+    GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
+)
 from sv_pgs.shared_codes import Held
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.wide_sweeps import codes_bytes
@@ -420,7 +421,7 @@ def _stage0(
     store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, counted: BoolArray, place: Path, store_key: str, seed: int,
     budget: ComputeBudget, workspace_bytes: int,
 ) -> Unit:
-    """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``product_statistics``) where there is none of these
+    """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``compute_product_statistics``) where there is none of these
     inputs. Its facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
     host's threads, since the products' last digits go by them, or 0 for a card's products, the random columns' ``seed`` and Stage 0's version."""
     unit = Unit(place, facts({

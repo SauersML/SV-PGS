@@ -78,7 +78,7 @@ def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: s
         widest = stage2_wiring._block_cap
         stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
     else:
-        from sv_pgs.product_statistics import BLOCK_RECORDS
+        from sv_pgs.store_block_source import BLOCK_RECORDS
 
         if int(cap) != BLOCK_RECORDS:
             sys.exit(f"the blocks of this commit have {BLOCK_RECORDS} records, and a cap of {cap} changes nothing")

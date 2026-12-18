@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from sv_pgs import product_statistics
+from sv_pgs import store_block_source
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
@@ -145,8 +145,8 @@ def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.n
     """Stage 0 on the first ``TRAINING`` samples, in blocks of at most ``BLOCK_CAP`` records: ``targets`` one trait or a column per
     trait, the covariates a constant and ``covariate`` (one or several columns)."""
     training = np.arange(TRAINING)
-    with patch.object(product_statistics, "BLOCK_RECORDS", BLOCK_CAP):
-        return product_statistics.compute_product_statistics(
+    with patch.object(store_block_source, "BLOCK_RECORDS", BLOCK_CAP):
+        return store_block_source.compute_product_statistics(
             store, TrainingCodes(store, np.arange(store.n_variants), training), np.column_stack([np.ones(TRAINING), covariate[training]]),
             targets.reshape(SAMPLES, -1)[training], 1, cpu_budget(), WORKSPACE_BYTES,
         )

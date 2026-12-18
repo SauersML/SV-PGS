@@ -1,4 +1,4 @@
-"""Stage 0 from products alone (``sv_pgs.product_statistics``) against dense algebra."""
+"""Stage 0 from products alone (``store_block_source.compute_product_statistics``) against dense algebra."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,11 +7,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs import full_data_fit, product_statistics
+from sv_pgs import full_data_fit, store_block_source
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.product_statistics import PROBES, _borders, _copies, block_borders, compute_product_statistics
 from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.store_block_source import TieGroups
+from sv_pgs.store_block_source import PROBES, TieGroups, _borders, _copies, block_borders, compute_product_statistics
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stage0_support import bubble_groups, mosaic_codes
@@ -169,7 +168,7 @@ def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: 
     store, training, covariates, targets = _problem(tmp_path / "store", 7)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
     whole = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 32)
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", 32)
     cut = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
     assert len(cut.blocks()) == 1 + 10 + 6 and np.diff(cut.block_boundaries).max() <= 32
     np.testing.assert_array_equal(cut.chromosome_starts, cut.block_boundaries[[0, 1, 11]])
@@ -248,7 +247,7 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
 
 
 def test_only_candidates_of_one_group_and_chromosome_share_a_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 2)
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", 2)
     store = SimpleNamespace(n_variants=12, chromosome_starts=np.array([0, 2, 2, 12]), variant_table=SimpleNamespace(group_first=np.array([0, 1, 2, 3, 3, 3, 6, 7, 7, 9, 10, 11])))
     borders = block_borders(store, np.array([0, 1, 2, 3, 5, 6, 7, 8, 11]))
     # rows 3 and 5 stay together, and 7 and 8; the chromosome without records has no block

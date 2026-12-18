@@ -75,7 +75,7 @@ def test_allele_count_records_decode_as_today() -> None:
 
 def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_path) -> None:
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.product_statistics import compute_product_statistics
+    from sv_pgs.store_block_source import compute_product_statistics
     from sv_pgs.training_codes import TrainingCodes
     from tests.budgets import cpu_budget
     from tests.phenotype_bounds import rounding_gamma

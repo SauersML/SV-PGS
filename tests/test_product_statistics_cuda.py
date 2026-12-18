@@ -1,4 +1,4 @@
-"""Stage 0 with its products on a card (``sv_pgs.product_statistics``) against the processors'."""
+"""Stage 0 with its products on a card (``store_block_source.compute_product_statistics``) against the processors'."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import product_statistics
+from sv_pgs import store_block_source
 from sv_pgs.memory_broker import memory_scope
-from sv_pgs.product_statistics import compute_product_statistics
+from sv_pgs.store_block_source import compute_product_statistics
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget, cuda_budget
 from tests.test_product_statistics import WORKSPACE, _problem
@@ -20,7 +20,7 @@ def test_a_card_finds_the_processors_records_scores_and_sizes(tmp_path: Path, mo
     """One chromosome's only record is constant, so one block has no tile. The card gives back every place it held codes in. With a
     ``share`` below 1 the statistics are those of some of the people whom the codes hold."""
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", width)
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", width)
     codes, counted = TrainingCodes(store, np.arange(store.n_variants), training), np.random.default_rng(8).random(training.size) < share
     host = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE, counted)
     budget = cuda_budget(1 << 33, host_bytes=1 << 31)

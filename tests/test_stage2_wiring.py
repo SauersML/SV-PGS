@@ -39,8 +39,8 @@ from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_byte
 from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
-from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.stage2_wiring import Memory, fit_places, host_beside_card, host_memory
+from sv_pgs.store_block_source import compute_product_statistics
 from sv_pgs.training_codes import TrainingCodes
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget, cuda_budget

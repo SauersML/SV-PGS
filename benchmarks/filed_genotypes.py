@@ -23,10 +23,9 @@ import numpy as np
 from sv_pgs.compute_budget import usable_host_bytes
 from sv_pgs.filed_arrays import _AT_ONCE, Disk, Filed
 from sv_pgs.piece_sweeps import PIECE
-from sv_pgs.product_statistics import BLOCK_RECORDS
 from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.shared_rows import SharedRows
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import BLOCK_RECORDS, StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 
 TYPES, FOUNDERS, STRETCH = 60, 2_000, 64
