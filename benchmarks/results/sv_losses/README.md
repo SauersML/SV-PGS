@@ -1,33 +1,44 @@
 # Where does benefit from structural variants get lost between the raw calls and the score?
 
-**Answer.** Mostly in the law of the effects that a trait learns, as far as is known; four places have no number yet. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A measured trait with weak SVs lost .016 (standard error .002) of it, and a yes/no trait with 200 cases .010 (.002). Both were measured before today's learner, which hasn't been compared with and without SVs. With 1% cases the whole score reached an r2 of .11 where .18 was possible, and how much of that is due to SVs is being measured. Rare SVs that hit the same gene have no shared effect, which costs at most .009. Not telling the fit what an SV does to a gene costs about .005 (.001) of the .1, if effects follow function as strongly as published.
+**Answer.** With 100,000 people three places are worth most, and which one depends on the trait. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A measured trait gains most, up to
+.009 (no error yet), if rare variants that hit the same gene share an effect. A yes/no trait gains most from related traits: .004 at 20% cases, .006 at 5% and .007 at 1% (standard error .0002), if they share a quarter of their
+effects; main has a first step of it. At 1% cases a law of the effects that is learned from the trait alone costs up to .005 (.002). For a measured trait that costs next to nothing by calculation, because a whole genome teaches it
+enough. Four places have no number yet.
 
-**One scale.** Each loss is given as the r2 with the true genetic value that is lost where SVs hold a tenth of the genetic variance. What share they hold in real traits isn't known. Losses of the whole score, SVs or not, can't
-be put on that scale and say so. The rows overlap, so they don't add up. All numbers are from simulated traits.
+**How to read it.** A gain is the r2 with the true genetic value that a perfect treatment adds to what main does today. Rows overlap, so they don't add up. They are ranked by the largest of their four gains. In brackets is the
+standard error; a gain without one is calculated and has none, and `?` isn't known. All numbers are from simulated traits. What share SVs hold in real traits isn't known. A yes/no trait has less heritability here (.11) than a
+measured one (.23), as in published traits, and a person says less about it.
 
 <!-- losses -->
-| Place | What is lost | Lost at a share of 10% | Known by | State |
-|---|---|---|---|---|
-| The learned law, measured traits, weak SVs | SVs as strong as a small variant bring .022 of the .038 that they could | .016 (.002) | measured | before today's learner; the same comparison on it is planned for 70 regions |
-| The learned law, yes/no traits with few cases | The law is learned from too few cases | .010 (.002) | measured | before today's learner; what is known of SVs from other traits instead of this trait's own few cases |
-| Rare SVs that hit the same gene | Every SV has an effect of its own, though SVs that break the same gene share .87 of their effect on its expression | .009 | calculated | 12,000 people, 1% cases and the SVs' own part are being calculated |
-| What an SV does to a gene | Until b3506cd7 a biobank run knew an SV's length and whether it touches an exon, not whether a copy is lost or gained, nor promoters, enhancers or how much a gene tolerates. Every fit knows these since | .005 (.001) | measured | on main since b3506cd7. The loss is the one before it, with the true law; how much of it the learned law wins back isn't measured yet |
-| Scores in another ancestry | Part of an SV's effect goes to a neighbour that is nearly the same record in the people in training and says nothing elsewhere | .005 | calculated | a law that knows that SVs act nine times as strongly gives nearly all of it back |
-| SVs called in only some of the people | Who wasn't called gets the mean of their ancestry group, or the imputed SV's value where there is one, not what the neighbours say of the SV | .004 | calculated | none planned; the step before the fit stays as it is |
-| The X chromosome | All of its variants are left out, SVs and others, so the whole score loses about 3% of its r2 too | .001 | calculated | being built; a man's one copy will count as two |
-| SVs that change what a neighbour does | Effects add up in the model | .001 | calculated | not worth building |
-| How sure one person's genotype is | The fit takes one r2 for each record, not a doubt for each person | under .0005 | calculated | not worth building |
-| Copy numbers | Nothing: the number of copies is used as a number, up to 254 | under .0005 | read | none needed |
-| Filters on frequency and quality in the fit | Nothing: both are 0 unless a study sets them | under .0005 | read | none needed |
-| The same with 1% cases among 100,000 people | The whole law: how many records act, and what SVs and annotations do | .073 of the whole score | measured | before the learning step of 591f4350; the SVs' part of it is being measured (`benchmarks/averages/sv_in_law.py`) |
-| The learned law, measured traits, today's learner | Everything that the law gets wrong, SVs or not | .005 of the whole score | measured | published spreads for the SVs' and the frequency's number are being tried |
-| SVs that never reach the fit | Records that fail a filter of the call set, breakends and records with several alleles | not known yet | open | being counted (`benchmarks/sv_sites.py`) |
-| People from other files | An SV is found again only if its position is the same to the base and so is its end or its length, or its bases. One that was called with other ends, or has its bases in one file and is called `<DEL>` in the other, counts as missing | not known yet | open | being counted (`benchmarks/sv_sites.py`) |
-| Repeats | The alleles of a repeat are records of their own, each with its own effect; the length isn't used as one number | not known yet | open | to be calculated on public repeats |
-| One strong rare SV in a trait with few cases | The likelihood of strong rare effects is off by more than .1 nats for 98 of 100 such records at 1% cases | not known yet | open | a new form of the likelihood is being chosen; then one such SV is planted in each trait |
+| | Place | What is lost | Measured trait | 20% cases | 5% cases | 1% cases | On main | Next |
+|---|---|---|---|---|---|---|---|---|
+| 1 | Rare variants that hit the same gene | Every variant has an effect of its own, though SVs that break the same gene share .87 of their effect on its expression | .0087 | ? | ? | .0002 | no | small variants that break the gene have to share too, SVs alone bring a quarter of it; being calculated with more genes, an error, and 20 and 5% cases |
+| 2 | Related traits | Traits that share effects are fitted one by one, and only their finished scores are added up. Learning all of them together would confirm effects that one trait can't show alone | ? | .0039 (.0002) | .0063 (.0002) | .0073 (.0002) | in part | fits of all traits together; in a first trial they reached .24 of the possible .26 at 1.1% cases where half is shared, and little more than main where a quarter is |
+| 3 | The law of the effects, learned from one trait alone | How many SVs act and how strongly is learned from too little | .0002 (.0001) | .0008 (.0004) | .0018 (.0008) | .0051 (.0023) | no | one law learned from all eight, which follow the same true law, wins back .019 (.009) of the whole score, .007 (.003) without the two weakest traits. For traits whose laws differ .0015 to .003 is calculated. At 1% cases it is being measured |
+| 4 | Scores in another ancestry | Part of an SV's effect goes to a neighbour that is nearly the same record in the people in training and says nothing elsewhere | .0046 | .0008 | .0003 | 0 | no | a law that knows that SVs act nine times as strongly gives nearly all of it back |
+| 5 | SVs called in only some of the people | Who wasn't called gets the mean of their ancestry group, or the imputed SV's value where there is one, not what the neighbours say of the SV | .0037 | .0007 | .0002 | 0 | no | none planned; the step before the fit stays as it is |
+| 6 | The X chromosome | All of its variants are left out, SVs and others, so the whole score loses about 3% of its r2 too | .0011 | .0002 | .0001 | 0 | no | being built; a man's one copy will count as two |
+| 7 | SVs that change what a neighbour does | Effects add up in the model | .0009 | .0002 | .0001 | 0 | no | not worth building |
+| 8 | How sure one person's genotype is | The fit takes one r2 for each record, not a doubt for each person | 0 | 0 | 0 | 0 | no | not worth building |
+|  | SVs that never reach the fit | Records that fail a filter of the call set, breakends and records with several alleles | ? | ? | ? | ? | no | being counted (`benchmarks/sv_sites.py`) |
+|  | People from other files | An SV is found again only if its position is the same to the base and so is its end or its length, or its bases. One that was called with other ends, or has its bases in one file and is called `<DEL>` in the other, counts as missing | ? | ? | ? | ? | no | being counted (`benchmarks/sv_sites.py`) |
+|  | Repeats | The alleles of a repeat are records of their own, each with its own effect; the length isn't used as one number | ? | ? | ? | ? | no | being calculated on public repeats |
+|  | One strong rare SV in a trait with few cases | The likelihood of strong rare effects is off by more than .1 nats for 98 of 100 such records at 1% cases | ? | ? | ? | ? | no | a new form of the likelihood is being chosen; then one such SV is planted in each trait |
+|  | What an SV does to a gene | Until b3506cd7 a biobank run knew an SV's length and whether it touches an exon, not whether a copy is lost or gained, nor promoters, enhancers or how much a gene tolerates. Every fit knows these since | .0048 (.0008) | ? | ? | ? | yes | what the learned law gains from it is being measured. Complex alleles got the wrong stretch in b3506cd7, which is being repaired |
+|  | Copy numbers | Nothing: the number of copies is used as a number, up to 254 | 0 | 0 | 0 | 0 | nothing to do | none needed |
+|  | Filters on frequency and quality in the fit | Nothing: both are 0 unless a study sets them | 0 | 0 | 0 | 0 | nothing to do | none needed |
 <!-- /losses -->
 
-`losses.tsv` has for every row what a perfect treatment gives, what the package gives, the setting, the commit, and the results or the function that the number comes from.
+`losses.tsv` has for every row how the number was found, whether it was measured at this size or worked out from another, the commit, and the results or the function that it comes from.
+
+## What was measured at other sizes
+
+These are larger, because the traits had less to learn from. All but the last were measured before the learning step of 591f4350.
+
+- **8,000 people, SVs as weak as small variants:** the fit gained .022 (.004) from SVs where .041 (.004) was possible. With SVs of 10 times that strength it gained all ([`sv_grid`](../sv_grid)).
+- **10,000 people, 200 cases:** where SVs hold a tenth of the variance, .010 (.002) of the .038 that they could bring was lost ([`sv_pays`](../sv_pays)).
+- **100,000 people, 1% cases, one piece of the genome:** the whole score reached an r2 of .107 where .18 was possible (b08edabc). How much of that is due to SVs is being measured (`benchmarks/averages/sv_in_law.py`).
+- **100,000 people, eight weak measured traits, one piece of the genome:** the SVs' part of r2 was .350 where .400 was possible (0100921d). The third row is worked out from this one.
 
 ## The report of effects by type
 
