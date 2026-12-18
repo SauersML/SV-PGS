@@ -104,6 +104,12 @@ def test_a_kernel_is_kept_through_changes_elsewhere_in_its_file_and_compiled_ane
             sys.modules.pop(name, None)
 
 
+def test_how_results_are_kept_is_no_part_of_a_kernel(modules):
+    """A renamed helper in sv_pgs/compiled.py had every kernel of the package compiled anew on every machine."""
+    origin = modules(1, 10)._cache._origin()
+    assert "name='compile_kernel'" in origin and "_save_overload" not in origin
+
+
 def test_checkouts_share_a_folder_and_each_version_finds_its_own(modules, tmp_path):
     first = modules(1, 10, tmp_path / "one")
     assert first(2) == 21 and sum(first.stats.cache_misses.values()) == 1
