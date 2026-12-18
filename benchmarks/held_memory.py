@@ -9,8 +9,8 @@ traits is a fit in a process of its own, on the first ``--records`` of the store
 fit holds doesn't depend on how long it searches, but its scores do, so these fits are good for nothing else. A fit that is still running after
 ``--minutes`` is ended, and what was seen until then counts.
 
-The traits are the cohort's yes/no ones. With ``--measured`` all of them are its measured trait, known of that share of the people: below 1 its chains need tables of
-their own. These fits come one after another, so more traits show whether each gives its memory back.
+The traits are the cohort's yes/no ones. With ``--measured`` all of them are its measured trait, each time known of other people, that share of all: below 1 each one's
+chains need tables of their own. These fits come one after another, so more traits show whether each gives its memory back.
 
 A thread beside the fit reads twice a second what NumPy has allocated (``tracemalloc``) and what the process holds. Where that is
 the most so far in a stage it notes every array by the line of the package that made it. The stages are ``stage0``, ``directions``, ``prior`` (the
@@ -189,7 +189,7 @@ class Watch(threading.Thread):
 
 
 def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: int, sweeps: int, plans: int, plain: int, measured: float) -> None:
-    """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen. ``measured``: the share of the people who have the measured trait, 0 for yes/no traits."""
+    """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen. ``measured``: the share of the people, others for each trait, who have the measured one, 0 for yes/no traits."""
     if not plain:
         tracemalloc.start(FRAMES)
     from benchmarks import held_memory
@@ -230,8 +230,8 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     rows = np.flatnonzero(table["training"])[:people]
     names = ["quantitative"] * count if measured else [name for name in traits.files if not name.startswith("genetic")][1 : 1 + count]
     # Who lacks a target is among the fit's people all the same.
-    known = np.random.default_rng(1).random(rows.size) < (measured or 1.0)
-    targets = np.where(known[:, None], np.column_stack([traits[name][rows].astype(np.float64) for name in names]), np.nan)
+    known = np.random.default_rng(1).random((rows.size, count)) < (measured or 1.0)
+    targets = np.where(known, np.column_stack([traits[name][rows].astype(np.float64) for name in names]), np.nan)
     with np.errstate(divide="ignore"):
         reliability = np.log(np.asarray(store.variant_table.annotations["quality"], dtype=np.float64))
     reliability[records:] = -np.inf
@@ -304,7 +304,7 @@ def main() -> None:
     parser.add_argument("--plans", type=int, default=400)
     parser.add_argument("--minutes", type=float, default=60.0)
     parser.add_argument("--plain", action="store_true")
-    parser.add_argument("--measured", type=float, default=0.0, metavar="SHARE", help="fit the measured trait, known of this share of the people")
+    parser.add_argument("--measured", type=float, default=0.0, metavar="SHARE", help="fit the measured trait, each time known of other people, this share of all")
     if sys.argv[1:2] == ["--one"]:
         one(Path(sys.argv[2]), Path(sys.argv[3]), *map(int, sys.argv[4:-1]), float(sys.argv[-1]))
         return
