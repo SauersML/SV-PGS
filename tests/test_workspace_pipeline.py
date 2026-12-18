@@ -1030,7 +1030,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     ("bernoulli", False, "uncertified"),
     ("gaussian_working", False, "quarantined"),
 ])
-def test_two_arms_fitted_apart_reach_the_report_with_a_flagged_one_and_a_reordered_fold_axis(fitting, likelihood, cross_fit, flagged) -> None:
+def test_two_arms_fitted_apart_reach_the_report_with_a_flagged_one_and_a_reordered_fold_axis(fitting, likelihood, cross_fit, flagged, caplog) -> None:
     """Real artifact loading and prediction take two arms fitted one after the other through effects and report, including a
     reordered saved fold axis, a binary and a quantitative trait, and an uncertified or refused arm."""
     synthetic, client = fitting
@@ -1050,6 +1050,8 @@ def test_two_arms_fitted_apart_reach_the_report_with_a_flagged_one_and_a_reorder
     disease = config.diseases[0]
     assert summaries["score"][flagged][disease]
     assert disease not in summaries["score"]["quarantined" if flagged == "uncertified" else "uncertified"]
+    failed = [line for line in caplog.messages if f"{disease} FAILED in the {ARMS[1]} arm" in line and line.endswith(": synthetic refusal")]
+    assert bool(failed) == (flagged == "quarantined")
     cohort = read_cohort(Run(config, resumed, BUDGET, {}))
     run = Run(config, resumed, BUDGET, {})
     with DosageStore.open(final_store(run)) as store:
