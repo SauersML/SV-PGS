@@ -161,8 +161,12 @@ against SNVs alone, while the ratio itself counts short indels among the small v
 With `left_of_prior` near 1 and `chance_it_matters` near 0.5, the trait said nothing about this number. **`left_of_prior` often makes a trait look more telling than it was:**
 the interval after the data is still too short, which is also why the table doesn't give that interval. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started. A yes/no trait has no such rows.
 
-**This is about the variants as they were typed.** Where SVs are typed less well than small variants, their true share is probably larger than shown. With today's learned prior the SVs' share
-comes out too low even where they are typed well ([the runs](../benchmarks/results/ranges_by_type/README.md)).
+**The table shows too little for SVs that are typed with errors.** An SV typed with an r2 of 0.9 gives on average about half of its variance to the small variants that are inherited with it, and
+the table counts that part for them: 62% of a deletion's variance, 58% of an insertion's, 36% of that of an SV in a tandem repeat. The common SVs make this average. The typical SV is rare and gives away 12%.
+So of what is booked on small variants, about 2.5% belongs to SVs, if SVs hold 5% of the genetic variance (assumed) and are typed with an r2 of 0.9 (assumed): about 1.0% to deletions, 0.6% to insertions
+and 0.8% to SVs in tandem repeats. The SVs' own rows then show 2.3% in place of 5%. If they hold 10% (assumed), all of this doubles. How well your SVs are typed, the fit doesn't know. These numbers are
+[calculated from public genomes](../benchmarks/results/sv_neighbours/README.md) for very many people, not measured in a fit. With today's learned prior the SVs' share comes out too low even where they are
+typed well ([the runs](../benchmarks/results/ranges_by_type/README.md)).
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,
