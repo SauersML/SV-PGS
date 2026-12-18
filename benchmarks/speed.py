@@ -26,7 +26,8 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks import profile_log, simulate
-from benchmarks.compare_commits import REPOSITORY, RUNNER, Commit, Unfinished, beyond, score_beyond, trait_of
+from benchmarks.compare_commits import REPOSITORY, RUNNER, Commit, Unfinished, trait_of
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.machine import processor
 from benchmarks.summarize import read_table, table_text
 

@@ -43,12 +43,12 @@ import time
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
-from sv_pgs.column_space import covariance_root
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvature, strong_records
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance, training_prevalence
+from sv_pgs.covariates import covariance_root
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.effect_law import SavedLaw
@@ -67,6 +67,7 @@ from sv_pgs.settled import Verdict
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, group_sites, member_moments
+from sv_pgs.trait_data import genotypes_times, members_by_block
 from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
@@ -101,14 +102,6 @@ def stage0_lattice(
     single_precision = (statistics.sample_count if rows is None else rows) * statistics.diagonal / noise
     single_shift = statistics.score[:, target_index] / noise
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
-
-
-def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
-    """Each block's members in their order, for ``blocks`` that partition the groups."""
-    block_of_group = np.full(ties.group_count, -1)  # a group in no block, which bincount refuses
-    block_of_group[np.concatenate(blocks)] = np.repeat(np.arange(len(blocks)), [block.shape[0] for block in blocks])
-    block = block_of_group[ties.group]
-    return tuple(np.split(np.argsort(block, kind="stable"), np.cumsum(np.bincount(block, minlength=len(blocks)))[:-1]))
 
 
 def moment_starts(statistics: GenotypeSufficientStatistics, offsets: F64Array, rows: I64Array | None = None) -> list[MomentStart]:
@@ -325,20 +318,6 @@ def _collect_cycles() -> None:
             f"mean-field oracle: {found} unreachable objects collected; "
             + ", ".join(f"{pool} {broker.held(pool) / 1e9:.1f} GB held, {broker.reclaimable(pool) / 1e9:.1f} GB reclaimable of {broker.capacities[pool] / 1e9:.1f} GB" for pool in pools)
         )
-
-
-def _times(source: Any, values: F64Array) -> Any:
-    """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices."""
-    return source.together(_products, values)
-
-
-def _products(source: Any, wanted: list[F64Array]) -> BlockWork:
-    values = joined(np, wanted)
-
-    def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any) -> None:
-        tile.accumulate_matmat(rows["values"], image, 0.5 * _EPSILON)
-
-    return BlockWork(block=block, rows={"values": values}, images=(values.shape[1],), answers=lambda image: shares(image, wanted))
 
 
 def _weighed_columns(source: Any, wanted: list[tuple[F64Array, F64Array, F64Array, I64Array, F64Array]]) -> BlockWork:
@@ -797,23 +776,22 @@ class _FullDataMeanField:
     (``device_sweep.PanelGrams``)."""
 
     def __init__(
-        self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior | None, draw_count: int, working_bytes: int, seed: int,
+        self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
         noise: F64Array, order_seed: int | None = None, start_mean: F64Array | None = None,
         sites: Sequence[BernoulliSites | None] | None = None, metric_of: "_FullDataMeanField | None" = None,
     ) -> None:
-        """``prior``: None for models whose effects are only sampled, which then have nothing solved here. ``metric_of``: the fit's oracle whose sites these are. What it made of them, which nobody
-        changes, is this one's too until its sites move."""
+        """``metric_of``: the fit's oracle whose sites these are. What it made of them, which nobody changes, is this one's too until its sites move."""
         self.gaussian = gaussian
         self.prior = prior
         self.draw_count = int(draw_count)
         self.working_bytes = int(working_bytes)
         self.ties = statistics.ties
         count = self.ties.member_count
-        if prior is not None and prior.variant_count != count:
+        if prior.variant_count != count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
         self.statistics = statistics
         self.member_blocks = (
-            _members_by_block(self.ties, [np.arange(block.start, block.stop) for block in statistics.blocks()]) if metric_of is None else metric_of.member_blocks
+            members_by_block(self.ties, [np.arange(block.start, block.stop) for block in statistics.blocks()]) if metric_of is None else metric_of.member_blocks
         )
         if order_seed is not None:
             # A mixture component's sweep order (``_mode_mixture``): the members of each piece of neighbours in a random order, so coordinate
@@ -867,7 +845,7 @@ class _FullDataMeanField:
         self.residual_dimension = self.training_counts - self.covariate_rank
         if np.any(self.residual_dimension <= 0):
             raise ValueError("a model's training rows do not outnumber its covariates' rank")
-        self.class_index = None if prior is None else np.asarray(prior.class_index, dtype=np.int64)
+        self.class_index = np.asarray(prior.class_index, dtype=np.int64)
         self.noise = np.array(noise, dtype=np.float64, copy=True)
         self.noise[[model for model, model_sites in enumerate(self.sites) if model_sites is not None]] = 1.0
         # These three and the residuals are out of date for the models in ``_swept``: ``_fetch_moments`` before reading or moving them.
@@ -1085,7 +1063,7 @@ class _FullDataMeanField:
                 variance = source.together(
                     card_spreads, (codes, self.card_covariates(codes), sites.weights, np.asarray(to_host(factor), dtype=np.float64), grouped, held),
                 )
-                fitted = _times(source, of_groups[:, None])[:, 0]
+                fitted = genotypes_times(source, of_groups[:, None])[:, 0]
             self.gaussian.count.note(1, "predictor-variances")
             mean = fitted + basis @ (basis.T @ (xp.asarray(sites.pull) - xp.asarray(sites.weights) * fitted))
             return *(np.where(rows, np.asarray(to_host(values), dtype=np.float64), 0.0) for values in (mean, variance)), np.asarray(to_host(fitted))
@@ -1248,7 +1226,7 @@ class _FullDataMeanField:
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected, in one
         ``model``'s metric or each column in its own of r models."""
-        return self._in_metric(_times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64))), model, metric)
+        return self._in_metric(genotypes_times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64))), model, metric)
 
     def _in_metric(self, image: Any, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """``_image`` from the plain X c."""
@@ -2009,7 +1987,7 @@ class _FullDataMeanField:
         xp = self.gaussian.array_module
         covariates = self.weights[:, model:model + 1] * np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         grouped = self._group_values(self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))
-        fitted = np.asarray(to_host(_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
+        fitted = np.asarray(to_host(genotypes_times(self.gaussian.source, grouped[:, None])), dtype=np.float64)[:, 0]
         right = covariates.T @ self.targets[:, model] - covariates.T @ fitted
         return np.asarray(to_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0]
 

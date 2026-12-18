@@ -31,8 +31,8 @@ from scipy.special import log_ndtr
 from scipy.stats import norm
 
 from benchmarks import contest, law_test, rare_disease, simulate
-from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.evolved_traits import FREQUENCY_BINS, bins_of, types_of
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import CODES_PER_ALLELE, pieces
 
 SEED = 20261218
@@ -412,8 +412,8 @@ def length(log_odds: np.ndarray, moved: np.ndarray, values: np.ndarray, slope: f
     return at
 
 
-def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowest: float, highest: float) -> tuple[np.ndarray, float]:
-    """The effects per dosage on the log odds, and their prior variance: that of the highest evidence between ``lowest`` and ``highest``. Its logarithm is
+def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowest: float, highest: float) -> tuple[np.ndarray, float, np.ndarray]:
+    """The effects per dosage on the log odds, their prior variance, and the constant with the covariates' effects. The variance is that of the highest evidence between ``lowest`` and ``highest``. Its logarithm is
     looked for in whole steps first, and with the products at that solution in quarters."""
     design, count = np.column_stack([np.ones(values.size), covariates]), len(dosages)
 
@@ -439,7 +439,7 @@ def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowes
         middle = np.log(best[2]) if turn else 0.0
         best, effects, free, lower = (-np.inf, *best[1:]), best[1].copy(), best[3].copy(), 0
         for variance in np.exp(middle + np.arange(-0.75, 1.0, 0.25) if turn else np.arange(np.log(lowest), np.log(highest) + 1e-9)):
-            system = products.copy()
+            system = products.copy().T  # as it is symmetric; this order is factored in place
             system[np.diag_indices(count)] += 1.0 / variance
             factor = cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
             log_odds, last = design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64), None
@@ -464,13 +464,15 @@ def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowes
             else:
                 raise ValueError("the ridge's steps don't settle")
             height = float(values @ log_odds - np.logaddexp(0, log_odds).sum() - 0.5 * effects @ effects / variance - 0.5 * count * np.log(variance) - np.log(np.diag(factor[0])).sum())
+            del system, factor  # each as large as the products
             lower = 0 if height > best[0] else lower + 1
             if lower == 0:
                 best = height, effects.copy(), float(variance), free.copy(), log_odds
             elif lower == 2:
                 break
         log_odds = best[4]
-    return best[1], best[2]
+        del products
+    return best[1], best[2], best[3]
 
 
 # ---------------------------------------------------------------- the judge
@@ -503,7 +505,7 @@ def judge(folder: Path, out: Path, names: list[str], workers: int, link: str) ->
         truth = beyond(outside, kept[f"genetic_{name}"][~training])
         unit = 1.0 / np.sqrt(1.0 - heritability) if link == "probit" else float(kept[f"slope_{name}"]) / (share * (1.0 - share))
         row = {"trait": name, "kind": kind, "share": share, "heritability": heritability, "cases": int(values.sum()), "variance": float(truth.var())}
-        effects, row["ridge_variance"] = ridge(dosages, covariates[training], values, 1e-6, 0.05)
+        effects, row["ridge_variance"], _ = ridge(dosages, covariates[training], values, 1e-6, 0.05)
         row |= {f"ridge_{key}": value for key, value in judged(truth, outside, effects @ held).items()} | {"ridge_seconds": time.perf_counter() - began}
         began, exact = time.perf_counter(), Ceiling(codes, dosages, covariates[training], values, law_test.Law(folder / "laws" / f"{name}.true.npz", None, 1.0), unit, workers, link)
 

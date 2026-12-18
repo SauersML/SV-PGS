@@ -35,8 +35,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from benchmarks import profile_log
-from benchmarks.compare_commits import REPOSITORY, Unfinished, beyond, git, measured, score_beyond
+from benchmarks import judge, profile_log
+from benchmarks.compare_commits import REPOSITORY, Unfinished, git, measured
 from benchmarks.contest import slope_of_the_log_odds
 from benchmarks.machine import processor
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
@@ -148,12 +148,10 @@ def accuracy(work: Path, trait: int, scores: np.ndarray, alone: np.ndarray | Non
     people, table = np.load(work / "people.npz"), np.load(work / "many.npz")
     new = ~people["training"]
     covariates = people["covariates"][new]
-    score, truth = score_beyond(covariates, scores), beyond(covariates, table["genetic"][new, trait])
-    square, along = float(score @ score), float(score @ truth)
-    found = {"r2": along * abs(along) / (square * float(truth @ truth)) if square else 0.0,
-             "slope": slope_of_the_log_odds(covariates, score, table["labels"][new, trait]) if square else None}
+    score, truth = judge.score_beyond(covariates, scores), judge.beyond(covariates, table["genetic"][new, trait])
+    found = {"r2": judge.accuracy(truth, score)[0], "slope": slope_of_the_log_odds(covariates, score, table["labels"][new, trait]) if score.any() else None}
     if alone is not None:
-        other = score_beyond(covariates, alone)
+        other = judge.score_beyond(covariates, alone)
         found["apart"] = float(np.linalg.norm(score - other) / np.linalg.norm(other))
     return found
 

@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.averages import learn_law
-from benchmarks.compare_commits import score_beyond
+from benchmarks.judge import score_beyond
 from benchmarks.law_test import SWEEPS, Law, Trait, partners_of, posterior_mean, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
 

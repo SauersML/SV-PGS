@@ -83,7 +83,8 @@ def search(ask, start):
 
 
 def test_searches_side_by_side_have_a_process_each_and_share_the_reads() -> None:
-    from sv_pgs.full_data_fit import _times, _transposed_times
+    from sv_pgs.full_data_fit import _transposed_times
+    from sv_pgs.trait_data import genotypes_times
 
     source, alone, together = DenseDualSource(np.random.default_rng(1).normal(size=(40, 30)), [(0, 12), (12, 30)]), {}, {}
 
@@ -91,7 +92,7 @@ def test_searches_side_by_side_have_a_process_each_and_share_the_reads() -> None
         def run(job: int, own) -> None:
             start = np.random.default_rng([2, job]).normal(size=(30, 1))
             with own.apart():
-                answers[job] = own.elsewhere(search, lambda values: _transposed_times(own, _times(own, values)), start)
+                answers[job] = own.elsewhere(search, lambda values: _transposed_times(own, genotypes_times(own, values)), start)
 
         return run
 

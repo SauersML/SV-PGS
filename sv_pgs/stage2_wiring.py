@@ -63,6 +63,7 @@ from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
     most_law_columns, small_kinds, smooth_shift_record, standardized_terms, structural_records,
 )
+from sv_pgs.covariates import shared_covariates
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.progress import GB, log, spelled, timing, tell
@@ -71,7 +72,6 @@ from sv_pgs.scale_mixture import (
 )
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_arrays import in_shared, shared
-from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
@@ -509,7 +509,7 @@ class _LawRecords:
     """The records that say something about the measured traits of one Stage 0, its ``statistics``: their ``places`` among the group's, and what a law is learned over, over all of the group's:
     the ``columns`` and each one's own log ``scale``, 0 for a record that isn't among theirs. The ``digest`` names all of it.
 
-    ``LawColumns.at`` has the scale per standard deviation, a law's is per standard deviation that the covariates leave (``law_learning.Trait.left``). So their share goes into it: an effect per allele
+    ``LawColumns.at`` has the scale per standard deviation, a law's is per standard deviation that the covariates leave (``trait_data.Trait.left``). So their share goes into it: an effect per allele
     then has the variance that its record's frequency and annotations say, however much of the record the covariates explain."""
 
     statistics: GenotypeSufficientStatistics
