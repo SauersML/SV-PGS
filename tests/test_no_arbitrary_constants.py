@@ -55,7 +55,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('phenotypes.py', 'MINIMUM_REPORTED_PARTICIPANTS'): ('spec', frozenset({21}), 'All of Us Data and Statistics Dissemination Policy: no count of 1 to 20'),
     ('phenotypes.py', '_age_on'): ('derived', frozenset({7, 365.25}), 'only the birth year is released, so July 1 (month 7) is the unbiased birthday; 365.25-day Julian year'),
     ('pipeline.py', 'PART'): ('definitional', frozenset({4}), 'the exit status by which a job tells run_step.sh that it made its part; 0 to 3 have other meanings'),
-    ('data.py', '_ALIGNMENT_FIELD'): ('spec', frozenset({0xD935}), 'the ZIP extra field of Android zipalign, listed in the Info-ZIP extra field registry'),
+    ('artifact.py', '_ALIGNMENT_FIELD'): ('spec', frozenset({0xD935}), 'the ZIP extra field of Android zipalign, listed in the Info-ZIP extra field registry'),
     ('cli.py', 'run'): ('spec', frozenset({130}), 'POSIX exit status 128 + SIGINT'),
     ('cli.py', 'FAILED_FITS'): ('definitional', frozenset({3}), 'the first exit status that is free: 0 is success, 1 an uncaught error, 2 a usage error (argparse)'),
     ('effects_by_type.py', 'LEVEL'): ('definitional', frozenset({0.9}), "what the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it"),

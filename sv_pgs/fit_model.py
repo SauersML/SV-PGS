@@ -23,13 +23,13 @@ from sv_pgs.artifact import (
     cohort_digest,
     offset_digest,
     problem_digest,
+    read_arrays,
     save_model,
     sites_digest,
     store_digest,
 )
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import TraitType
-from sv_pgs.data import InputError, read_arrays
+from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate

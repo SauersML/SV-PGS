@@ -3,6 +3,10 @@ from __future__ import annotations
 from enum import Enum
 
 
+class InputError(ValueError):
+    """Something wrong with what the user gave, which the message alone explains (``cli`` prints it without a traceback)."""
+
+
 class TraitType(str, Enum):
     QUANTITATIVE = "quantitative"
     BINARY = "binary"
