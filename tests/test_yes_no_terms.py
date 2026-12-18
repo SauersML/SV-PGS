@@ -16,7 +16,8 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.lanes import LANES, STATE, begin, every, uniform, write
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import Model, PieceChains
-from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.piece_sweeps import Pieces, shares_of
+from sv_pgs.shared_crosses import WHOLE, steps_of
 from sv_pgs.visits import SUMS, Law, Laws, laid, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
 from tests.test_piece_chains import in_one_read, read
@@ -82,6 +83,24 @@ def test_no_likelihood_rises_for_ever(carriers: tuple[int, int], ill: tuple[int,
     for effect in (-1.0, 0.5, 1.0):
         exact = _least_loss(reference.chance, covariates, effect * (codes[0] == 0).astype(np.float64))
         assert abs(yes_no_terms._lost(effect * unit, bend, share, 1.0) - exact) < 0.05 + 0.1 * exact, (effect, exact)
+
+
+def test_chains_go_by_the_weights_that_their_tables_have() -> None:
+    """In a disease of three in a thousand most weigh hardly anything, also most cases. Everybody has a share, the likelihood's slope is the same, and what is in steps stays so to the bit."""
+    rng, people = np.random.default_rng(6), 20_000
+    covariates = np.column_stack([np.ones(people), rng.standard_normal(people)])
+    odds = -7.0 + 1.5 * covariates[:, 1]
+    labels = (rng.random(people) < expit(odds)).astype(np.float64)
+    reference = about(labels, covariates, np.zeros(people), np.arange(people) >= 100)
+    model = Model.yes_no(Adjusted.alone(covariates), reference, None)
+    own, half = model.reference, reference.weights.max() / WHOLE / 2.0
+    shares = shares_of(np.square(model.root))
+    np.testing.assert_array_equal(shares * steps_of(own.weights)[1], own.weights)
+    assert not shares[:100].any() and shares[100:].min() > 0 and shares.max() == WHOLE
+    assert np.max(np.abs(own.weights - reference.weights)[reference.weights >= half]) <= half * (1.0 + 1e-6)
+    np.testing.assert_array_equal(own.pull, reference.pull)
+    assert own.in_steps(covariates) is own
+    np.testing.assert_allclose(own.predictors(model.residual[None])[0, 100:], reference.predictor[100:], atol=1e-4)
 
 
 @compiled(error_model="numpy")
