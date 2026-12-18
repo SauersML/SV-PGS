@@ -330,7 +330,7 @@ class SavedLaw:
     @classmethod
     def none(cls) -> SavedLaw:
         """Of a fit whose law was given: no start."""
-        return cls(np.zeros(0, dtype="U1"), np.zeros(0, dtype="U1"), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros((0, len(TRAIT))), np.zeros((0, 0)), np.zeros((0, 0, 0)), np.zeros((0, 3)))
+        return cls(np.zeros(0, dtype="U1"), np.zeros(0, dtype="U1"), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros((0, len(TRAIT))), np.zeros((0, 0)), np.zeros((0, 0, 0)), np.zeros((0, 0)))
 
 
 def factors(found: dict) -> np.ndarray:
