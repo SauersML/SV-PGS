@@ -715,7 +715,7 @@ def cohort(arguments: argparse.Namespace) -> None:
 
 
 LABELS = {"African": "AFR", "European": "EUR", "East Asian": "EAS", "admixed": "admixed"}
-OWN_COLUMNS = ("cases", "r2_svs", "r2_others", "sv_share", "genetic_variance", "causal", "causal_svs", "svs", "unseen", "open_gain", "best_other", "refusals", *profile_log.ROW)
+OWN_COLUMNS = ("fit_seed", "cases", "r2_svs", "r2_others", "sv_share", "genetic_variance", "causal", "causal_svs", "svs", "unseen", "open_gain", "best_other", "refusals", *profile_log.ROW)
 """Beside ``summarize.FITS``: the score's SV part against the genetic value's SV part, the same for the rest, the SVs' share of the genetic
 variance in these people, that variance, and the share of it in Europeans that is in variants too rare to be records."""
 
@@ -764,7 +764,7 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
             "scenario": " ".join(filter(None, (line["strength"], trait, form))) + (f", {line['cases']} cases" if line["cases"] else ""), "heritability": line["heritability"], "seed": line["seed"],
             "trained": LABELS[next(iter(train))] if len(train) == 1 else "all", "people": sum(train.values()), "records": line["records"], "variants": "without SVs" if str(line["method"]).endswith("without_svs") else "all",
             "method": {"without_svs": "svpgs", "best_without_svs": "best", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
-            "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
+            "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "fit_seed": line.get("fit_seed"), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
             **{name: line.get(name) for name in ("seconds", "peak_gb", "cores", "commit", "python", "processor", "open_gain", "best_other", *profile_log.ROW)},
         }
         for group, label in LABELS.items():
@@ -772,7 +772,7 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
             yield about | {"scored": label, "sv_share": facts[group]["sv_share"], "genetic_variance": facts[group]["variance"], **{name: scored.get(name) for name in ("r2", "slope", "r2_svs", "r2_others")}}
 
 
-EFFECT_COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "method", "type", "frequency", "records", "true", "square", "prior", "true_variance", "square_variance", "prior_variance")
+EFFECT_COLUMNS = ("scenario", "heritability", "seed", "fit_seed", "trained", "people", "method", "type", "frequency", "records", "true", "square", "prior", "true_variance", "square_variance", "prior_variance")
 
 
 def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
@@ -844,14 +844,16 @@ BAR_COLUMNS = ("plan", "strength", "form", "against", "traits", "regions", "svpg
 def bar_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
     """SV-PGS beside every other score in held-out Europeans, for each plan, strength and form of trait: the mean r2 of both, the mean difference
     with its standard error over regions (the traits of a region aren't independent), how many traits it loses (``LOSS``) and the seed and trait
-    of the worst. ``megaprs_better`` is the better of MegaPRS' two runs for each trait. A fit that failed has an r2 of 0."""
-    found: dict[tuple, dict[tuple, dict[str, float]]] = {}
+    of the worst. ``megaprs_better`` is the better of MegaPRS' two runs for each trait. A fit that failed has an r2 of 0, and several of one trait, each with a seed of its own
+    (``--fit-seed``), count as their mean."""
+    each: dict[tuple, dict[tuple, dict[str, list[float]]]] = {}
     for line in lines:
         if line["method"] is not None:
             trait, _, form = str(line["trait"]).partition("_")
-            scores = found.setdefault((line["plan"], line["strength"], form or trait), {}).setdefault((line["seed"], trait), {})
-            scores[str(line["method"])] = 0.0 if line.get("failed") else line["scored"][HOME]["r2"]
-    for (plan, strength, form), traits in sorted(found.items()):
+            scores = each.setdefault((line["plan"], line["strength"], form or trait), {}).setdefault((line["seed"], trait), {})
+            scores.setdefault(str(line["method"]), []).append(0.0 if line.get("failed") else line["scored"][HOME]["r2"])
+    for (plan, strength, form), fits in sorted(each.items()):
+        traits = {key: {method: float(np.mean(values)) for method, values in of.items()} for key, of in fits.items()}
         for scores in traits.values():
             if {"megaprs", "megaprs_rare"} <= set(scores):
                 scores["megaprs_better"] = max(scores["megaprs"], scores["megaprs_rare"])
@@ -876,7 +878,7 @@ def table(arguments: argparse.Namespace) -> None:
     for path in arguments.fits:
         for text in path.read_text().splitlines():
             line = json.loads(text)
-            lines[line["plan"], line["region"], line["trait"], line["method"], line["commit"]] = line  # a fit made again at the same commit replaces the first
+            lines[line["plan"], line["region"], line["trait"], line["method"], line["commit"], line.get("fit_seed")] = line  # a fit made again at the same commit with the same seed replaces the first
     chosen = [lines[key] for key in sorted(lines, key=str)]
     (arguments.out / "fits.tsv").write_text(table_text((*FITS, *OWN_COLUMNS), rows(chosen)))
     (arguments.out / "effects.tsv").write_text(table_text(EFFECT_COLUMNS, effect_rows(chosen)))
