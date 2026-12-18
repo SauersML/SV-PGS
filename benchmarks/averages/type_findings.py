@@ -167,7 +167,7 @@ def main() -> None:
             own = size if trait.cases is None else 1.0
             true = found_in((effects / CODES_PER_ALLELE)[None].astype(np.float32), np.ones((len(gram), 1)), people, own)
             chance, variance = laws["true"]
-            source = known(layout, chance * variance * diagonal / CODES_PER_ALLELE**2 / people, chance * variance, np.eye(len(layout.types)))
+            source = known(layout, chance * variance * diagonal / CODES_PER_ALLELE**2 / people, chance * variance, np.eye(len(layout.types)), own)
             truths = {key: source[key] if key[1] in SOURCE else float(values[0]) for key, values in true.items()}
             law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
             truths |= {("law", quantity): value * (size**2 if quantity == "genetic_variance" else 1.0) for quantity, value in expected(law, structural).items()}
