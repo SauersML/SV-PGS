@@ -348,7 +348,7 @@ class _Rounds:
         moved = range(len(starts.stretches)) if turn == 0 else self._sets[turn % len(self._sets)]
         starts.read(moved, keep=keep)
         if self._explained is not None and keep:
-            self._explained.add(starts.explained())
+            self._explained.add(starts.explained(), 2 * (turn - self._late) // (self._rounds - self._late))
         gains = each(pool, lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
             farthest, odds = [None] * len(updates), ""
