@@ -97,7 +97,7 @@ def test_heights_in_single_precision_are_those_in_double() -> None:
     for bend, square in ((1e-3, 1.0), (0.02, 1.0), (-0.3, 1.0), (1.0, 0.4), (-1.0, 0.002)):
         for share in (1e-6, 0.01, 0.5):
             heights = _heights(far, 0.7, 3.0, bend, share, square)
-            np.testing.assert_array_equal(heights, heights[:, :1])
+            np.testing.assert_array_equal(heights, np.broadcast_to(heights[:, :1], heights.shape))
             exact = [3.0 * at - yes_no_terms._lost(at + 0.7, float(np.float32(bend)), float(np.float32(share)), square) for at in far.astype(np.float64)]
             # Of a nearly straight curve the difference of two terms counts, 4e6 times over at the least bend: a rounding of 1e-9 is .004 nats there.
             np.testing.assert_allclose(heights[:, 0], exact, rtol=2e-5, atol=0.02, err_msg=str((bend, share)))
