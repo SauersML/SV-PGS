@@ -1,11 +1,11 @@
-# Is a score of a measured trait as unsure as it says, and do imputed records that nobody carries change that?
+# Is a score of a measured trait as unsure as it says, and does it stay so when 3,000 imputed records that nobody carries are added?
 
 <!-- version -->
 *Made with fdef82f4 (2026-12-18), the newest of 2 versions here.*
 <!-- /version -->
 
 **Answer.** Nearly, in simulated traits of 2,000 people and 5,000 records: the 90% range holds the true genetic value of 89 to 91% of new people. If the fit is told the true law of the effects, the variance of its draws is 1.002 ± .019 times the
-squared error, so the draws themselves are right. 3,000 more imputed records that hardly anybody carries make the variance 10% larger (.0047 ± .0007) and the score no measurably better or worse. That comes from learning the law, and its cause isn't known yet.
+squared error, so the draws themselves are right. With 3,000 more imputed records that hardly anybody carries the variance is 10% larger (.0047 ± .0007) and the score no measurably better or worse. Most of that comes from the larger genome and not from the kind of records: the law is learned in a fixed number of rounds, and each stretch of a larger genome moves in fewer of them. With three times the rounds .0012 ± .0004 is left. It isn't repaired yet.
 
 **What is compared.** Each trait is one draw of a known law on the dosages that the fit reads: a record acts with a chance of its own, 60 are expected to, and its effect is then normal. The heritability is .5. A fit that is given this law
 has the right posterior, so over many cohorts the mean variance of its draws has to be the mean squared error of its score. R is the first over the second, both beyond the covariates; ± is one standard error, over cohorts. The same trait is
@@ -52,8 +52,24 @@ Learned from a third of the people the variance rises by .0043 ± .0021 of .112,
 - **The point at which the law is anchored.** The law's columns are measured from their mean over all records, which thousands of records without a chance of an effect could move. `weighted` takes these means by the variance that each record's
   effect is expected to have beforehand. The rise stays, at 109% of the package's. The rule had asked for half of it or less, so the change isn't in main.
 
-**What may lead to it.** With the added records the fit's two starts end farther apart: their numbers of acting ordinary records differ by a factor of 1.39 on average, without them by 1.10. Where the second number grows most, the variance grows most
-(correlation .68 over the 25 cohorts). This was looked at after the runs and proves nothing. One of the 300 fits said that it hadn't settled.
+**What it is, for the most part: the law arrives too late.** The law is learned in 65 rounds, and what is kept is the mean over their second half. One of eight sets of the genome's stretches moves in a round, or one of as many sets as there are stretches:
+four with 5,000 records and six with 8,000, as read in the code. So with the added records each stretch moves 1.5 times less often. The start that begins with many acting records then comes down about 20 rounds later, and the kept mean still holds
+a part of its way. Three changes of the learner on the same 25 cohorts, with the rule from before each run that at least half of the rise has to go, by more than two paired errors:
+
+| The variance's rise with the added records, learned from | everybody | a third | one sex | ordinary records that act, from the start with many |
+|---|---|---|---|---|
+| as in the package | +.0047 ± .0007 | +.0043 ± .0021 | +.0067 ± .0017 | +20.0 ± 5.1 |
+| three times the rounds, with and without the records | +.0012 ± .0004 | +.0005 ± .0017 | +.0008 ± .0008 | -1.7 ± 1.3 |
+| each stretch moves as often as without the records | +.0019 ± .0006 | -.0016 ± .0020 | +.0009 ± .0011 | +.7 ± 2.2 |
+| a damped step, beside the package's fits made again (+.0051 ± .0007) | +.0058 ± .0012 | +.0062 ± .0022 | +.0039 ± .0016 | +21.4 ± 6.0 |
+
+The first two pass: .0034 ± .0008 and .0027 ± .0008 of the rise go. The damped step fails. Three things stay open:
+
+- **A small rest.** Learned from everybody, .0012 to .0019 is left, about three standard errors, without an explanation. It may be the added records' own doing.
+- **Ordinary records in place of the added ones** should do the same, if the size is what counts. That wasn't run.
+- **Larger genomes.** From eight stretches on, each moves in one round of eight, still less often than here. Whether their ranges are too wide for this reason hasn't been measured: each round then also tells more about the law.
+
+One of the 300 fits in `added.tsv` said that it hadn't settled, so the check for that doesn't see a law that arrives late.
 
 ## Whose frequencies the law takes
 
@@ -76,6 +92,7 @@ true genotypes while the fit reads dosages. The first mistake alone turns the .9
 |---|---|---|---|
 | `true_law.tsv` | 24 to 83 | `true` | `judge_draws.py` |
 | `added.tsv` | 84 to 108 | `own`, `weighted` | `judge_anchor.py` |
+| `learner.tsv` | 84 to 108 | `long`, `quarter`, `damped`, and `own` again | `judge_learner.py` |
 | `first_twelve.tsv` | 12 to 23 | `true`, `own`, `all` | `judge_fresh.py` |
 | `withdrawn.tsv` | 0 to 11 | | `judge_part.py`; made by `measured_in_part.py` |
 
@@ -88,4 +105,11 @@ The scripts have their answers and are no longer on main. They ran with the pack
     uv run --with msprime python -m benchmarks.true_law first_twelve.tsv --seeds 12 24
     python benchmarks/judge_draws.py true_law.tsv
 
-On 4 processors the three take about 5, 13 and 8 minutes, nearly all of it for the fits.
+The three changes of the learner are in later versions of the script:
+
+    git checkout f7ad67ad5ae324003c1ed21fb6a4dd285d702065 -- benchmarks/true_law.py benchmarks/true_law_damped.py benchmarks/judge_learner.py
+    uv run --with msprime python -m benchmarks.true_law long.tsv --seeds 84 109 --laws long
+    uv run --with msprime python -m benchmarks.true_law quarter.tsv --seeds 84 109 --records imputed --laws quarter
+    uv run --with msprime python -m benchmarks.true_law_damped damped.tsv --seeds 84 109 --laws own damped
+
+On 4 processors the first three take about 5, 13 and 8 minutes, and these about 12, 5 and 13, nearly all of it for the fits.

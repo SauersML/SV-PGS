@@ -291,6 +291,11 @@ def _room(restart: Path) -> int:
     return free_bytes(restart) + max(written, default=0)
 
 
+def filed_draws(draw_count: int, *folders: Path) -> int:
+    """``FitSize.filed`` of a run whose files lie in these ``folders``."""
+    return draw_count if any(on_memory(folder) for folder in folders) else 0
+
+
 def _genotypes(units: Path, store_key: str, candidates: I64Array, columns: I64Array) -> Unit:
     """The unit of a group's genotypes (``TrainingCodes``) among its ``units``."""
     return Unit(units / "genotypes", facts({"store": store_key, "candidates": candidates, "columns": columns, "version": UNIT_VERSIONS["genotypes"]}))
@@ -382,6 +387,7 @@ class Needed(NamedTuple):
 def request_needs(
     store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, held: BoolArray, groups: Sequence[I64Array], asked: BoolArray,
     trait_types: Sequence[TraitType], log_reliability: F64Array, orders: int, budget: ComputeBudget, restart: Path, store_key: str | None = None, *, keep: bool = False,
+    filed: int = 0,
 ) -> dict[TraitType, Needed]:
     """What the ``asked`` models of each type take, the measured ones first; nothing for a type of which no record can be fitted. Where their genotypes lie is settled here for the packing too, anew each time
     that a fit begins or goes on: in memory, or in a file in ``restart`` (``placed``). The fits are taken up again from there, where only one that has begun may ``keep`` something."""
@@ -390,7 +396,7 @@ def request_needs(
         left = [group for group in groups if trait_types[int(group[0])] == kind and np.any(asked[group])]
         size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, _device(budget, kind), restart, store_key, keep=keep) if left else None
         if size is not None:
-            learning = None
+            size, learning = size._replace(filed=filed, models=len(trait_types)), None
             if kind == TraitType.QUANTITATIVE:
                 # A trait that some of the group's people lack has tables of its own.
                 learning = _learning(store, own=int(any(not training[np.ix_(~held[:, group].any(axis=1), group)].all() for group in left)))
@@ -438,6 +444,9 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
     and find, by the counts that ``require_memory`` asks."""
     cards, processors = 0 if learning is not None else len(budget.device_ids), f"{budget.cpu_threads} processor{'' if budget.cpu_threads == 1 else 's'}"
     needed, free = f"{least_bytes(size, orders, budget, learning) / GB:.1f} GB", f"{budget.host_bytes / GB:.1f} GB"
+    if size.filed:
+        on_a_disk = least_bytes(size._replace(filed=0), orders, budget, learning)
+        needed = f"{needed}; {on_a_disk / GB:.1f} GB with the result's folder on a disk, for here that lies in memory"
     where, more = f"all of it runs on {processors}{', none of it on a graphics card' if len(budget.device_ids) > cards else ''}", "What is free beyond that goes to more traits side by side, which is faster."
     if cards == 1:
         where = f"on the graphics card: the products with the genotypes and the effects' updates. On {processors}: the rest, such as learning how large effects tend to be"
@@ -726,6 +735,7 @@ def _fit_group(
         kinds.setdefault(own_set, []).append(column)
     kind_of = {column: (kind, columns.index(column)) for kind, columns in enumerate(kinds.values()) for column in columns}
     size = _fit_size(store, candidates, training_columns.shape[0], max(widths), Counter({own_set: len(columns) for own_set, columns in kinds.items()}), codes.held, in_memory, budget)
+    size = size._replace(filed=filed_draws(draw_count, work_dir, units), models=len(models))
     broker = current_broker()
     if broker is not None and budget.device_kind == "cpu":
         broker.reserve(HOST, unasked_bytes(size), "the process, the store's table and the records' columns").release_with(codes)
@@ -1083,7 +1093,7 @@ def fit_models(
     # Before anything is made that takes long: whether the machine holds the fits that are left, those with the most people first.
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
     orders = kept_orders(MODE_ORDERS if mode_orders is None else mode_orders)
-    needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, orders, budget, restart, store_key, keep=True)
+    needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, orders, budget, restart, store_key, keep=True, filed=filed_draws(draw_count, Path(work_dir), restart))
     for own in needed.values():
         for line in forecast(*own):
             log(f"fit: {line}")

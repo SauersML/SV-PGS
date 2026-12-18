@@ -14,6 +14,9 @@ that goes on on another machine chooses anew, with the same result.
 A copy in memory is written once to the result's disk too, so that a fit that was stopped has it back at once. Where that disk has no room for it, the fit goes on without, and after
 a stop reads the store again. A fit that needs the file and finds no room for it says so before it begins.
 
+The result's folder belongs on a disk. If it lies in memory, as on a RAM disk, all that the fit writes there takes memory as well. The fit counts that, and `--check` says how much less it
+would take with the folder on a disk.
+
 ## Stopping and going on
 
 Every command can be stopped at any time, also by a full disk or a power cut. **Run the same command again and it goes on** from what is finished:

@@ -3,8 +3,8 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **22 of 58 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
-- **3 have no answer, no fits and name no version.** 6 more have no answer and no fits here, but name versions, so numbers may stand
+- **22 of 57 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **2 have no answer, no fits and name no version.** 6 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
 - **19 of the 34 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
@@ -44,7 +44,6 @@ the fits that stored theirs, each on the cores it had.
 | [genotypes_on_disk](results/genotypes_on_disk) | `panel_parts.py`, `panel_cohort.py`, `filed_genotypes.py` at 36eb5205, `reading_in.py` at 36eb5205 | 36eb5205, d5b27305 | 2026-12-18 |  | traits made up on public 1000 Genomes haplotypes | 0.132 h in 100 fits | 36eb5205, d5b27305: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
 | [haplotype_effects](results/haplotype_effects) | `haplotype_effects.py` at 49761bc3 | 49761bc3 | 2026-12-18 |  | traits made up on public 1000 Genomes haplotypes | the page says 35 minutes |  |
 | [harmless](results/harmless) | `harmless.py` | f948bbdf, ecf34d31 | 2026-12-17 | 0 to 9, 1300 to 1307 | made up | 7.63 h in 1872 fits | f948bbdf: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
-| [hunt](results/hunt) | `r_environment.sh`, `rivals_environment.sh`, `hunt.py` |  |  |  | made up |  | no answer yet, no fits here, and no version named |
 | [independent_pieces](results/independent_pieces) | `independent_pieces.py` at eb94b166 | eb94b166 | 2026-12-16 |  | traits made up on public 1000 Genomes haplotypes | the page says 15 minutes |  |
 | [ld_pieces](results/ld_pieces) | `ld_pieces.py` at cd9aaa30 | cd9aaa30 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | the page says 2 minutes |  |
 | [learn_on_genotypes](results/learn_on_genotypes) | `averages/learn_law.py`, `averages/learn_on_genotypes.py`, `law_test.py`, `run_commit.py`, `averages/slope_shift.py` at 29a9f076 | 35b6215d, 810c95fe, 17d09b91 and 1 more | 2026-12-17 | 0 to 7 | made up | 1.6 h in 136 fits | 810c95fe: the learned law of a measured trait ran away, so its r2, intervals and laws don't count; 35b6215d, 810c95fe: a measured trait's learned law had too much variance where covariates explain a record; 810c95fe: a law learned outside the package took its scale from everybody, not from the people of the fit; 17d09b91, fda3bdd7: the penalty weights were judged by another evidence, so compare these fits only with each other |
@@ -56,7 +55,7 @@ the fits that stored theirs, each on the cores it had.
 | [own_class](results/own_class) | `prior_study/own_class.py` at e4737871 | e976bc07, b463a9cb, 0474563e | 2026-12-16 | 0 to 31 | traits made up on public 1000 Genomes haplotypes | 5.97 h in 2912 fits |  |
 | [packed_codes](results/packed_codes) | `imputed_people.py` at 5d61db29, `stored_size.py` at 5d61db29, `store_speed.py` at 5d61db29, `true_read.py` at 5d61db29 | 9a0bc370, 3df07cfa, ace88a13 and 3 more | 2026-12-17 |  | made up | the page says 28 minutes |  |
 | [ranges_by_type](results/ranges_by_type) | `law_test.py`, `run_commit.py`, `averages/type_findings.py`, `averages/type_coverage.py`, `averages/own_laws.py` at 9f40f03d, `averages/own_joint.py` at 9f40f03d, `averages/own_table.py` at 9f40f03d | 9f40f03d, 014c008d, 6424fcc7 and 3 more | 2026-12-18 |  | made up | the page says 7.4 minutes | 9f40f03d, 014c008d, 6424fcc7, e47f38c8, 96f00d39, 591f4350: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
-| [ranges_of_scores](results/ranges_of_scores) | `true_law.py` at 92e64879, `judge_draws.py` at 92e64879 | fdef82f4, f948bbdf | 2026-12-18 | 0 to 108 | made up | the page says 8 minutes |  |
+| [ranges_of_scores](results/ranges_of_scores) | `true_law.py` at 92e64879, `judge_draws.py` at 92e64879, `true_law_damped.py` at f7ad67ad, `judge_learner.py` at f7ad67ad | fdef82f4, f948bbdf | 2026-12-18 | 0 to 108 | made up | the page says 8 minutes |  |
 | [rehearsal](results/rehearsal) |  |  |  |  | traits made up on public 1000 Genomes haplotypes | the page says 200 to 6,000 seconds | names no script; names no commit |
 | [related_diseases](results/related_diseases) | `prior_study/related_diseases.py` | ce4e83f8 | 2026-12-17 | 0 to 59 | traits made up on public 1000 Genomes haplotypes | the page says 22 minutes |  |
 | [related_traits](results/related_traits) | `related_traits.py` | 5ef85e73, c9738320, 2b6e0da2 | 2026-12-17 |  | made up |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
