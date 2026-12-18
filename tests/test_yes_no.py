@@ -132,6 +132,38 @@ def test_an_own_term_stays_right_where_a_few_carriers_are_likely_cases_already()
             assert abs(yes_no.lost(bend, odds / 127.0 * yes_no.units(information)[0]) - exact) < 0.05 + (0.02 if exact < 30.0 else 0.15) * exact
 
 
+def test_a_likelihood_that_says_nothing_never_asks_for_a_wider_law():
+    """One flat on both sides, and that of 20 carriers without a case, which is flat to one side: the slope in the law's log variance is 0 for the first and never above 0 for the second."""
+    information, bend = _own_table(0.01, 100_000.0, np.array([20.0, 20.0]))
+    bend[0], scale = 0.0, yes_no.units(information)
+    scores = np.array([0.0, -127.0 * 0.2])
+    most = yes_no.flat_from(bend, scores / scale) + yes_no.PAST / 127.0 * scale
+    for log_variance in (0.0, 2.0, 5.0, 10.0, 20.0, 30.0, 50.0):
+        prior = yes_no.laid(information, scale, 20.0, (np.exp(log_variance) / np.square(scale))[:, None], np.ones((2, 1)), np.zeros(1))
+        slopes, _field, means = yes_no.sampled(np.diag(information).astype(np.float32), scores, scores, 1.0, np.zeros((0, 2), dtype=np.int64), bend, most, *prior, np.zeros(2), 2, 0, 5)
+        flat, one_sided = slopes[:, 3].mean(axis=0)
+        assert abs(flat) < 1e-4
+        assert one_sided < 1e-4
+        assert np.isfinite(means).all()
+
+
+def test_effects_at_the_limit_are_told(tmp_path):
+    """Five carriers who are all cases, under a law that is much wider than what their likelihood can tell, beside a common record."""
+    rng, people = np.random.default_rng(12), 3000
+    codes, values = np.zeros((2, people)), (rng.random(people) < 0.02).astype(float)
+    codes[0, :5], codes[1], values[:5] = 1.0, rng.random(people) < 0.3, 1.0
+    law = np.full(2, 1.0 - 1e-9), np.full(2, 6.0), 0.3, np.full(2, -20.0)
+    with ThreadPoolExecutor(1) as pool:
+        products, told = _read(tmp_path, codes, values, rng.standard_normal((people, 1)), pool), []
+        effect, explained = np.zeros(2), np.zeros(len(products.stretches))
+        for turn in range(40):
+            learn_law.swept(products, products.priors(law), effect, explained, 0, 2, 1000 * turn, pool)
+            told.append(products.beyond(effect))
+            assert (np.abs(effect) * products.measures(slice(None))[1] <= products.most * (1.0 + 1e-9)).all()
+    assert np.mean(told, axis=0)[0] > 0.5
+    assert not np.any(told, axis=0)[1]
+
+
 def _read(folder, codes, values, covariates, pool):
     np.save(folder / "codes.npy", (codes * 127).astype(np.uint8))
     np.savez(folder / "people.npz", covariates=covariates, training=np.ones(values.size, dtype=bool))

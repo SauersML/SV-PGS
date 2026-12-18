@@ -434,7 +434,7 @@ def main() -> None:
     parser.add_argument("--rounds", type=schedule, nargs="+", default=[(60, 1)], help="ROUNDS, or ROUNDS/SHARE")
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--last", type=int, default=100)
-    parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains")
+    parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains; 0: no such means")
     parser.add_argument("--starts", nargs="*", default=["few", "many", "wide"], help="none: only the effects' means under the laws of --held")
     parser.add_argument("--held", nargs="+", default=["true"], help="laws of the cohort, laws/TRAIT.LABEL.npz, each held while the effects are sampled, before any is learned; a yes/no trait's may have any parts")
     parser.add_argument("--acting", type=float, default=ACTING, help="the prior's middle for the share of records that act")
@@ -515,12 +515,12 @@ def main() -> None:
                 one, passes = [each(found["numbers"], columns, base)], round(1 + (rounds - 1) / share, 1)
                 drawn = [each(numbers, columns, base) for numbers in found["draws"][np.linspace(0, len(found["draws"]) - 1, 2 * given.laws).astype(int)]]
                 (own, alone), middle = judged(one, one), time.perf_counter()
-                averaged, score = judged(drawn[::2], drawn[1::2])
+                averaged, score = judged(drawn[::2], drawn[1::2]) if drawn else (None, alone)
                 lasted = round(time.perf_counter() - middle, 1)
                 np.savez(given.out / "scores" / kept.name, genetic_mean=score, genetic_mean_of_one_law=alone, commit=commit(), seconds=found["seconds"] + lasted,
                          peak_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1), cores=len(os.sched_getaffinity(0)), processor=processor())
                 write(kept, found, design, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
-                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"], "seconds of the averaged means": lasted,
+                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5) if averaged else None, "seconds": found["seconds"], "seconds of the averaged means": lasted,
                                                           **told(found, design.names), "way": found["way"], "promised": found["promised"], "near": found["near"], "away": found["away"], "drops": found["drops"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 

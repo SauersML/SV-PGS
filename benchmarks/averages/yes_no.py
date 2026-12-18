@@ -315,7 +315,7 @@ def on_points(far, apart, variance, weight, along):
 @compiled(nogil=True, error_model="numpy")
 def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale, chance, along, mass, parts, rest, variance, log_weight, effect, sweeps, burn, seed):
     """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``laid``; ``scores`` are the products over the noise at the effects that ``bend`` is about. An
-    effect further out than ``most`` units counts as being there, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere.
+    effect further out than ``most`` units counts as being there, for its own likelihood, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere.
     A trade between two effects there counts the law's density at the limit and not all its weight beyond, which cancels between copies under one law."""
     np.random.seed(seed)
     count, size, grid = omega.shape[0], variance.shape[1], far.shape[0]
@@ -349,7 +349,7 @@ def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale,
             for side in range(2):
                 last, k = 0.0, 1
                 while k < grid and mass[j, k] > 0.0:
-                    place = far[k] if side == 0 else -far[k]
+                    place = min(far[k], most[j]) if side == 0 else -min(far[k], most[j])
                     here = place * pull - lost(bend[j], place + shift) + level
                     if here <= last and here + rest[j, k] < least:
                         break
@@ -490,9 +490,19 @@ class YesNo(Products):
         return self.mixed(at, *parts_of(*law))
 
     def mixed(self, at: int, variance: np.ndarray, weight: np.ndarray, along: np.ndarray) -> tuple:
-        rows, noise = self.stretches[at], self.noise(np.zeros(1))
+        rows = self.stretches[at]
+        return laid(*self.measures(rows), self.strongest[rows].max() + BEYOND, variance, weight, along)
+
+    def measures(self, rows: np.ndarray | slice) -> tuple[np.ndarray, np.ndarray]:
+        """What some records' products say about an effect of 1, and how many ``units`` it is."""
+        noise = self.noise(np.zeros(1))
         omega, per_odd = np.maximum(np.diag(self.gram)[rows].astype(np.float64), 1e-9) / noise, noise * self.weight[rows]
-        return laid(omega, units(omega * per_odd**2) / per_odd, self.strongest[rows].max() + BEYOND, variance, weight, along)
+        return omega, units(omega * per_odd**2) / per_odd
+
+    def beyond(self, effect: np.ndarray) -> np.ndarray:
+        """Which of ``step``'s effects are at ``most`` [records]. They stand for all of the law's mass from there outwards on their side, not for its density there: whoever learns a law from the effects
+        themselves has to count them so, or it comes out too narrow."""
+        return np.abs(effect) * self.measures(slice(None))[1] >= (1.0 - 1e-9) * self.most
 
     def priors(self, law: Law | Mixture) -> Callable[[int], tuple]:
         if isinstance(law, tuple):
