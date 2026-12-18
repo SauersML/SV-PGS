@@ -36,12 +36,12 @@ from sv_pgs import law_learning, piece_chains, piece_sweeps, posterior_chains, p
 DRAWS = 128
 """The states of its posterior that a trait keeps."""
 PARTS = {
-    "tables": (piece_sweeps._Tables, "_made"), "borders": (piece_sweeps._MovedTables, "_made"), "tables laid out": (piece_sweeps._Tables, "lay"), "borders laid out": (piece_sweeps._MovedTables, "lay"),
+    "tables": (piece_sweeps._Tables, "_made"), "tables laid out": (piece_sweeps._Tables, "lay"),
     "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (piece_chains.PieceChains, "_tell"), "products and residuals": (piece_chains, "handed_over"), "draws": (piece_chains, "_drawn"),
     "the likelihood anew": (law_learning.Starts, "turn"), "laws at each record": (law_learning.Starts, "hold_at"), "steps of the laws": (law_learning, "each"),
     "log odds that it explains": (law_learning.Starts, "explained"), "chains made": (law_learning.Starts, "_chains"), "sizes of the effects": (posterior_chains, "rescaled"),
 }
-"""The parts of a read and of a trait's own work: each name's function, without the time of the others that it calls. ``borders`` are the tables' parts that only moved pieces need."""
+"""The parts of a read and of a trait's own work: each name's function, without the time of the others that it calls."""
 
 
 @contextlib.contextmanager

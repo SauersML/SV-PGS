@@ -4,12 +4,15 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from all_of_us.config import WorkspaceConfig
+from all_of_us import direct_sv, samples, store
+from all_of_us.config import CONFIG_VALUES, WorkspaceConfig
 from all_of_us.trait_definitions import DISEASE_DEFINITIONS
+from launcher.workspace import budget_guard, submit
 
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher" / "workspace"
@@ -62,6 +65,48 @@ def test_a_config_from_before_the_list_of_people_to_leave_out_is_staged_with_a_w
         found.append(subprocess.run(["bash", "-c", f"config={config}; here={LAUNCHER}\n{check.group()}"], capture_output=True, text=True, timeout=60))
     assert found[0].returncode == 0 and "no left_out_people" in found[0].stderr
     assert found[1].returncode != 0 and "lacks the template's keys ['seed']" in found[1].stderr
+
+
+def test_staging_reads_the_config_as_the_job_will(tmp_path: Path) -> None:
+    check = re.search(r'^"\$work/venv/bin/python" (- .*?^PY)$', (LAUNCHER / "stage.sh").read_text(), re.MULTILINE | re.DOTALL)
+    assert check is not None
+    raw = json.loads(_filled((LAUNCHER / "run_config.template.json").read_text()))
+    config = tmp_path / "config.json"
+    for changed, told in (({}, ""), ({"export": ["accuracy.csv"]}, "export names accuracy.csv, which no run writes"), ({"fit_minimum_r2": 3}, "fit_minimum_r2 must be a number in [0, 1)")):
+        config.write_text(json.dumps({**raw, **changed}))
+        done = subprocess.run(["bash", "-c", f"config={config}\n{sys.executable} {check[1]}"], capture_output=True, text=True, timeout=120, cwd=LAUNCHER.parents[1])
+        assert (done.returncode == 0) == (told == "") and told in done.stderr and "Traceback" not in done.stderr, done.stderr
+
+
+def test_submit_looks_for_the_files_that_the_steps_of_the_job_read_and_no_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = (LAUNCHER / "run_config.template.json").read_text()
+    for root in ("HALF_A_ROOT", "HALF_B_ROOT", "STRATA_ROOT", "BUBBLE_ROOT", "REFERENCE_ROOT", "CDR_COPY"):
+        text = text.replace("${" + root + "}", f"/mnt/disks/ops//{root.lower()}/")
+    raw = {**json.loads(_filled(text)), "chromosomes": ["chr19", "chr20"], "traits": [{"name": "mine", "table": "/mnt/disks/ops/mine.tsv"}]}
+    raw |= {"left_out_people": "/mnt/disks/ops/people.txt", "locus_panel": "/mnt/disks/run/source/panel.json", "fit_variant_sites": "/mnt/disks/ops/sites.tsv"}
+    config, read = WorkspaceConfig.from_mapping(raw), {str(path) for path in WorkspaceConfig.from_mapping(raw).trait_tables.values()}
+    for module in (samples, store, direct_sv):
+        monkeypatch.setattr(module, "each", lambda _identity, paths: [read.add(str(path)) or "" for path in paths])
+    monkeypatch.setattr(store, "_store_sample_layout", lambda _config: None)
+    for step, inputs in (("samples", samples.samples_inputs), ("store", store.store_inputs), ("direct_sv", direct_sv.direct_sv_inputs)):
+        inputs(config)
+        if step == "store":  # what it reads beside each manifest, whose digests name the rest (sites.read_strata_sites)
+            read |= {f"/mnt/disks/ops/strata_root/{name}" for chromosome in config.chromosomes for name in (f"{chromosome}.strata.tsv.gz", f"_done/{chromosome}.json")}
+        assert set(submit.input_files(raw, step)) == read
+    assert set(submit.input_files(raw, "export")) == {*read, "/mnt/disks/ops/sites.tsv"}
+    # Whoever adds a key with a path says here whether a job can do without its files, and from which step on it can't.
+    paths = {key for what, _accepts, _convert, keys in CONFIG_VALUES if what.startswith("a path") for key in keys}
+    assert paths == {*submit.NOT_NEEDED, *submit.READ_FROM, "crosswalk", "ancestry", "relatedness", "truth_calls"} - {"direct_sv"}
+
+
+def test_the_small_first_run_s_two_jobs_are_complete_and_fit_its_cap_together() -> None:
+    text, most = (LAUNCHER / "README.md").read_text(), []
+    for line in re.findall(r"^    (OWN_CAP=1 .*)$", text, re.MULTILINE):
+        *given, _python, _script, job = line.replace("<run>", "small").split()
+        settings = submit.settings_of(job, {**{name: "gs://cdr/v8" if name == "CDR_STORAGE_PATH" else "a" for name in submit.WORKSPACE}, **dict(setting.split("=", 1) for setting in given)})
+        most.append(budget_guard.most(submit.job_spec(job, settings)))
+        assert f"at most ${most[-1]:.2f}:" in text
+    assert len(most) == 2 and sum(most) <= budget_guard.OWN_CAP_USD
 
 
 def test_the_launcher_sends_nothing_outside_the_workspace() -> None:

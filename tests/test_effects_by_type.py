@@ -11,7 +11,7 @@ from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, record_lengths
 from sv_pgs.draw_laws import SampledDraws, seed_key
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import (
-    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, LEARNED, OF_REPEATS, PARTNERS, REPEAT, SHORT_INDEL, SMALL, SNV, Fitted, Layout,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, LEARNED, OF_REPEATS, PARTNERS, REPEAT, SHARED, SHORT_INDEL, SMALL, SNV, Fitted, Layout,
     Tally, covariances, drawn, finding, partners, quantities, taught, variant_types, without_trend,
 )
 from tests.oracles import normal_law
@@ -198,9 +198,15 @@ def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
     said = taught(law)
     assert set(said) == set(law.columns.tolist()) and set(LEARNED.values()) | set(OF_REPEATS.values()) == set(said)
     for column, expected in (("frequency", (0.5, 0.5)), ("SV", (0.1, 0.2)), ("SV length", (0.2, 0.9)), ("repeat", (3.6, 0.5))):
-        np.testing.assert_allclose(said[column], expected)
+        np.testing.assert_allclose(said[column], (-2.5, 2.5, *expected))
+    assert set(SHARED) == set(said)
+    # In the report's units: a ratio, the published slope and what comes on top of it, and a slope per factor of 10.
+    ends = {column: shared.in_unit(np.array([-2.5, 2.5])) for column, shared in SHARED.items()}
+    for column, expected in (("SV", (0.0820850, 12.1824940)), ("repeat", (0.0820850, 12.1824940)), ("frequency", (-3.0, 2.0)), ("SV length", (-5.7564627, 5.7564627))):
+        np.testing.assert_allclose(ends[column], expected, rtol=1e-6)
+    assert "SVs to have 0.082 to 12 times the effect variance of SNVs" in SHARED["SV"].expected(*ends["SV"]) and "a slope of -3 to 2 (95%)" in SHARED["frequency"].expected(*ends["frequency"])
     assert LEARNED["ratio_to_small"] == "SV" and OF_REPEATS["ratio_to_small"] == "repeat"
-    np.testing.assert_allclose(taught(dataclasses.replace(law, columns=np.array(["frequency", "repeat", "SV length", "repeat"])))["repeat"], (0.1, 0.2))
+    np.testing.assert_allclose(taught(dataclasses.replace(law, columns=np.array(["frequency", "repeat", "SV length", "repeat"])))["repeat"], (-2.5, 2.5, 0.1, 0.2))
     assert taught(SavedLaw.none()) == {} == taught(None)
 
 

@@ -382,7 +382,10 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array, neighbours: N
         coefficients=sign * coefficients, constant=constant, missing_variance=scoring.missing_variance + between_people + float(scoring.posterior_draws.variance @ unknown), strays=strays,
         # For a yes/no trait it already holds how uncertain all effects are, and lacks how much the missing records differ between people.
         genetic_variance=scoring.genetic_variance + (between_people if scoring.trait_type == TraitType.BINARY else 0.0),
-        posterior_draws=replace(law, effects=effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive)),
+        posterior_draws=replace(
+            law, effects=effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive),
+            through_genes=None if law.through_genes is None else law.through_genes * sign,
+        ),
     ), lost / whole if whole else lost
 
 

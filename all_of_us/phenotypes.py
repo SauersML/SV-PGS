@@ -152,6 +152,8 @@ DISEASE_COVARIATES = (
     "age_at_observation_end", "age_at_observation_end_squared", "age_at_observation_end_x_female", "sex_at_birth_concept_id",
     "log1p_pre_landmark_condition_dates",
 )
+OLDEST_AGE = 130.0
+"""Years; nobody has reached it, so a number above it, such as a year of birth, is no age."""
 TRAIT_COVARIATES = ("age_at_measurement", "age_at_measurement_squared", "age_at_measurement_x_female", "sex_at_birth_concept_id")
 """The covariates of a disease's and of a trait's fit. Every phenotype adjusts for sex at birth, not gender identity; ancestry enters
 through genetic PCs, not self-reported race or ethnicity.
@@ -192,6 +194,74 @@ def prepare_sample_table(definition: DiseaseDefinition | MeasurementDefinition, 
     table.with_name(table.name + ".metadata.json").write_text(json.dumps(metadata, indent=2, default=lambda member: member.value), encoding="utf-8")
 
 
+OWN_TABLE = ("research_id", "value", "age", "sex")
+"""The columns of a user's own table of a measured trait."""
+SEXES = ("female", "male")
+TOLD = 10
+"""How many wrong lines of a table are named at once: enough to see what is wrong with it."""
+
+
+def read_own_table(source: Path) -> list[tuple[Any, ...]]:
+    """The people of a user's own table ``source`` of a measured trait, as its sample table has them: tab-separated, OWN_TABLE's columns among its own,
+    one line for each person who has a value, which is taken as it is. Another word than SEXES is an unrecorded sex, as it is in the health
+    records' traits. What is wrong is told at once, by its lines, never by a person or a value."""
+    if not source.is_file():
+        raise ValueError(f"there is no table {source} on this machine. A job reads the ops bucket under /mnt/disks/ops.")
+    people: dict[str, tuple[Any, ...]] = {}
+    wrong: dict[str, list[int]] = {}
+    nines: list[int] = []
+    with source.open(newline="", encoding="utf-8-sig") as handle:
+        rows = csv.DictReader(handle, delimiter="\t", strict=True)
+        try:
+            if missing := [name for name in OWN_TABLE if name not in (rows.fieldnames or ())]:
+                raise ValueError(f"{source} lacks the columns {missing}; it needs {', '.join(OWN_TABLE)}, with tabs between them.")
+            for row in rows:
+                person, sex = (row["research_id"] or "").strip(), (row["sex"] or "").strip().casefold()
+                value, age = (_number(row[name]) for name in ("value", "age"))
+                found = [what for what, so in (
+                    ("no research ID", not person), ("a person who has a line above", person != "" and person in people), ("a value that is no number", not np.isfinite(value)),
+                    ("an age that isn't one in years", not 0.0 < age < OLDEST_AGE),
+                ) if so]
+                for what in found:
+                    wrong.setdefault(what, []).append(rows.line_num)
+                if (row["value"] or "").strip() == "-9":
+                    nines.append(rows.line_num)
+                people[person] = (person, value, age, age * age, age if sex == "female" else 0.0, sex if sex in SEXES else "")
+        except csv.Error as error:
+            raise ValueError(f"line {rows.line_num} of {source} has a quotation mark without its other one, or another fault of form: {error}.") from None
+    # PLINK's -9 is a value only where others are below 0 as well, as in the tool's own tables of people (``sv_pgs.tables``).
+    if nines and not any(value < 0.0 and value != -9.0 for _person, value, *_rest in people.values()):
+        wrong["-9, which PLINK writes for a missing value (a measured one is -9.0),"] = nines
+    if wrong:
+        told = "; ".join(f"{what} in line {', '.join(map(str, lines[:TOLD]))}{' and others' if len(lines) > TOLD else ''}" for what, lines in wrong.items())
+        raise ValueError(f"{source} has {told}. Give each person one line, and leave out a person without a value.")
+    if not any(person[-1] for person in people.values()):
+        raise ValueError(f"{source} has nobody whose sex is {' or '.join(SEXES)}: write it with these words.")
+    return list(people.values())
+
+
+def _number(text: str | None) -> float:
+    try:
+        return float(text or "")
+    except ValueError:
+        return np.nan
+
+
+def own_table_in_words(source: Path) -> str:
+    """How many people a user's own table has, and how many of them count as people without a recorded sex: all, if it writes sex in other words."""
+    people = read_own_table(source)
+    return f"{reportable_count(len(people))} people, {reportable_count(sum(not person[-1] for person in people))} of them without a recorded sex"
+
+
+def write_own_table(source: Path, table: Path) -> None:
+    """A measured trait's sample table and its metadata from the user's own table (``read_own_table``)."""
+    people = read_own_table(source)
+    with table.open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, delimiter="\t").writerows([("person_id", "target", *TRAIT_COVARIATES), *people])
+    metadata = {"covariate_columns": TRAIT_COVARIATES, "target_definition": "the values of the user's own table, as they are"}
+    table.with_name(table.name + ".metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+
 _Table = tuple[tuple[str, ...], list[dict[str, Any]], dict[str, Any]]
 """A sample table's columns, its people and what its metadata says of them."""
 
@@ -221,8 +291,8 @@ def _trait_table(definition: MeasurementDefinition, rows: Iterable[Mapping[str, 
         "target_definition": (
             "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
             "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
-            "transform, T_i ~ N(0, tau^2), e_ij normal, or of a learned "
-            "share of the readings with a much wider normal error; d_ij: intercept, age, age squared, sex at birth, age x female. Averaged over the "
+            "transform, T_i ~ N(0, tau^2), e_ij normal of a few learned sizes, each with its learned "
+            "share of the readings; d_ij: intercept, age, age squared, sex at birth, age x female. Averaged over the "
             "level's share of a reading's variance, every share as likely as another before the readings"
         ),
         **summary,

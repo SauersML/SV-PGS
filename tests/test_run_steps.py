@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from launcher.workspace.cloud import PREPARED, STEPS, step_versions
+from launcher.workspace.submit import STRATA
 from tests import test_study_budget as study_budget
 from tests.fake_gcloud import put, stored
 from tests.test_study_budget import HOURLY, _fake_cloud, _ledger
@@ -37,6 +38,43 @@ def _submit(environment: dict, answer=None, **changes) -> tuple:
     if submitted:
         study_budget._end(root, f"svpgs-study-{ {**environment, **changes}['BUDGET_SLOT'] }", "FAILED")  # so that the run's next job may start
     return submitted, done.stdout + done.stderr
+
+
+def test_every_file_that_the_config_names_and_that_is_not_there_is_named_before_anything_is_paid(cloud):
+    root, environment = cloud
+    config = {
+        "chromosomes": ["chr19", "chr20"], "disease_likelihood": "bernoulli", "run_directory": "/mnt/disks/run/svpgs", "marker_directory": "/mnt/disks/ops/markers",
+        "imputed_halves": [{"label": half, "batches": batches, "batch_path": f"/mnt/disks/imputed/{half}/{{chromosome}}/{{batch}}.bcf"} for half, batches in (("A", ["1", "2"]), ("B", [7]))],
+        "strata_directory": "/mnt/disks/imputed/strata", "bubble_split": "/mnt/disks/panel/{chromosome}.bcf", "truth_calls": None, "crosswalk": "/mnt/disks/ops/copy/crosswalk.tsv",
+        "direct_sv": {"gatksv_calls": "/mnt/disks/cdr/sv/{chromosome}.vcf.gz"}, "traits": [{"name": "mine", "table": "/home/me/mine.tsv"}],
+    }
+    put(root, "gs://workspace/svpgs/study/run_config.json", json.dumps(config))
+    there = [f"imputed-bucket/A/{chromosome}/{batch}.bcf" for chromosome in config["chromosomes"] for batch in "12"]
+    there += [f"imputed-bucket/B/{chromosome}/7.bcf" for chromosome in config["chromosomes"]]
+    there += [f"imputed-bucket/strata/{name.format(chromosome=chromosome)}" for chromosome in config["chromosomes"] for name in STRATA]
+    there += [f"{place}/{chromosome}{end}" for chromosome in config["chromosomes"] for place, end in (("panel-bucket", ".bcf"), ("cdr-bucket/v8/sv", ".vcf.gz"))]
+    there += ["workspace/copy/crosswalk.tsv"]
+    lacking = {"imputed-bucket/A/chr20/2.bcf", "imputed-bucket/strata/_done/chr19.json", "cdr-bucket/v8/sv/chr20.vcf.gz"}
+    for name in set(there) - lacking:
+        put(root, f"gs://{name}", "")
+    submitted, text = _submit(environment)
+    assert not submitted and "4 files that this job reads are not where study's run config names them" in text and "/home/me/mine.tsv (the job sees only /mnt/disks/ops" in text
+    assert all(f"gs://{name}" in text for name in lacking) and not any(f"gs://{name};" in text for name in set(there) - lacking) and _ledger(root)["jobs"] == {}
+    assert "storage ls --billing-project=test-project gs://cdr-bucket/v8/sv/" in (root / "calls.log").read_text().splitlines()
+    for name in lacking:
+        put(root, f"gs://{name}", "")
+    put(root, "gs://workspace/svpgs/study/run_config.json", json.dumps({**config, "traits": []}))
+    # A folder that this person can't list stops nothing: the job's account may see it.
+    submitted, text = _submit(environment, FAKE_NO_LOGIN="--billing-project")
+    assert submitted and "gs://cdr-bucket/v8/sv couldn't be listed, so its 2 files weren't looked for" in text
+    assert _submit(environment, BUDGET_SLOT="again")[0]
+
+
+def test_a_run_whose_staging_broke_off_has_no_config_and_starts_nothing(cloud):
+    root, environment = cloud
+    stored(root, "gs://workspace/svpgs/study/run_config.json").unlink()
+    submitted, text = _submit(environment)
+    assert not submitted and "run_config.json is not there. stage.sh sends it last" in text
 
 
 def _shown(text: str) -> dict:

@@ -136,6 +136,7 @@ def folded(scoring: ScoringModel, parts: Sequence[PublishedPart], folder: Path) 
     row_ids[row_ids < 0] = int(numbers.max(initial=-1)) + 1 + np.arange(rows.size - numbers.size)
     law = replace(
         draws, effects=np.asarray(effects), mean=laid(draws.mean) + shift, variance=laid(draws.variance) + unsure, positive=positive, prior_variance=laid(draws.prior_variance) + shift**2 + unsure, row_ids=row_ids,
+        through_genes=None if draws.through_genes is None else laid(draws.through_genes),
     )
     alpha, covariate_draws = scoring.alpha[:first].copy(), covariate_draws[:first].copy()
     alpha[0] += weight @ apart

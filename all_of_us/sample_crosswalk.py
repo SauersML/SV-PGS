@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Sequence
 
 import numpy as np
@@ -16,6 +17,19 @@ from sv_pgs._typing import I64Array
 from sv_pgs.dosage_store import HalfSamples, ResearchId
 
 ABSENT_COLUMN = -1
+
+
+def table_rows(path: str | Path, columns: Sequence[str], delimiters: str = "\t") -> list[dict[str, str]]:
+    """The rows of a table whose header has to name ``columns``, with or without a byte order mark before it."""
+    with Path(path).open(newline="", encoding="utf-8-sig") as handle:
+        first = handle.readline()
+        handle.seek(0)
+        reader = csv.DictReader(handle, delimiter="\t") if len(delimiters) == 1 else csv.DictReader(handle, dialect=csv.Sniffer().sniff(first, delimiters=delimiters))
+        names = list(reader.fieldnames or [])
+        if missing := [column for column in columns if column not in names]:
+            # Of a table without a header these would be a person's values, so nothing with a digit is shown.
+            raise ValueError(f"{path} has no column {', '.join(missing)}. It has {', '.join(name for name in names if not re.search('[0-9]', name)) or 'no header'}.")
+        return list(reader)
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,24 +43,22 @@ class SampleCrosswalk:
         if len(self.research_ids) != len(self.sequencing_ids):
             raise ValueError("the crosswalk needs one sequencing ID per research ID.")
         for label, identifiers in (("research", self.research_ids), ("sequencing", self.sequencing_ids)):
-            if not all(identifiers):
-                raise ValueError(f"the crosswalk has a blank {label} ID.")
-            if len(set(identifiers)) != len(identifiers):
-                raise ValueError(
-                    f"the crosswalk repeats a {label} ID; resolve duplicate samples before joining."
-                )
+            if blank := sum(not identifier for identifier in identifiers):
+                raise ValueError(f"the crosswalk has a blank {label} ID in {reportable_count(blank)} rows: complete them or take them out.")
+            if repeated := len(identifiers) - len(set(identifiers)):
+                raise ValueError(f"the crosswalk repeats a {label} ID, in {reportable_count(repeated)} rows too many: keep one row for each.")
 
     @classmethod
     def read(cls, path: str | Path, research_id_column: str, sequencing_id_column: str) -> SampleCrosswalk:
         """Read the crosswalk from a tab- or comma-delimited table with a header."""
-        with Path(path).open(newline="", encoding="utf-8") as handle:
-            dialect = csv.Sniffer().sniff(handle.readline(), delimiters="\t,")
-            handle.seek(0)
-            rows = list(csv.DictReader(handle, dialect=dialect))
-        return cls(
-            research_ids=tuple(row[research_id_column].strip() for row in rows),
-            sequencing_ids=tuple(row[sequencing_id_column].strip() for row in rows),
-        )
+        rows = table_rows(path, (research_id_column, sequencing_id_column), "\t,")
+        try:
+            return cls(
+                research_ids=tuple((row[research_id_column] or "").strip() for row in rows),
+                sequencing_ids=tuple((row[sequencing_id_column] or "").strip() for row in rows),
+            )
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
 
 
 def _sequencing_names(half: HalfSamples) -> tuple[str, ...]:
@@ -86,5 +98,5 @@ def store_research_ids(store_half: HalfSamples, crosswalk: SampleCrosswalk) -> t
     research_of_sequencing = dict(zip(crosswalk.sequencing_ids, crosswalk.research_ids))
     unmapped = [sequencing_id for sequencing_id in half_sequencing_ids if sequencing_id not in research_of_sequencing]
     if unmapped:
-        raise ValueError(f"{reportable_count(len(unmapped))} store samples have no crosswalk row.")
+        raise ValueError(f"{reportable_count(len(unmapped))} store samples have no crosswalk row. Add each one's two IDs to the run config's crosswalk.")
     return tuple(ResearchId(research_of_sequencing[sequencing_id]) for sequencing_id in half_sequencing_ids)

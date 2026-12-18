@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import time
+from functools import cached_property
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -35,8 +37,9 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
 from sv_pgs.first_compile import compile_first
 from sv_pgs.first_fit import Ended
+from sv_pgs.gene_records import WithGenes
 from sv_pgs.known_genes import add_where_known
-from sv_pgs.progress import log, tell
+from sv_pgs.progress import log, tell, timing
 from sv_pgs.published_parts import parts_of, with_published
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.score_files import PublishedScore
@@ -131,6 +134,16 @@ class FitRequest:
     begun: Path | None = None
     # Published scores, each with a weight that every model learns (``published_parts``).
     published: tuple[PublishedScore, ...] = ()
+
+    @cached_property
+    def with_genes(self) -> WithGenes | None:
+        """The store as it is fitted, with a record for each gene whose working copies some records change; None where none does or it isn't known (``gene_records``)."""
+        if not (self.annotated_prior and self.store.gene_copies):
+            return None
+        began = time.perf_counter()
+        found = WithGenes(self.store, store_log_reliability(self.store, self.log_variance_offset))
+        timing("genes' own records", time.perf_counter() - began, genes=len(found.names), of_variants=np.unique(found.member_row).size, beside=self.store.n_variants)
+        return found
 
     def __post_init__(self) -> None:
         """Check every field before any is converted: a float array of store columns is refused, not truncated, and a mask of
@@ -270,12 +283,13 @@ def _restart(request: FitRequest) -> Path:
 def _memory(request: FitRequest) -> Iterable[Needed]:
     """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a fit has begun before."""
     restart = _restart(request)
-    store_key = request.store.digest if restart.is_dir() else None
+    genes = request.with_genes
+    store_key = (request.store if genes is None else genes).digest if restart.is_dir() else None
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones((request.model_count, 1 + len(request.published)), dtype=bool), request.covariate_columns])
-    reliability = store_log_reliability(request.store, request.log_variance_offset)
+    reliability = store_log_reliability(request.store, request.log_variance_offset) if genes is None else genes.log_reliability
     return request_needs(
-        request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
+        request.store if genes is None else genes, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
         reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, restart, store_key,
     ).values()
 
@@ -301,23 +315,25 @@ def fit(request: FitRequest) -> FittedModel | None:
     """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later. Each has a fit of its own; then the yes/no traits of the same
     people learn from each other (``related_traits``)."""
     # A measured trait is fitted on the processors, also beside a card, and a yes/no trait only without one.
-    compile_first({TraitType(kind).value for kind in request.trait_types if kind == TraitType.QUANTITATIVE or not request.budget.device_ids}, request.budget.cpu_threads)
+    on_processors = frozenset(TraitType(kind).value for kind in request.trait_types if kind == TraitType.QUANTITATIVE or not request.budget.device_ids)
+    compile_first(on_processors, request.budget.cpu_threads)
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key, sites = request.store.digest, sites_digest(request.store.root)
-    identity = fit_identity(request, store_key)
+    genes = request.with_genes
+    identity = fit_identity(request, store_key if genes is None else genes.digest)
     published = parts_of(request.published, request.store, request.store_columns, request.budget) if request.published else []
     covariates = np.column_stack([np.ones(row_count), request.covariates, *(part.values for part in published)])
     adjusted = np.column_stack([request.covariate_columns, np.ones((model_count, len(published)), dtype=bool)])
     earlier = None if request.begun is None else load_model(request.begun)
     fitted = fit_models(
-        store=request.store,
+        store=request.store if genes is None else genes,
         store_columns=request.store_columns,
         covariates=covariates,
         covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), adjusted]),
         targets=request.targets,
         training=request.training,
         trait_types=request.trait_types,
-        log_variance_offset=request.log_variance_offset,
+        log_variance_offset=request.log_variance_offset if genes is None else genes.log_reliability,
         budget=request.budget,
         work_dir=request.work_dir,
         seed=request.seed,
@@ -327,13 +343,18 @@ def fit(request: FitRequest) -> FittedModel | None:
         identity=identity,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
         first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
-        begun=None if earlier is None else [Ended.of(earlier, name) for name in request.model_names],
+        begun=None if earlier is None else [Ended.of(earlier, name, None if genes is None else np.flatnonzero(genes.store_row >= 0)) for name in request.model_names],
+        names=request.model_names,
     )
     if fitted is None:
         return None
     parts = certificate_parts(fitted.certificate, model_count)
-    scoring, certificate = with_published(with_relatives(fitted, covariates, adjusted, request.targets, request.work_dir), published, parts.terms, request.work_dir)
     trained = request.training.any(axis=1)
+    scoring = with_relatives(fitted, covariates, adjusted, request.targets, request.work_dir)
+    if genes is not None:
+        people = request.store_columns[request.training.argmax(axis=0)]  # one whom each model is fitted on
+        scoring = [genes.on_variants(own, int(person), request.work_dir) for own, person in zip(scoring, people)]
+    scoring, certificate = with_published(scoring, published, parts.terms, request.work_dir)
     result = FittedModel(
         model_names=request.model_names,
         covariate_names=request.covariate_names,

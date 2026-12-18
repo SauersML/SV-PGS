@@ -31,11 +31,11 @@ from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each
-from sv_pgs.piece_chains import LAYOUTS, Model, PieceChains, one_read
+from sv_pgs.piece_chains import Model, PieceChains, one_read
 from sv_pgs.progress import log, spelled, tell
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
-from sv_pgs.visits import NO_EFFECT, SUMS, Law
+from sv_pgs.visits import NO_EFFECT, SUMS, Law, log_chances
 from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(effect_law.TRAIT)
@@ -138,7 +138,7 @@ class _Learned(NamedTuple):
 
     def at(self, members: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         law, trait = self.law(members), self.trait
-        return np.zeros(members.size, dtype=np.uint8), np.where(trait.own[members], law.log_scale - np.log(trait.left[members]), NO_EFFECT), law.acting
+        return np.zeros(members.size, dtype=np.uint8), np.where(trait.own[members], law.log_scale - np.log(trait.left[members]), NO_EFFECT), log_chances(law.acting)
 
 
 def _law_at(numbers: np.ndarray, columns: effect_law.OwnColumns, base: F64Array, records: np.ndarray | slice) -> effect_law.Nodes:
@@ -166,13 +166,13 @@ class Starts:
         self._midway = False
         self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
 
-    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, layouts: int = 1, paired: bool = False) -> PieceChains:
-        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``layouts``, ``paired``: ``PieceChains``'."""
+    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, paired: bool = False) -> PieceChains:
+        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``paired``: ``PieceChains``'."""
         trait = self.trait
         model = nothing_yet(trait, None if trait.outside is None else self._about(trait.outside))
         return PieceChains(
             trait.gaussian.source, trait.pieces, trait.ties.group, trait.ties.sign, dict.fromkeys(range(self.count), model), names=names, sets=sets, passes=passes, before=before, numbers=numbers,
-            seed=self._seed, layouts=layouts, paired=paired,
+            seed=self._seed, paired=paired,
         )
 
     def copied(self, chains: int, passes: int) -> PieceChains:
@@ -193,7 +193,7 @@ class Starts:
         # No number that one of these chains has: the random numbers go by it.
         number = self._each + copies * chain + np.arange(chains) % copies
         with nullcontext() if broker is None else broker.reserve(HOST, standing_bytes(self.count * self._each, members, people), "where the chains stood that learned a law"):
-            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, layouts=LAYOUTS, paired=self.trait.labels is None)
+            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, paired=self.trait.labels is None)
             moving.laws.update(laws)
             moving.weighed = weighed
             moving.go_on(held["residuals"][origin], 0, held.get("about"))

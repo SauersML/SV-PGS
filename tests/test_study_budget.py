@@ -33,6 +33,7 @@ def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
     versions = re.search(r"^STEP_VERSIONS = \{.*?^\}\n", source, re.M | re.S)[0]
     for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7"):
         put(tmp_path, f"gs://workspace/svpgs/{run}/source/all_of_us/run.py", versions)
+        put(tmp_path, f"gs://workspace/svpgs/{run}/run_config.json", json.dumps({"disease_likelihood": "bernoulli"}))
     put(tmp_path, LEDGER, json.dumps(ledger))
     # The launcher calls python3: the one that runs the test, not a system's old one.
     environment = dict(os.environ, PATH=os.pathsep.join([str(tmp_path), os.path.dirname(sys.executable), os.environ["PATH"]]), FAKE_CLOUD=str(tmp_path))
@@ -187,14 +188,51 @@ def test_a_small_run_with_a_cap_of_its_own_needs_no_room_in_the_study_s_and_stop
     _refused(environment, "it is the ledger of the study", OWN_CAP="1", BUDGET_SLOT="third")
 
 
+def test_no_job_starts_that_would_make_a_measured_trait_from_raw_measurements(tmp_path):
+    """They aren't released yet. A table of one's own is, and so are the steps that don't read them, and values that are finished."""
+    config, record = "gs://workspace/svpgs/study/run_config.json", "gs://workspace/svpgs/study/run/phenotypes/_COMPLETE.json"
+    environment = {**_fake_cloud(tmp_path), "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    own = {"name": "my_ldl", "table": "/mnt/disks/ops/svpgs/tables/my_ldl.tsv"}
+
+    def with_traits(*traits):
+        put(tmp_path, config, json.dumps({"chromosomes": ["chr19"], "diseases": [], "traits": traits, "disease_likelihood": "bernoulli"}))
+
+    put(tmp_path, "gs://workspace/svpgs/tables/my_ldl.tsv", "")
+
+    with_traits("ldl_cholesterol", own)
+    for job, through in (("store", "direct_sv"), ("fit", "export")):
+        _refused(environment, "ldl_cholesterol: values from raw measurements aren't released yet", job=job, THROUGH=through)
+    assert _submit(environment, job="store", BUDGET_SLOT="store-1", THROUGH="store").returncode == 0
+    _end(tmp_path, "svpgs-study-store-1", "SUCCEEDED", (0, 1, 0))
+    with_traits(own)
+    assert _submit(environment, job="store", BUDGET_SLOT="own", THROUGH="direct_sv").returncode == 0
+    _end(tmp_path, "svpgs-study-own", "SUCCEEDED", (0, 1, 0))
+    with_traits("ldl_cholesterol")
+    versions = cloud.step_versions(stored(tmp_path, "gs://workspace/svpgs/study/source/all_of_us/run.py").read_text())
+    put(tmp_path, record, json.dumps({"key": "k", "versions": {"phenotypes of traits": versions["phenotypes of traits"]}}))
+    assert _submit(environment, job="store", BUDGET_SLOT="kept", THROUGH="direct_sv").returncode == 0
+
+
 def test_a_job_that_asks_the_database_says_the_most_its_queries_cost(tmp_path):
     environment = {**_fake_cloud(tmp_path), "THROUGH": "direct_sv", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    for run in ("study", "other"):
+        put(tmp_path, f"gs://workspace/svpgs/{run}/run_config.json", json.dumps({"diseases": ["gout"], "traits": [], "disease_likelihood": "bernoulli"}))
     said = _submit(environment, job="store")
     assert said.returncode == 0 and "at most $10 (QUERY_CAP_USD)" in said.stdout, said.stderr
     assert float(submit.JOB["QUERY_CAP_USD"][1]) == QUERY_CAP_USD
     other = _submit(environment, job="store", RUN_ID="other", QUERY_CAP_USD="2.5")
     assert "at most $2.5 (QUERY_CAP_USD)" in other.stdout, other.stderr
     assert "\nQUERY_CAP_USD=2.5\n" in stored(tmp_path, "gs://workspace/svpgs/other/launcher/pilot/run_step.sh").read_text()
+
+
+def test_a_run_of_tables_of_ones_own_is_told_of_no_queries_and_no_diseases(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "export", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    config = {"chromosomes": ["chr19"], "diseases": [], "traits": [{"name": "my_ldl", "table": "/mnt/disks/ops/svpgs/tables/my_ldl.tsv"}], "disease_likelihood": "bernoulli"}
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps(config))
+    put(tmp_path, "gs://workspace/svpgs/tables/my_ldl.tsv", "")
+    said = _submit(environment)
+    assert said.returncode == 0 and "It asks the database nothing" in said.stdout, said.stderr
+    assert "QUERY_CAP_USD" not in said.stdout and "disease_likelihood" not in said.stdout
 
 
 def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_types_the_cost(tmp_path):

@@ -273,8 +273,8 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
         chains = chains_over(problem, {trait: (models[trait], 1) for trait in traits}, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(set(chains._by_trait)) == len(traits) and len({id(own.tables) for own in chains._by_trait}) == len({trait == 2 for trait in traits})
-        for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
+        assert len(set(chains.weighed)) == len(traits) and len({id(own.tables) for own in chains.weighed}) == len({trait == 2 for trait in traits})
+        for trait, own in zip(sorted(traits), chains.weighed, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
             (linked, partners), = own.links.values()
             assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes, samples)
@@ -300,8 +300,8 @@ def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray) -> tupl
 
 
 def have_their_posteriors(problems: list[dict], models: list[Model], count: int) -> None:
-    """The traits' chains beside each other have the exact mean and second moment of every effect, within their own error, which is small. They have the layouts that a fit has."""
-    chains = chains_over(problems[0], {trait: (model, count) for trait, model in enumerate(models)}, sets=range(len(models) * count), passes=4, seed=5, layouts=piece_chains.LAYOUTS)
+    """The traits' chains beside each other have the exact mean and second moment of every effect, within their own error, which is small."""
+    chains = chains_over(problems[0], {trait: (model, count) for trait, model in enumerate(models)}, sets=range(len(models) * count), passes=4, seed=5)
     for turn in range(450):
         if turn == 50:
             chains.restart()
@@ -753,11 +753,11 @@ def long_problem(seed: int, samples: int = 300, members: int = 1_500, lacking: f
 
 
 @pytest.mark.parametrize("lacking", [0.0, 0.4])
-def test_reads_that_take_turns_between_layouts_have_the_posterior_s_means(lacking: float) -> None:
-    """Each record's rows, sign and table are those of its piece, wherever that ends, also among a trait's own people: the residuals say so to the digits of single precision."""
+def test_a_block_of_several_pieces_has_the_posterior_s_means(lacking: float) -> None:
+    """Each record's rows, sign and table are those of its piece, also among a trait's own people, and near copies on two sides of a border have their posterior too: the residuals say so to the digits of single precision."""
     problem, count, passes = long_problem(21, lacking=lacking), 16, 5
-    noise, chains = np.ones(count), chains_over(problem, {0: (adjusting(problem, problem["adjusted"]), count)}, sets=range(count), passes=passes, seed=5, layouts=2)
-    assert [own.pieces.bounds.tolist() for own in chains._layouts] == [[0, PIECE, 1_500], [0, PIECE // 2, 1_500]]
+    noise, chains = np.ones(count), chains_over(problem, {0: (adjusting(problem, problem["adjusted"]), count)}, sets=range(count), passes=passes, seed=5)
+    assert chains._pieces.bounds.tolist() == [0, PIECE, 1_500]
     for turn in range(50):
         if turn == 10:
             chains.restart()
@@ -813,8 +813,8 @@ def test_records_linked_across_many_blocks_have_the_posterior_s_covariance(monke
         monkeypatch.setattr(module, "PIECE", 100)
     problems, count, first, reads = many_blocks(1), 16, 60, 360
     models = {trait: (adjusting(problem, problem["adjusted"]), count) for trait, problem in enumerate(problems)}
-    chains = chains_over(problems[0], models, sets=np.arange(2 * count) // 2, passes=4, seed=7, layouts=2, paired=True)
-    assert [own.pieces.bounds.tolist() for own in chains._layouts] == [[0, 100, 140, 240, 290], [0, 50, 140, 190, 290]]
+    chains = chains_over(problems[0], models, sets=np.arange(2 * count) // 2, passes=4, seed=7, paired=True)
+    assert chains._pieces.bounds.tolist() == [0, 100, 140, 240, 290]
     wide = np.zeros((2, 290))
     for turn in range(first + reads):
         if turn == first:
@@ -830,43 +830,27 @@ def test_records_linked_across_many_blocks_have_the_posterior_s_covariance(monke
         assert np.max(away) < 0.15, np.max(away)
 
 
-def test_chains_go_on_elsewhere_in_the_layout_whose_turn_it_is() -> None:
-    problem = long_problem(22)
-    noise = np.ones(3)
-    plain, here, there = (chains_over(problem, {0: (model_of(problem), 3)}, sets=range(3), passes=2, seed=6, layouts=layouts) for layouts in (1, 2, 2))
-    for chains in (plain, here):
-        read(chains, problem, noise)
-    assert_same(plain, here)
+def test_chains_go_on_elsewhere_and_only_the_pieces_asked_for_move() -> None:
+    problem, noise = long_problem(22), np.ones(3)
+    here, there = (chains_over(problem, {0: (model_of(problem), 3)}, sets=range(3), passes=2, seed=6) for _chains in range(2))
+    read(here, problem, noise)
     there.go_on(**here.held())
-    for chains in (plain, here, there):
+    for chains in (here, there):
         read(chains, problem, noise)
     assert_same(here, there)
-    assert not np.array_equal(plain.effect, here.effect)
-    # A read of some pieces means the first layout's, whichever read it is.
-    read(here, problem, noise)
     before = here.effect.copy()
     read(here, problem, noise, [1])
     np.testing.assert_array_equal(here.effect[:, :PIECE], before[:, :PIECE])
     assert np.all(here.effect[:, PIECE:] != before[:, PIECE:])
 
 
-def test_a_layout_is_made_once_and_only_where_a_block_is_longer_than_a_piece() -> None:
-    problem, source, options = long_problem(23), Source(), {"sets": range(2), "passes": 1, "seed": 7}
-    one, two = (chains_over(problem, {0: (model_of(problem), 2)}, source, layouts=layouts, **options) for layouts in (1, 2))
-    for chains in (one, two):
+def test_a_read_by_the_tables_of_other_pieces_stops_before_it_lays_them_out() -> None:
+    problem = long_problem(24)
+    chains = chains_over(problem, {0: (model_of(problem), 2)}, sets=range(2), passes=1, seed=8)
+    read(chains, problem, np.ones(2))
+    chains.weighed[0].tables = piece_sweeps._tables(chains._source, Pieces([np.arange(500), np.arange(500, 1_500)]))
+    with pytest.raises(RuntimeError, match="those of other pieces"):
         read(chains, problem, np.ones(2))
-    first, second = two._layouts
-    assert first.by_trait == one.weighed and second.by_trait == [None] and [own.pieces.bounds[1] for own in (first, second)] == [PIECE, PIECE // 2]
-    read(two, problem, np.ones(2))
-    made_there, = second.by_trait
-    for _read in range(2):
-        read(two, problem, np.ones(2))
-    assert two._by_trait == [made_there] and len(made_there.links) == 2 and first.by_trait == one.weighed
-    short = made(16)
-    chains = chains_over(short, {2: (model_of(short, 2), 2)}, layouts=2, **options)
-    assert len(chains._layouts) == 1 and chains._pieces.origin is None
-    with pytest.raises(ValueError, match="neighbours in their own order"):
-        Pieces([np.arange(1_500)[::-1]]).moved(PIECE // 2)
 
 
 def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None:
@@ -910,8 +894,8 @@ def _terms(density: np.ndarray, grid: np.ndarray, middle: float) -> tuple[np.nda
     laws[0, 0, : len(grid)], laws[1] = density, 0.0
     laws[1, 0, : len(grid)] = grid
     terms, least = np.empty((1, len(visits._TERMS), nodes), dtype=np.float32), np.empty(1, dtype=np.float32)
-    ones, nothing = np.ones(nodes, dtype=np.float32), np.zeros(1, dtype=np.float32)
-    visits._lay_out(np.array([middle], dtype=np.float32), np.zeros(1, dtype=np.uint8), laws[0], laws[1], ones, nothing, nothing, terms, least)
+    ones = np.ones(nodes, dtype=np.float32)
+    visits._lay_out(np.array([middle], dtype=np.float32), np.zeros(1, dtype=np.uint8), laws[0], laws[1], ones, np.zeros((2, 1)), terms, least)
     return terms, least
 
 
@@ -969,7 +953,7 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     laws, one, none = Laws(*visits.laid([law], 1), *(values[None] for values in law.at(np.arange(1)))), np.ones(1), np.zeros(1, dtype=np.int64)
     effect, sums = np.zeros(1, dtype=np.float32), np.empty((len(SUMS) + 1, 1))
     visits._passes(
-        np.zeros((1, 1), dtype=np.int16), np.zeros((1, visits.BLOCK), dtype=np.float32), np.zeros((1, 0), dtype=np.float32), 0, none[:0], none, np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
+        np.zeros((1, 1), dtype=np.int16), np.zeros((1, 0), dtype=np.float32), 0, none[:0], np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
         np.zeros(1), 1.0, one, none, one, np.full((1, 1), product, dtype=np.float32), 0, 1, passes, 5, np.float32(1.0), effect, sums,
     )
     np.testing.assert_allclose(sums[SUMS.index("variance"), 0] / passes, density @ np.exp(grid), rtol=1e-5)
@@ -977,25 +961,41 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     assert sums[SUMS.index("mean"), 0] == 0.0 and np.isfinite(effect[0])
 
 
+@pytest.mark.parametrize("members", [5, 32, 70])
+def test_a_member_has_the_correlations_of_its_own_block_beside_the_covariates(members: int) -> None:
+    rng, block = np.random.default_rng(9), (np.arange(members) - members) // visits.BLOCK
+    table, load = rng.integers(-32767, 32768, (members, members)).astype(np.int16), 0.2 * rng.standard_normal((members, 3 * lanes.LANES)).astype(np.float32)
+    # The last eight directions are another trait's.
+    of_trait = 2 * lanes.LANES
+    beside, close = table * piece_sweeps._UNIT - load[:, :of_trait].astype(np.float64) @ load[:, :of_trait].T, visits._close(table, load, of_trait)
+    for j in range(members):
+        own = np.flatnonzero(block == block[j])
+        np.testing.assert_allclose(close[j, : own.size], beside[j, own], atol=1e-6)
+        assert not close[j, own.size :].any()
+
+
 @compiled(error_model="numpy")
 def _passed_on(table: np.ndarray, taken: np.ndarray, moved: np.ndarray, seen: np.ndarray, whole: np.ndarray) -> None:
     """``moved`` after passes in which the members take the steps ``taken`` [passes, members] block by block, what each had been told of when its turn came, ``seen`` [passes, members], and at the end of each pass, ``whole``."""
-    members, steps, sums = moved.shape[0], np.zeros(moved.shape[0], dtype=np.float32), np.empty((visits.BLOCK, lanes.LANES), dtype=np.float32)
+    members, blocks, sums, now = moved.shape[0], -(-moved.shape[0] // visits.BLOCK), np.empty((visits.BLOCK, lanes.LANES), dtype=np.float32), np.empty(visits.BLOCK, dtype=np.int16)
+    steps, left, units = np.zeros(members, dtype=np.int16), np.zeros(members, dtype=np.float32), np.zeros(blocks, dtype=np.float32)
     for turn in range(taken.shape[0]):
-        for block in range(-(-members // visits.BLOCK)):
+        for block in range(blocks):
             first, end = visits._border(members, block), visits._border(members, block + 1)
-            visits._tell(table, first, end, steps, sums, moved)
+            visits._tell(table, first, end, steps, units, sums, moved)
             seen[turn, first:end] = moved[first:end]
-            visits._move_on(table, first, taken[turn, first:end], moved)
-            steps[first:end] = taken[turn, first:end]
+            units[block] = visits._in_whole_numbers(taken[turn, first:end], left[first:end], now)
+            visits._move_on(table, first, end, now, units[block], moved)
+            steps[first:end] = now[: end - first]
         for j in range(members):
-            whole[turn, j] = moved[j] + visits._behind(table, j, visits._end_of_block(members, j), steps)
+            whole[turn, j] = moved[j] + visits._behind(table, j, visits._end_of_block(members, j), steps, units)
 
 
 @pytest.mark.parametrize("members", [1, 7, 31, 32, 33, 64, 65, 96, 200])
 def test_each_block_is_told_of_every_step_before_its_turn(members: int) -> None:
-    """From half of the table: the steps of the earlier blocks in the same pass and of all others in the last one. After a pass every member has the whole sum, the others' last steps added."""
-    rng, passes = np.random.default_rng(members), 3
+    """From half of the table: the steps of the earlier blocks in the same pass and of all others in the last one. After a pass every member has the whole sum, the others' last steps added. The steps are told in units of
+    1/8192 of a block's largest, and what is still to be told of a member stays below half a unit whatever the number of passes."""
+    rng, passes = np.random.default_rng(members), 20
     table = np.tril(rng.integers(-30_000, 30_000, (members, members), dtype=np.int16))
     table += np.tril(table, -1).T
     taken = rng.standard_normal((passes, members)).astype(np.float32)
@@ -1003,9 +1003,10 @@ def test_each_block_is_told_of_every_step_before_its_turn(members: int) -> None:
     _passed_on(table, taken, np.zeros(members, dtype=np.float32), seen, whole)
     for turn in range(passes):
         before = taken[:turn].sum(axis=0) + np.where(block < block[:, None], taken[turn], 0.0)
-        # A sum of so many products of single precision is rounded to about 1e-7 of their size.
-        np.testing.assert_allclose(seen[turn], np.sum(table * before, axis=1), atol=1e-6 * 30_000 * members)
-        np.testing.assert_allclose(whole[turn], table.astype(np.float64) @ taken[: turn + 1].sum(axis=0), atol=1e-6 * 30_000 * members)
+        # Of each member less than half a unit of some pass is left, and a sum of so many products of single precision is rounded to about 1e-7 of their size.
+        within = np.abs(table.astype(np.float64)).sum(axis=1).max() * (0.51 * np.abs(taken).max() / visits._MOST + 1e-6 * passes)
+        np.testing.assert_allclose(seen[turn], np.sum(table * before, axis=1), atol=within)
+        np.testing.assert_allclose(whole[turn], table.astype(np.float64) @ taken[: turn + 1].sum(axis=0), atol=within)
 
 
 def _weighing(weights: np.ndarray) -> np.ndarray:
