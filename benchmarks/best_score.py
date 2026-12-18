@@ -31,16 +31,21 @@ def _next(seed: int, *state) -> None:
     sweep_once(*state)
 
 
-def walk(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, noise: float | None, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int,
-         total: np.ndarray) -> Iterator[np.ndarray]:
-    """The effects after each of the ``sweeps`` (one array, changed in place), whose exact conditional means are added to ``total``.
-    Without ``noise``, ``outcome`` says whether covariates + ``design``' effects + N(0, 1) is above zero (Albert and Chib 1993).
-    ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects."""
+def one_variance(gram: np.ndarray, noise: float | None, causal: np.ndarray, variance: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The ``law`` of ``walk`` for effects that are normal with ``variance`` in the share ``causal`` and zero in the others."""
+    conditional, offset = np.zeros((1, variance.size)), np.full((1, variance.size), -np.inf)
+    conditional_terms(gram, 1.0 if noise is None else noise, causal, variance, conditional[0], offset[0])
+    return offset, conditional
+
+
+def walk(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, noise: float | None, law: tuple[np.ndarray, np.ndarray], near: tuple, burn: int, sweeps: int, seed: int,
+         tally: np.ndarray) -> Iterator[np.ndarray]:
+    """The effects after each of the ``sweeps`` (one array, changed in place), of which ``tally`` adds up what ``sweep_once`` says, whose
+    ``offset`` and ``conditional`` are the ``law``. Without ``noise``, ``outcome`` says whether covariates + ``design``' effects + N(0, 1)
+    is above zero (Albert and Chib 1993). ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects."""
     rng = np.random.default_rng(seed)
     records, yes_no = gram.shape[0], noise is None
-    beta, present, linear = np.zeros(records), np.zeros(records), np.zeros(outcome.size)
-    conditional, offset, room = np.zeros(records), np.full(records, -np.inf), int(np.diff(near[0]).max())
-    conditional_terms(gram, 1.0 if yes_no else noise, causal, variance, conditional, offset)
+    beta, which, linear, room = np.zeros(records), np.zeros(records, dtype=np.int64), np.zeros(outcome.size), int(np.diff(near[0]).max())
     here, there = np.empty(room), np.empty(room)
     field = (design @ outcome.astype(np.float32)).astype(np.float64)
     for sweep in range(burn + sweeps):
@@ -48,7 +53,7 @@ def walk(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.nd
             chance = rng.random(outcome.size)
             liability = linear + np.where(outcome > 0.5, -ndtri(chance * ndtr(linear)), ndtri(chance * ndtr(-linear)))
             field = (design @ (liability - linear).astype(np.float32)).astype(np.float64)  # the design is free of the covariates' part
-        _next(int(rng.integers(2**31)), field, gram, 1.0 if yes_no else noise, offset, conditional, beta, *near, here, there, total, present, sweep >= burn)
+        _next(int(rng.integers(2**31)), field, gram, 1.0 if yes_no else noise, *law, beta, which, *near, here, there, tally, sweep >= burn)
         if yes_no:
             linear = basis @ (basis.T @ liability + rng.standard_normal(basis.shape[1])) + beta.astype(np.float32) @ design
         if sweep >= burn:
@@ -58,10 +63,10 @@ def walk(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.nd
 def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int) -> np.ndarray:
     """Each effect's posterior mean for a yes/no ``outcome`` (``walk``). ``variance`` and the result are on the scale where the noise
     has variance 1."""
-    total = np.zeros(gram.shape[0])
-    for _effects in walk(design, basis, outcome, gram, None, causal, variance, near, burn, sweeps, seed, total):
+    tally = np.zeros((3, gram.shape[0]))
+    for _effects in walk(design, basis, outcome, gram, None, one_variance(gram, None, causal, variance), near, burn, sweeps, seed, tally):
         pass
-    return total / sweeps
+    return tally[0] / sweeps
 
 
 def observed(study: Study) -> np.ndarray:
@@ -97,11 +102,11 @@ def best(study: Study, keep: Path | None = None) -> list[dict[str, object]]:
 
     def chain(trait: int, times: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
         """The effects' posterior mean, and draws of them [draws, records]."""
-        outcome, total = study.traits[:training, trait], np.zeros(gram.shape[0])
+        outcome, tally = study.traits[:training, trait], np.zeros((3, gram.shape[0]))
         noise, scale = (None, study.noise) if np.unique(outcome).size == 2 else (study.noise, 1.0)
-        visited = walk(design, basis, outcome, gram, noise, causal, study.variance / scale, near, times * BURN, times * SWEEPS, seed, total)
+        visited = walk(design, basis, outcome, gram, noise, one_variance(gram, noise, causal, study.variance / scale), near, times * BURN, times * SWEEPS, seed, tally)
         draws = np.array([(np.sqrt(scale) * effects).astype(np.float32) for sweep, effects in enumerate(visited) if sweep % (times * EVERY) == 0])
-        return np.sqrt(scale) * total / (times * SWEEPS), draws
+        return np.sqrt(scale) * tally[0] / (times * SWEEPS), draws
 
     traits = range(study.traits.shape[1])
     with ThreadPoolExecutor(CHAINS) as pool:

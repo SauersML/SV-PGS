@@ -12,7 +12,7 @@ The effects are counted as a measured trait's, on 0 and 1: those on the log odds
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path

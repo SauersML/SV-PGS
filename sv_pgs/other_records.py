@@ -54,6 +54,10 @@ _AT_ONCE = 65_536
 """Records whose draws are summed at once."""
 _MEASURED_AT_ONCE = 64
 """Variants that are read at once with their neighbours to see how far these are off: 32 MB for 100,000 people."""
+_LEVELS = 200
+"""Steps from the lowest to the highest of the people's numbers in which their law is learned. Were the highest twenty times chance's size above the lowest, a step would be a tenth of that size."""
+_ROUNDS = 100
+"""Rounds in which that law is learned. After n of them people who differ by chance alone still keep about one part in n of it."""
 _WRONG = 0.01
 """The largest chance to take a structural variant the wrong way round. One that is brings an error of four times its variance, and one that is left out loses its variance once: at this chance it
 still brings 96% of what it would if nothing were open."""
@@ -314,14 +318,20 @@ def _drawn_together(kinds: F64Array, pull: F64Array) -> F64Array:
     """Each person's two numbers [2, people], from the least squares of what is measured on 1 - t and t, the ``kinds`` [halves, 2, 2], as sums of their products over each half of the variants, and ``pull`` [halves, 2, people] those with
     what is measured. One variant of either kind that is as in the fit counts with them, so that a few variants don't say much.
 
-    So few variants leave much to chance in one person. Chance is another in either half of the genome, while what is a person's own is the same: so the part of the people's variance that the halves share is real, and each person lies
-    so far from the mean of all as that part says."""
+    So few variants leave much to chance in one person. How much, the two halves of the genome say, for what is a person's own is the same in both. How the people's own numbers are spread, one group or several, is then what explains the
+    numbers found best (the most likely law of any shape, by expectation and maximization), and a person's number is what is to be expected under it. So people who differ by chance alone get one number, and a group of its own keeps its own."""
     first, second, both = (np.linalg.solve(table + np.eye(2), right) for table, right in ((kinds[0], pull[0]), (kinds[1], pull[1]), (kinds.sum(axis=0), pull.sum(axis=0))))
-    middle = both.mean(axis=1, keepdims=True)
-    shared = np.mean((first - first.mean(axis=1, keepdims=True)) * (second - second.mean(axis=1, keepdims=True)), axis=1)
-    varies = both.var(axis=1)
-    real = np.clip(np.divide(shared, varies, out=np.zeros(2), where=varies > 0.0), 0.0, 1.0)
-    return middle + real[:, None] * (both - middle)
+    own = both.copy()
+    for number, (found, chance) in enumerate(zip(both, 0.5 * np.std(first - second, axis=1))):
+        if chance > 0.0 and np.ptp(found) > 0.0:
+            levels = np.linspace(found.min(), found.max(), _LEVELS)
+            people = np.bincount(np.rint((found - levels[0]) / (levels[1] - levels[0])).astype(np.int64), minlength=_LEVELS) / found.size
+            taken = np.flatnonzero(people)
+            likely, share = np.exp(-0.5 * np.square((levels[taken, None] - levels) / chance)), np.full(_LEVELS, 1.0 / _LEVELS)
+            for _round in range(_ROUNDS):
+                share *= (people[taken] / (likely @ share)) @ likely
+            own[number] = np.interp(found, levels[taken], (likely @ (share * levels)) / (likely @ share))
+    return own
 
 
 def further_off(neighbours: Neighbours, found: Found, means: F64Array, scales: F64Array, store: DosageStore) -> Further:
@@ -406,7 +416,7 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array, neighbours: N
         genetic_variance=scoring.genetic_variance + (between_people if scoring.trait_type == TraitType.BINARY else 0.0),
         posterior_draws=replace(
             law, effects=effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive),
-            through_genes=None if law.through_genes is None else law.through_genes * sign,
+            genes=None if law.genes is None else replace(law.genes, weight=law.genes.weight * sign[law.genes.member]),
         ),
     ), lost / whole if whole else lost
 

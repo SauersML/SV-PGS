@@ -114,7 +114,7 @@ EFFECTS_BY_TYPE = Table(
     "effects_by_type.tsv", "trait arm variant_type", "variants", labels="quantity", values="estimate assumed_low assumed_high left_of_prior chance_it_matters", notes="status note",
 )
 """What each arm's all-rows model says of each type of variant: the package's own report (``sv_pgs.effects_by_type``; docs/formats.md says what each
-quantity is and how far to trust it), over people drawn from the cohort. Numbers of variants among the quantities are estimates, not counts of
+quantity is and how far to trust it; ``share_through_genes`` is what of a type's share comes through genes), over people drawn from the cohort. Numbers of variants among the quantities are estimates, not counts of
 records. For a disease no variance is given, since its share of cases in the population isn't known here."""
 SV_CARRIERS = Table("sv_carriers.tsv", "trait cell level", PEOPLE, labels="metric chosen_variants", values=_INTERVAL)
 """How much better the arm with structural variants predicts the held-out people who carry (``carriers`` yes) one of those with the largest learned

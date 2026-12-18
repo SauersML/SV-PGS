@@ -13,7 +13,7 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm, normal
 from sv_pgs.host_kernels import all_workers, launch
-from sv_pgs.lanes import LANES, STATE, along, at_most, begin, every, larger, largest, last, reached, read, smaller, square_root, total, uniform, where, write
+from sv_pgs.lanes import LANES, STATE, at_most, begin, every, larger, largest, read, smaller, square_root, uniform, where, write
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT
 from sv_pgs.visits import SUMS, _LEAST, _partner, _partner_count
