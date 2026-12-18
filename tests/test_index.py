@@ -135,5 +135,6 @@ def test_the_commit_of_another_tools_rows_is_no_version() -> None:
     ours, ridge = {"method": "svpgs", "commit": "0c139f4c"}, {"method": "ridge", "commit": "d4a9190a"}
     assert index.versions_fitted([ours, ridge], "By `d4a9190a`.") == {"0c139f4c"}
     assert index.versions_fitted([ours, ridge], "| version | r2 |\n|---|---|\n| `b85dbb88`, one start | .052 |\n") == {"0c139f4c", "b85dbb88"}
+    assert index.versions_fitted([ours], "Measured with c0a5a5bd: 100,000 people.\n\n| traits | seconds |\n|---|---|\n| 1 | 159 |\n") == {"0c139f4c", "c0a5a5bd"}
     assert index.versions_fitted([ridge], "") == {"d4a9190a"}
     assert index.versions_fitted([{"r2": ".3"}], "| `b85dbb88` | .052 |\n") == set()
