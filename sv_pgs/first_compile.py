@@ -118,10 +118,13 @@ def _helper() -> subprocess.Popen[str]:
 def _is_missing(name: str, forms: Sequence[Any]) -> bool:
     """Whether the loop is there and its compiled code isn't on disk."""
     try:
-        return not compiled.is_kept(kernel_of(name), tuple(map(read, forms)))
+        kernel, kinds = kernel_of(name), tuple(map(read, forms))
     except (AttributeError, LookupError, ModuleNotFoundError):
+        kinds = ()
+    if not kinds or len(kinds) != kernel.py_func.__code__.co_argcount:
         log(f"loops.json has {name} for arguments that it no longer takes")
         return False
+    return not compiled.is_kept(kernel, kinds)
 
 
 def _side_by_side(rows: Sequence[tuple[str, Sequence[Any]]], processes: int, folder: str) -> None:
