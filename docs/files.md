@@ -124,7 +124,8 @@ matters more than another, and its numbers don't support any yet.
 | `trait`, `status` | |
 | `type`, `variants` | the type of variant, and how many of them the fit used |
 | `quantity`, `estimate` | what is estimated, from the table below. Effects are in standard deviations of what the covariates leave of the trait; with `--prevalence`, in those of a yes/no trait's liability |
-| `left_of_prior`, `chance_it_matters` | how much the trait said about it, see below |
+| `assumed_low`, `assumed_high` | in the rows `model_...`: the range that the model expected before it saw the trait |
+| `left_of_prior`, `chance_it_matters` | in the same rows: how much the trait said about it, see below |
 | `note` | what to know about this number |
 
 | `quantity` | |
@@ -137,6 +138,7 @@ matters more than another, and its numbers don't support any yet.
 | `variants_with_50%`, `_80%`, `_95%` | the fewest variants that hold so much of the type's variance; `effective_variants` says in one number how many share it |
 | `above_0.01`, `above_0.03`, `above_0.1` | the share of its variants whose effect per allele is larger |
 | `slope_with_frequency`, `slope_with_length` | how the log of the mean squared effect changes with that of 2p(1 - p), p the frequency, and with the log10 of an SV's length |
+| `model_ratio`, `model_slope_with_frequency`, `model_slope_with_length` | no result: what the model assumed about the ratio and the slopes, see below |
 
 A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median.
 All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the fit did not settle, and a
@@ -147,14 +149,15 @@ size need its share in the population, which the people in the table don't tell 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
 slope with frequency of -0.5, for yes/no traits flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
 long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
-say so. For a measured trait two columns tell how much it learned about the ratio and the slopes:
+say so. For a measured trait the rows `model_...` tell what the model assumed. Its number for the ratio is one for all types of SVs together and another for repeats, each
+against SNVs alone, while the ratio itself counts short indels among the small variants. That for the frequency is one for all variants, that for the length one for all SVs.
 
-- `left_of_prior`: how wide the interval of the law's own number for this still is after the data, in units of its width before them.
+- `assumed_low`, `assumed_high`: before the data, this number lay between these two with a chance of 95%. An estimate within them can be little more than what was assumed.
+- `left_of_prior`: how wide the interval of this number still is after the data, in units of its width before them, both on the log scale for the ratio.
 - `chance_it_matters`: the chance that the law needs this number at all. Before the data it is 0.5.
 
-Near 1 and 0.5 the trait said nothing about it. A small width alone is no finding: together with a small chance it says that the number stayed close to
-where it started. The number for the ratio is one for all types of SVs together and another for repeats, each against SNVs alone, while the ratio itself counts
-short indels among the small variants. That for the length is one for all SVs. `NA` stands where the law has no such number: for yes/no traits.
+Near 1 and 0.5 the trait said nothing about it. **A trait has often learned less than `left_of_prior` shows:** the interval after the data is still too short, so it isn't given
+itself. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started. A yes/no trait has no such rows.
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,

@@ -3,7 +3,7 @@ of small variants, how few variants hold most of it, and how effects change with
 
 Every quantity is a function of the effects, worked out in each draw of all effects from the fit's posterior law
 (``draw_laws``); ``Finding`` holds its estimate and its range (``draw_laws.range_of``). No estimate comes from the learned prior: its
-variance is no estimate of heritability (docs/model.md). It only says how much the trait taught it (``taught``). ``benchmarks/results/variant_effects`` has the definitions and says
+variance is no estimate of heritability (docs/model.md). It only says what it expected before the trait was seen, and how much that taught it (``taught``). ``benchmarks/results/variant_effects`` has the definitions and says
 how far the intervals can be trusted; until they can, all of this is experimental.
 
 A share, Cov(g_c, g) / Var(g) for g_c the part of the genetic value g from type c, gives half of what two types share through
@@ -395,7 +395,7 @@ def _read_through(
         each(pool, add, range(0, every.size, step))
 
 
-REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "left_of_prior", "chance_it_matters", "note")
+REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "assumed_low", "assumed_high", "left_of_prior", "chance_it_matters", "note")
 REPORT_PEOPLE = 5_000
 """The most people over whom the report takes its variances. The variance of a score over so many has a standard error of about 2%, sqrt(2 / 5,000)."""
 STATUS = "experimental, no interval"
@@ -411,11 +411,37 @@ STARTS = {
     "slope_with_length": "every fit starts from 0: a value near it can mean that this trait didn't show a slope",
     "ratio_to_small": "every fit starts from 1: a value near it can mean that this trait didn't show a difference, not that there is none",
 }
-"""What is said beside a quantity that the learned prior shapes where the data are weak. The draws of the effects come from that prior."""
+"""What is said beside a quantity that the prior shapes where the data are weak, for a law that wasn't learned from samples. The draws of the effects come from that prior."""
 LEARNED = {"slope_with_frequency": "frequency", "slope_with_length": "SV length", "ratio_to_small": "SV"}
 """The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs. A ratio's column compares with single bases alone, the ratio itself
 with short indels too."""
 OF_REPEATS = LEARNED | {"ratio_to_small": "repeat"}
+
+
+class Shared(NamedTuple):
+    """A number that a learned law has once for many variants: the ``quantity`` and the ``group`` of its own row, ``whom`` it holds for, ``what`` it is, and its value ``in_unit`` of the report."""
+
+    quantity: str
+    group: str
+    whom: str
+    what: str
+    in_unit: Callable[[F64Array], F64Array]
+
+    def expected(self, low: float, high: float) -> str:
+        said = f"{self.whom} to have {low:.2g} to {high:.2g} times the effect variance of SNVs of the same frequency" if self.what == "factor" else f"a slope of {low:.2g} to {high:.2g}"
+        return f"before this trait was seen, the model expected {said} (95%). This is one {self.what} for all {self.whom}"
+
+    def followed(self) -> str:
+        return f"where this trait says little, this number follows the model's one {self.what} for all {self.whom}: see the row {self.quantity}"
+
+
+SHARED = {
+    "SV": Shared("model_ratio", ALL_STRUCTURAL, "SVs", "factor", np.exp),
+    "repeat": Shared("model_ratio", REPEAT, "repeats", "factor", np.exp),
+    "frequency": Shared("model_slope_with_frequency", ALL, "variants", "slope", lambda ends: FREQUENCY_SLOPE[0] + ends),
+    "SV length": Shared("model_slope_with_length", ALL_STRUCTURAL, "SVs", "slope", lambda ends: np.log(10.0) * ends),  # the law's is per factor of e
+}
+"""By the law's column. A type's own quantity is worked out from its effects; these come from the law, so they aren't given an estimate."""
 NOTHING = "the fit found no genetic variance it can measure"
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
@@ -425,14 +451,23 @@ def undetermined(ratio: Finding) -> bool:
     return not ratio.high <= FARTHEST * ratio.low
 
 
-def taught(law: object) -> dict[str, tuple[float, float]]:
+class Taught(NamedTuple):
+    """Of one column's factor, in the law's own unit: the 95% interval that the prior alone gives it, how wide it is after the data in units of that, and the column's chance to matter."""
+
+    low: float
+    high: float
+    left: float
+    matters: float
+
+
+def taught(law: object) -> dict[str, Taught]:
     """What a trait taught the ``law`` about each of its columns: how wide the 95% interval of the column's factor still is, over all starts together, in units of its width under the prior alone; and
     the column's chance to matter, the mean over the starts. Nothing for a law that wasn't learned from samples."""
     if not isinstance(law, SavedLaw) or not law.starts.size:
         return {}
     after, before = law.factors[:, :, 2].max(axis=0) - law.factors[:, :, 1].min(axis=0), law.prior[:, 2] - law.prior[:, 1]
-    told = zip(law.columns.tolist(), zip((after / before).tolist(), law.matters.mean(axis=0).tolist()))
-    return dict(reversed(list(told)))  # an annotation can have the name of a column before it, which then counts
+    told = map(Taught, *law.prior[:, 1:].T.tolist(), (after / before).tolist(), law.matters.mean(axis=0).tolist())
+    return dict(reversed(list(zip(law.columns.tolist(), told))))  # an annotation can have the name of a column before it, which then counts
 
 
 def effect_report(
@@ -470,7 +505,7 @@ def effect_report(
         for (place, index), (tally, values) in zip(asked, read, strict=True)
     }
     return [
-        [line for index, name in enumerate(model.model_names) for line in lines.get((place, index), [(name, STATUS, ALL, model.scoring[index].store_rows.size, "genetic_variance", np.nan, np.nan, np.nan, NOTHING)])]
+        [line for index, name in enumerate(model.model_names) for line in lines.get((place, index), [(name, STATUS, ALL, model.scoring[index].store_rows.size, "genetic_variance", *[np.nan] * 5, NOTHING)])]
         for place, model in enumerate(models)
     ]
 
@@ -491,8 +526,13 @@ def _lines(model: FittedModel, index: int, tally: Tally, covariance: F64Array, p
             continue
         found = finding(quantity, draws)
         open_ratio = quantity == "ratio_to_small" and undetermined(found)
-        notes = [UNDETERMINED] if open_ratio else [STARTS[quantity]] if quantity in STARTS else []
+        column = (OF_REPEATS if group == REPEAT else LEARNED).get(quantity)
+        notes = [UNDETERMINED] if open_ratio else [SHARED[column].followed() if column in told else STARTS[quantity]] if column else []
         notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled)
-        left, matters = told.get((OF_REPEATS if group == REPEAT else LEARNED).get(quantity, ""), (np.nan, np.nan))
-        lines.append((model.model_names[index], STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, f"{left:.2g}", f"{matters:.2g}", "; ".join(notes)))
+        lines.append((model.model_names[index], STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, *[np.nan] * 4, "; ".join(notes)))
+    for column, shared in SHARED.items():
+        if column in told and shared.group in counts:
+            low, high = shared.in_unit(np.array(told[column][:2])).tolist()
+            said = (f"{number:.2g}" for number in (low, high, told[column].left, told[column].matters))
+            lines.append((model.model_names[index], STATUS, shared.group, counts[shared.group], shared.quantity, np.nan, *said, "; ".join([shared.expected(low, high)] + ["the fit did not settle"] * (not settled))))
     return lines
