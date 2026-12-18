@@ -35,7 +35,7 @@ from sv_pgs.piece_chains import LAYOUTS, Model, PieceChains, one_read
 from sv_pgs.progress import log, spelled, tell
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
-from sv_pgs.visits import NO_EFFECT, SUMS, Law
+from sv_pgs.visits import NO_EFFECT, SUMS, Law, log_chances
 from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(effect_law.TRAIT)
@@ -138,7 +138,7 @@ class _Learned(NamedTuple):
 
     def at(self, members: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         law, trait = self.law(members), self.trait
-        return np.zeros(members.size, dtype=np.uint8), np.where(trait.own[members], law.log_scale - np.log(trait.left[members]), NO_EFFECT), law.acting
+        return np.zeros(members.size, dtype=np.uint8), np.where(trait.own[members], law.log_scale - np.log(trait.left[members]), NO_EFFECT), log_chances(law.acting)
 
 
 def _law_at(numbers: np.ndarray, columns: effect_law.OwnColumns, base: F64Array, records: np.ndarray | slice) -> effect_law.Nodes:

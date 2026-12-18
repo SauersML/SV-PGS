@@ -67,9 +67,29 @@ def test_a_person_with_several_lines_counts_once(tmp_path: Path, capsys: pytest.
         assert told in "".join(capsys.readouterr())
 
 
+def test_nobody_gets_the_mean_of_a_yes_and_a_no_or_of_two_families(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A mean of 1.5 made a number of a trait written PLINK's way, and a value of each 0 that stands for a missing one."""
+    people = _people(tmp_path, "id\till\tFID\ttest\np2\t1\t12\t1\np2\t2\t14\t0\np3\t1\t12\t0\np4\t0\t14\t0\n007\t2\t16\t1\n")
+    assert people.table["ill"] == ["", "1", "0", "2"] and people.table["FID"] == ["", "12", "14", "16"]
+    with pytest.raises(InputError, match="write NA instead of 0"):
+        people.trait("ill")
+    capsys.readouterr()
+    people.held_out("0.5")
+    assert "FID: 1 people have lines that say different things, and count as not known" in "".join(capsys.readouterr())
+    assert people.held_out("test").tolist() == [False, False, False, True]
+    assert "test: 1 people have lines that say different things, and count as not known" in "".join(capsys.readouterr())
+
+
 def test_numbers_with_a_decimal_comma_are_read_between_semicolons(tmp_path: Path) -> None:
     (tmp_path / "table").write_text("id;x;y;words\r\na;1,5;-2;1,2\r\nb;NA;3,25;c,d\r\n")
     assert read_table(tmp_path / "table") == {"id": ["a", "b"], "x": ["1.5", ""], "y": ["-2", "3.25"], "words": ["1,2", "c,d"]}
+
+
+def test_a_comma_that_may_set_thousands_apart_is_no_decimal_comma(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """1,750 would be a thousand times too small beside 950. Another number of the table can say what its commas are."""
+    for others, height, said in ((("2", "3"), "1,750", "aren't read as numbers"), (("2", "1,5"), "1.750", "read as a decimal one"), (("0,125", "3"), "1.750", "read as a decimal one")):
+        (tmp_path / "table").write_text(f"id;x;y\na;950;{others[0]}\nb;1,750;{others[1]}\n")
+        assert read_table(tmp_path / "table")["x"] == ["950", height] and said in "".join(capsys.readouterr())
 
 
 def test_groups_become_columns_that_new_people_get_too(tmp_path: Path) -> None:

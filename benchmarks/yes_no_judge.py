@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import itertools
 import json
 import resource
 import time
@@ -605,7 +606,7 @@ def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
 
 def compare(out: Path, new: list[str], old: str) -> None:
     """``compare.tsv``: for each share of cases, and for the thirty traits above .1 % together, the mean r2 of both, their difference with its standard error over the traits, and the mean slopes. Of several
-    ``new`` ones a trait counts with their mean. ``expects`` is the most that a learned law expects, over the true variance."""
+    ``new`` ones a trait counts with their mean. ``new_expects`` is the most that a learned law expects, over the true variance. If a method gave a trait no score, the same rows follow without such traits."""
     with (out / "traits.tsv").open() as handle:
         rows = {(row["score"], row["trait"]): row for row in csv.DictReader(handle, delimiter="\t")}
 
@@ -614,12 +615,13 @@ def compare(out: Path, new: list[str], old: str) -> None:
         found = [[float(rows[way, name][field]) for way in ways if rows[way, name][field]] for name in names]
         return np.array([np.mean(values) for values in found if values])
 
+    missing = {name for name in TRAITS if not all(rows[way, name]["slope"] for way in (*new, old))}
     with (out / "compare.tsv").open("w") as handle:
-        print("cases", "traits", "new", "old", "difference", "error", "new_slope", "old_slope", "new_expects", sep="\t", file=handle)
-        for share in (*SHARES, None):
-            names = [name for name, (_kind, own, _heritability) in TRAITS.items() if (own > SHARES[-1] if share is None else own == share)]
+        print("counted", "cases", "traits", "new", "old", "difference", "error", "new_slope", "old_slope", "new_expects", sep="\t", file=handle)
+        for left_out, share in itertools.product((set(), missing) if missing else (set(),), (*SHARES, None)):
+            names = [name for name, (_kind, own, _heritability) in TRAITS.items() if name not in left_out and (own > SHARES[-1] if share is None else own == share)]
             gaps = mean(names, new, "r2") - mean(names, [old], "r2")
-            print("above .001" if share is None else share, len(names), f"{mean(names, new, 'r2').mean():.4f}", f"{mean(names, [old], 'r2').mean():.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}",
+            print("with a score" if left_out else "all", "above .001" if share is None else share, len(names), f"{mean(names, new, 'r2').mean():.4f}", f"{mean(names, [old], 'r2').mean():.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}",
                   f"{mean(names, new, 'slope').mean():.3f}", f"{mean(names, [old], 'slope').mean():.3f}", f"{max((float(rows[way, name]['expects']) for way in new for name in names if rows[way, name]['expects']), default=np.nan):.3g}", sep="\t", file=handle)
     print((out / "compare.tsv").read_text())
 

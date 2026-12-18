@@ -539,6 +539,9 @@ class _Meeting:
             else:
                 half = len(asked) // 2
                 again += [part for part in (asked[:half], asked[half:]) if part]
+        if again:
+            broken = next(outcome for outcome in outcomes if isinstance(outcome, Exception))
+            log(f"side by side: a read for {sum(map(len, kinds))} fits broke off and is done again in {len(again)} parts: {type(broken).__name__}: {broken}")
         del outcomes
         for part in again:
             self._read([part])
