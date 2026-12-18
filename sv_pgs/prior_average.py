@@ -9,10 +9,10 @@ from __future__ import annotations
 from collections.abc import Callable, Generator, Iterator, Sequence
 
 import numpy as np
-from scipy.special import logsumexp, ndtr, ndtri
+from scipy.special import expit, logsumexp, ndtr, ndtri
 
 from sv_pgs._typing import BoolArray, F64Array
-from sv_pgs.effect_law import Nodes
+from sv_pgs.effect_law import Nodes, OwnColumns, second_moment
 from sv_pgs.scale_mixture import OwnPlaces, ScaleMixturePrior, _density_and_scale, class_log_density
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -61,6 +61,27 @@ def law_heritability(law: Nodes, own: BoolArray) -> Heritability:
     chances = 1.0 / (1.0 + np.exp(-(odds.min() + HERITABILITY_STEP * np.arange(int(left.max()) + 2))))[:, None]
     density = np.where(law.acts, chances, 1.0 - chances) * np.exp(law.log_weight)
     return _heritability(density, law.log_variance, law.log_scale[own], [(left, 1.0 - part), (left + 1, part)])
+
+
+def law_excess(law: Nodes, own: BoolArray, columns: OwnColumns | F64Array, noise: float) -> tuple[float, F64Array] | None:
+    """How far the heritability that a law expects is above the middle of its prior (``heritability_prior``), in standard deviations of that, and the slope of this in the law's numbers. None where it
+    isn't above. Minus half its square is the log density of a law's own prior: the upper half of the heritability's, and even below the middle, for a trait may well have no effects at all.
+    ``columns``: the law's, with the records of ``own``. ``noise``: the variance that nothing explains, in the unit of the law's."""
+    with np.errstate(over="ignore"):
+        # h / (1 - h) is never above the mean of W / s, so mostly nothing more has to be known.
+        if second_moment(law)[own].sum() <= HERITABILITY_MEDIAN_ODDS * noise:
+            return None
+    odds, table, by_number = law_heritability(law, own).with_slopes(-float(np.log(noise)), law.stretches[1:])
+    excess = 0.5 * (odds - float(np.log(HERITABILITY_MEDIAN_ODDS)))
+    if excess <= 0.0:
+        return None
+    acting = np.clip(law.acting[own], _EPSILON, 1.0 - _EPSILON)
+    (row, down), (place, along) = _between(law.log_scale[own]), _between(np.log(acting) - np.log1p(-acting))
+    of_odds, of_scale = np.zeros(own.size), np.zeros(own.size)
+    by_place, by_row = np.diff(table, axis=1) / HERITABILITY_STEP, np.diff(table, axis=0) / HERITABILITY_STEP
+    of_odds[own] = (1.0 - down) * by_place[row, place] + down * by_place[row + 1, place]
+    of_scale[own] = (1.0 - along) * by_row[row, place] + along * by_row[row, place + 1]
+    return excess, 0.5 * np.concatenate([[of_odds.sum()], by_number, of_odds @ columns, of_scale @ columns])
 
 
 def _between(values: F64Array) -> tuple[np.ndarray, F64Array]:
@@ -116,6 +137,21 @@ class Heritability:
             falls[at] = np.sum(self._held * np.exp(_log_mean(grown - np.log(2.0) + 2.0 * each + each, self._density) - means))
         odds, share, left = self._shares(logs)
         return odds, float(logsumexp(np.log(self._weights) + logs + np.log(falls)) - share - left)
+
+    def with_slopes(self, log_factor: float, stretches: F64Array) -> tuple[float, F64Array, F64Array]:
+        """These log odds and their slopes: by how many records each of ``held`` has [scales, classes], and in numbers that move the nodes' log variances by ``stretches`` [numbers, nodes]."""
+        logs = np.array([np.sum(self._held * _log_mean(-0.5 * np.logaddexp(0.0, grown), self._density)) for grown in self._grown(log_factor)])
+        odds, share, left = self._shares(logs)
+        # h is 1 less the weighted sum of e^logs, so all of its slopes go through these.
+        pulls = -self._weights * (np.exp(logs - share) + np.exp(logs - left))
+        table, by_number = np.zeros(self._held.shape), np.zeros(len(stretches))
+        for pull, grown in zip(pulls, self._grown(log_factor), strict=True):
+            each = -0.5 * np.logaddexp(0.0, grown)
+            table += pull * _log_mean(each, self._density)
+            high = np.exp(each - each.max(axis=1, keepdims=True))
+            shares, falls = self._held / (high @ self._density.T), -0.5 * high * expit(grown)
+            by_number += [pull * float(np.sum(shares * ((falls * own) @ self._density.T))) for own in stretches]
+        return odds, table, by_number
 
     def _grown(self, log_factor: float) -> Iterator[F64Array]:
         """The log of 2 u v at every point u of the integral."""
