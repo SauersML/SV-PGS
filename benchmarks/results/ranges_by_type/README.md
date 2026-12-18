@@ -1,7 +1,7 @@
 # Does the report say rightly how much each type of variant matters, and how sure that is?
 
 <!-- version -->
-*Made with e47f38c8 (2026-12-17), the newest of 3 versions here.*
+*Made with 9f40f03d (2026-12-18), the newest of 6 versions here.*
 <!-- /version -->
 
 **Answer.** Not yet. With 10,000 people the 90% range of the genetic variance in deletions holds the truth in 21 of 37 simulated traits, and of all structural variants (SVs) in 22; under the true law of the effects it is 32 and 31.
