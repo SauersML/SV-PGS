@@ -22,6 +22,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from functools import cached_property
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -389,7 +390,7 @@ def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
 
 # A mebibyte: long enough that a disk is busy with reading and not with being asked, short enough that many threads share a block; it changes the time alone.
 _AT_ONCE = 1 << 20
-"""The bytes that a thread reads at a time."""
+"""The bytes that a thread reads or writes at a time."""
 
 
 def _nearest(folder: Path) -> Path:
@@ -418,51 +419,79 @@ class Growing:
     """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
 
     def __init__(self, dtype: Any) -> None:
-        self.array = np.empty(0, dtype=dtype)
+        self.dtype, self._array = np.dtype(dtype), np.empty(0, dtype=dtype)
         self._memory: mmap.mmap | None = None
+
+    @property
+    def array(self) -> NDArray[Any]:
+        return self._array
+
+    @property
+    def size(self) -> int:
+        return self._array.size
+
+    @property
+    def nbytes(self) -> int:
+        return self.size * self.dtype.itemsize
 
     def takes(self, count: int) -> int:
         """The bytes of memory that nobody can take away again, of ``count`` entries."""
-        return count * self.array.itemsize
+        return count * self.dtype.itemsize
 
-    def extend(self, count: int) -> None:
-        dtype, size = self.array.dtype, self.array.size + count
+    def room(self, count: int) -> NDArray[Any]:
+        """Where its next ``count`` entries are to be written. It has them once ``has`` was told so."""
+        held, size = self._array, self._array.size + count
         if not count:
-            return
+            return held[size:]
         if self._memory is not None and sys.platform == "linux":
-            self.array = np.empty(0, dtype=dtype)  # a view of the old size would forbid the new one
-            self._memory.resize(size * dtype.itemsize)
-            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
+            self._array = held = np.empty(0, dtype=self.dtype)  # a view of the old size would forbid the new one
+            self._memory.resize(size * self.dtype.itemsize)
         else:
-            held, self._memory = self.array, self._mapped(size * dtype.itemsize)
-            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
-            self.array[: held.size] = held
+            self._memory = mmap.mmap(-1, size * self.dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        self._array = np.frombuffer(self._memory, dtype=self.dtype, count=size)
+        self._array[: held.size] = held
+        return self._array[size - count :]
 
-    def _mapped(self, size: int) -> mmap.mmap:
-        return mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    def has(self, entries: NDArray[Any]) -> None:
+        """``entries``, which ``room`` gave, are written."""
 
 
 class Filed(Growing):
-    """One in a nameless file on ``disk``, which goes with it."""
+    """One in a nameless file on ``disk``, which goes with it. New entries are put together in memory and written in one go: threads that wrote
+    them where the file is mapped would wait for a network disk at every page they come to."""
 
     def __init__(self, dtype: Any, disk: Disk) -> None:
         super().__init__(dtype)
-        self._disk, self._file = disk, tempfile.TemporaryFile(dir=disk.folder)
+        self._disk, self._file, self._size = disk, tempfile.TemporaryFile(dir=disk.folder), 0
+
+    @property
+    def array(self) -> NDArray[Any]:
+        if self._array.size != self._size:
+            self._memory = mmap.mmap(self._file.fileno(), self.nbytes)
+            self._array = np.frombuffer(self._memory, dtype=self.dtype, count=self._size)
+        return self._array
+
+    @property
+    def size(self) -> int:
+        return self._size
 
     def takes(self, count: int) -> int:
         return super().takes(count) if self._disk.is_memory else 0
 
-    def extend(self, count: int) -> None:
-        if count:
-            self._disk.make_room(self._file.fileno(), self.array.nbytes, count * self.array.itemsize)
-        super().extend(count)
+    def room(self, count: int) -> NDArray[Any]:
+        return np.empty(count, dtype=self.dtype)
 
-    def _mapped(self, size: int) -> mmap.mmap:
-        return mmap.mmap(self._file.fileno(), size)
+    def has(self, entries: NDArray[Any]) -> None:
+        self._disk.write(self._file.fileno(), self.nbytes, entries)
+        self._size += entries.size
 
     def read(self, start: int, count: int) -> None:
         """``count`` bytes from ``start`` on are in the system's memory afterwards, where ``array`` finds them."""
         os.pread(self._file.fileno(), count, start)
+
+    def settle(self) -> None:
+        """All of it is on the disk afterwards, or an error."""
+        os.fsync(self._file.fileno())
 
 
 class Disk:
@@ -476,27 +505,41 @@ class Disk:
         self.folder = Path(tempfile.gettempdir() if folder is None else folder)
         self.is_memory = on_memory(self.folder)
         self._pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
+        self._settling = deque[Future[None]]()
         self._one_at_a_time = threading.Lock()
 
-    def make_room(self, file: int, start: int, count: int) -> None:
-        """``file`` has ``count`` bytes more from ``start`` on. The disk gives them now: a mapped page that it had no room for later would end the process without a word."""
-        if sys.platform != "linux":
-            os.ftruncate(file, start + count)
+    def write(self, file: int, start: int, entries: NDArray[Any]) -> None:
+        """``file`` has ``entries`` from the byte ``start`` on."""
+        if not entries.size:
             return
+        whole = memoryview(entries).cast("B")
+        # Whole pages: two threads in one page would wait for each other.
+        cuts = [0, *range(-start % _AT_ONCE, len(whole), _AT_ONCE), len(whole)]
+
+        def written(at: int, stop: int) -> None:
+            while at < stop:
+                at += os.pwrite(file, whole[at:stop], start + at)
+
         try:
-            os.posix_fallocate(file, start, count)
+            for part in [self._pool.submit(written, at, stop) for at, stop in zip(cuts[:-1], cuts[1:])]:
+                part.result()
         except OSError as error:
             if error.errno not in (errno.ENOSPC, errno.EDQUOT):
                 raise
-            raise TooLittleMemory(f"the disk of {self.folder} is full: the genotypes need {count / GB:.1f} GB more there") from error
+            raise TooLittleMemory(f"the disk of {self.folder} is full: the genotypes need {entries.nbytes / GB:.1f} GB more there") from error
+
+    def settle(self, files: Iterable[Filed]) -> None:
+        """What was written to ``files`` goes to the disk now, beside whatever else runs. A disk that couldn't take it is an error at the next ``ahead``."""
+        self._settling.extend(self._pool.submit(file.settle) for file in files)
 
     def ahead(self, parts: Iterable[tuple[Filed, int, int]]) -> None:
         """Of each of ``parts`` the entries from the first number to the second come to memory now, beside whatever else runs. A disk that couldn't read what was asked for before is an error here."""
         with self._one_at_a_time:  # each card of several asks from a thread of its own
-            while self._asked and self._asked[0].done():
-                self._asked.popleft().result()
+            for begun in (self._settling, self._asked):
+                while begun and begun[0].done():
+                    begun.popleft().result()
         for part, first, last in parts:
-            start, stop = first * part.array.itemsize, last * part.array.itemsize
+            start, stop = first * part.dtype.itemsize, last * part.dtype.itemsize
             self._asked.extend(self._pool.submit(part.read, at, min(_AT_ONCE, stop - at)) for at in range(start, stop, _AT_ONCE))
 
 
@@ -527,8 +570,8 @@ class SharedCodes:
         self._person, self._code, self._plain = codes(np.uint16), codes(np.int8), codes(np.int8)
         self._first, self._few = Growing(np.int64), Growing(np.int64)
         self._spot, self._edges, self._slot = Growing(np.int64), Growing(np.int64), Growing(np.int64)
-        self._first.extend(1)
-        self._few.extend(1)
+        self._first.room(1)
+        self._few.room(1)
         self._runs, self._begin, self._counts = np.zeros(groups + 1, np.int64), np.empty((groups, blocks + 1), np.int64), np.zeros((groups, blocks, GROUP), np.uint16)
         self._in_run, self._seat, self._line = np.empty(self.records, np.bool_), np.full(self.records, -1), np.full(self.records, -1)
         self._base, self.fractions = np.empty(self.records, np.int64), np.empty(self.records, np.int64)
@@ -562,8 +605,8 @@ class SharedCodes:
     @property
     def held(self) -> Held:
         """``nbytes``, those of the codes and those that say where they are."""
-        codes = sum(part.array.nbytes for part in (self._near, self._split, self._rows, self._table, self._person, self._code, self._plain))
-        return Held(codes, sum(part.array.nbytes for part in self._growing) - codes + self._by_record)
+        codes = sum(part.nbytes for part in (self._near, self._split, self._rows, self._table, self._person, self._code, self._plain))
+        return Held(codes, sum(part.nbytes for part in self._growing) - codes + self._by_record)
 
     @property
     def _growing(self) -> list[Growing]:
@@ -573,12 +616,14 @@ class SharedCodes:
     def _by_record(self) -> int:
         return sum(part.nbytes for part in vars(self).values() if isinstance(part, np.ndarray))
 
-    def _grow(self, *wanted: tuple[Growing, int]) -> list[NDArray[Any]]:
-        """The new ends of these arrays, so many entries each."""
-        self._reserve(self._by_record + sum(part.takes(part.array.size) for part in self._growing) + sum(part.takes(int(count)) for part, count in wanted))
-        for part, count in wanted:
-            part.extend(int(count))
-        return [part.array[part.array.size - int(count) :] for part, count in wanted]
+    @contextmanager
+    def _more(self, *wanted: tuple[Growing, int]) -> Iterator[list[NDArray[Any]]]:
+        """Room for so many entries more of each of these arrays, which have them once they are written there."""
+        self._reserve(self._by_record + sum(part.takes(part.size) for part in self._growing) + sum(part.takes(int(count)) for part, count in wanted))
+        ends = [part.room(int(count)) for part, count in wanted]
+        yield ends
+        for (part, _count), end in zip(wanted, ends):
+            part.has(end)
 
     def put(self, start: int, tile: NDArray[np.uint8], columns: NDArray[np.int64]) -> None:
         """The records from ``start`` on, the next ones: the codes in ``tile``, a row each, of the people in its ascending ``columns``. The
@@ -594,21 +639,23 @@ class SharedCodes:
         if missing.any():
             line[:] = -1
             raise ValueError(f"record {start + int(np.argmax(missing))} has a code above {MAXIMUM_CODE} (missing)")
-        whole, held = np.flatnonzero(line >= 0), self._plain.array.size // self.people
+        whole, held = np.flatnonzero(line >= 0), self._plain.size // self.people
         line[whole] = held + np.arange(whole.size)
-        launch(_write_plain, tile, whole, self._grow((self._plain, whole.size * self.people))[0].reshape(-1, self.people))
+        with self._more((self._plain, whole.size * self.people)) as (plain,):
+            launch(_write_plain, tile, whole, plain.reshape(-1, self.people))
         self._list(slice(start // GROUP, -(-stop // GROUP)), tile, base, in_run)
         self._run(start, tile, in_run)
         self._filled = stop
+        if self._disk is not None and stop == self.records:
+            self._disk.settle(part for part in self._growing if isinstance(part, Filed))
 
     def _list(self, groups: slice, tile: NDArray[np.uint8], base: NDArray[np.int64], in_run: NDArray[np.bool_]) -> None:
-        counts, begin, before = self._counts[groups], self._begin[groups], self._person.array.size
-        ends = before + np.cumsum(counts, dtype=np.int64).reshape(counts.shape)
-        at = ends - counts
-        begin[:, 0], begin[:, 1:] = at[:, 0, 0], ends[:, :, -1]
-        more = int(ends[-1, -1, -1]) - before
-        self._grow((self._person, more), (self._code, more))
-        launch(_write_lists, tile, self.people, base, in_run, counts, at, self._person.array, self._code.array)
+        counts, begin, before = self._counts[groups], self._begin[groups], self._person.size
+        ends = np.cumsum(counts, dtype=np.int64).reshape(counts.shape)
+        at, more = ends - counts, int(ends[-1, -1, -1])
+        begin[:, 0], begin[:, 1:] = before + at[:, 0, 0], before + ends[:, :, -1]
+        with self._more((self._person, more), (self._code, more)) as (person, code):
+            launch(_write_lists, tile, self.people, base, in_run, counts, at, person, code)
 
     def _run(self, start: int, tile: NDArray[np.uint8], in_run: NDArray[np.bool_]) -> None:
         own = [low + np.flatnonzero(in_run[low : low + GROUP]) for low in range(0, tile.shape[0], GROUP)]
@@ -630,17 +677,17 @@ class SharedCodes:
         slot[there] += start
         self._seat[slot[there]] = seats[there]
         lengths = np.full(found.size, self.people), found * PARTS, spot[:, -1].copy(), edges[:, -1] * PART
-        spot += self._rows.array.size + (np.cumsum(lengths[2]) - lengths[2])[:, None]
+        spot += self._rows.size + (np.cumsum(lengths[2]) - lengths[2])[:, None]
         first, few = self._first.array[-1] + np.cumsum(found), self._few.array[-1] + np.cumsum(edges[:, -1])
         of_runs = (self._slot, slot), (self._edges, edges), (self._spot, spot), (self._first, first), (self._few, few)
         of_rows = (self._near, near), (self._split, split), (self._rows, rows), (self._table, table)
-        ends = self._grow(*((held, part.size) for held, part in of_runs), *((held, length.sum()) for (held, _), length in zip(of_rows, lengths)))
-        for (_, part), end in zip(of_runs, ends):
-            end[:] = part.reshape(-1)
-        for (_, part), length, end in zip(of_rows, lengths, ends[len(of_runs) :]):
-            stops = np.cumsum(length)
-            for run, piece, size, stop in zip(*made, length, stops):
-                end[stop - size : stop] = part[run, piece].reshape(-1)[:size]
+        with self._more(*((held, part.size) for held, part in of_runs), *((held, length.sum()) for (held, _), length in zip(of_rows, lengths))) as ends:
+            for (_, part), end in zip(of_runs, ends):
+                end[:] = part.reshape(-1)
+            for (_, part), length, end in zip(of_rows, lengths, ends[len(of_runs) :]):
+                stops = np.cumsum(length)
+                for run, piece, size, stop in zip(*made, length, stops):
+                    end[stop - size : stop] = part[run, piece].reshape(-1)[:size]
 
     def ahead(self, records: NDArray[np.int64]) -> None:
         """A product with ``records`` comes next: the codes of their groups are read from the disk now, beside whatever else runs."""
