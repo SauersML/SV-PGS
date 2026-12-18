@@ -648,5 +648,25 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(half: float) -> None:
 
 def test_nodes_are_drawn_as_often_as_their_weights_say() -> None:
     weights = np.array([0.1, 0.0, 0.3, 0.05, 0.0, 0.02, 0.03, 0.1, 0.2, 0.05, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
-    drawn = [piece_chains._drawn_node(weights, 11, (at + 0.5) / 20_000) for at in range(20_000)]
+    drawn = [piece_chains._drawn_node(weights, (at + 0.5) / 20_000) for at in range(20_000)]
     np.testing.assert_allclose(np.bincount(drawn, minlength=16) / 20_000, weights, atol=2e-4)
+
+
+def test_no_node_without_a_weight_is_drawn_from_what_rounding_leaves_over() -> None:
+    """A lane whose sum in single precision is above that of its weights, and a number between the two: the walk used to end at the lane's last place, whatever its weight."""
+    weights, tiny = np.zeros(24, dtype=np.float32), np.finfo(np.float32).tiny
+    weights[[0, 8]], weights[16:] = (1.0, 1.5 * 2.0**-24), tiny
+    whole = float(weights[0] + weights[8])
+    between = (1.0 - 2.0**-40) * whole
+    assert between > float(weights[0]) + float(weights[8])
+    for uniform in (1.0 - 2.0**-40, 1.0):
+        assert piece_chains._drawn_node(weights, uniform) == 8
+    assert piece_chains._drawn_node(weights, 0.0) == 0
+    rng = np.random.default_rng(6)
+    for _law in range(2_000):
+        weights = np.where(rng.random(40) < 0.6, tiny, np.exp(rng.normal(0.0, 6.0, 40))).astype(np.float32)
+        lanes = weights.reshape(-1, 8)
+        reached = np.concatenate([before + np.cumsum(lane, dtype=np.float32).astype(np.float64) for lane, before in zip(lanes.T, np.concatenate([[0.0], np.cumsum(lanes.sum(axis=0, dtype=np.float32), dtype=np.float64)]))])
+        for at in reached / reached[-1]:
+            for uniform in (np.nextafter(at, 0.0), min(at, 1.0), min(np.nextafter(at, 2.0), 1.0)):
+                assert weights[piece_chains._drawn_node(weights, uniform)] > tiny
