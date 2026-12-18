@@ -52,6 +52,10 @@ STRUCTURAL_SPREAD = 1.5
 """The standard deviation of the Gaussian prior, centred on 0, of the log ratio of a structural variant's prior effect variance to another
 record's. Published ratios lie at 9 in the median of 105 traits and from 6.6 to 61.5 in the 31 where they are significant (Nguyen et al.
 2026, a preprint), so 1.5 and up to 2.7 standard deviations from 0; centred on them, traits in which structural variants are nothing special lose accuracy."""
+CODING = (np.log(7.1 * (1.0 - 0.015) / (1.0 - 7.1 * 0.015)), 1.0)
+"""The Gaussian prior, mean and standard deviation, of the log ratio of a coding variant's expected variance to that of one outside exons. Coding variants are 1.5% of the common ones and hold 7.1 times
+their share of the heritability, over nine traits (Finucane et al. 2015, Nat Genet 47:1228, figure 4), so 7.8 times one outside. The width is chosen by hand, so that a trait without any
+difference lies 2 standard deviations off: learn it from the traits of a cohort. In simulated traits whose effects came out of evolution it gained accuracy, and lost none where exons are nothing special."""
 
 
 @dataclass(frozen=True)

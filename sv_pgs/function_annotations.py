@@ -25,7 +25,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.code_arrays import write_column
 from sv_pgs.config import InputError, VariantClass
 from sv_pgs.dosage_store import DosageStore, variant_column_directory
-from sv_pgs.gene_changes import CODING_BASE, OTHER_PROTEIN, SAME_PROTEIN, GeneChange, Transcript, Variant, gene_table, transcripts
+from sv_pgs.gene_changes import CODING_BASE, OTHER_PROTEIN, OUTSIDE, SAME_PROTEIN, GeneChange, Transcript, Variant, gene_table, transcripts
 from sv_pgs.tables import write_packed
 from sv_pgs.variant_typing import (
     COMMUNITY_SV_MINIMUM_LENGTH,
@@ -62,7 +62,7 @@ CONSTRAINED = 2.27
 """The phyloP score from which a base counts as conserved among mammals: a false discovery rate of 5% (Sullivan et al. 2023)."""
 PROMOTER, ENHANCERS = "PLS", ("pELS", "dELS")
 """ENCODE's names for promoter-like elements and for enhancer-like ones near a gene's start and far from any."""
-GENE_CHANGES = ("outside exons", "untranslated", SAME_PROTEIN, CODING_BASE, OTHER_PROTEIN, "part doubled", "copy added", "copy lost")
+GENE_CHANGES = (OUTSIDE, "untranslated", SAME_PROTEIN, CODING_BASE, OTHER_PROTEIN, "part doubled", "copy added", "copy lost")
 """The levels of ``gene_change``. A variant that does several things has the last of them."""
 SV_KINDS = {
     VariantClass.DELETION: "DEL", VariantClass.DUPLICATION: "DUP", VariantClass.COPY_NUMBER: "DUP", VariantClass.INSERTION: "INS",
