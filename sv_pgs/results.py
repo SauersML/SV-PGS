@@ -367,7 +367,8 @@ def _some(people: People, trained: BoolArray) -> I64Array:
 def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel, first: bool = False) -> list[str]:
     """The accuracy in words, a paragraph for each trait. What stands below each other is a share of the same thing: what a measured trait's score explains of what the covariates leave has a
     sentence of its own. ``first``: it is that of the first model, and not of the one that is handed out."""
-    names, lines = ", ".join(dict.fromkeys(name.partition("=")[0] for name in model.covariate_names)), list[str]()
+    covariates, lines = list(dict.fromkeys(name.partition("=")[0] for name in model.covariate_names)), list[str]()
+    names, leave = ", ".join(covariates), "leaves" if len(covariates) == 1 else "leave"
     for trait, rows in itertools.groupby(measured, itemgetter(0)):
         found = {row[4]: row for row in rows}
         _trait, _kind, people, cases, _from, measure, _value, _low, _high, learned_from, _note = found["score"]
@@ -377,7 +378,7 @@ def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel
             lines.append(f"  the genetic score: {_shown(found['score'])}")
             continue
         lines += [f"  {names} alone: {_shown(found['covariates'])}", f"  with the genetic score: {_shown(found['both'])}"]
-        lines.append(f"  the genetic score alone: {_shown(found['score'])}" if measure == "auc" else f"Of what {names} leave, the genetic score explains: {_shown(found['score'])}")
+        lines.append(f"  the genetic score alone: {_shown(found['score'])}" if measure == "auc" else f"Of what {names} {leave}, the genetic score explains: {_shown(found['score'])}")
     return [*lines, *(["The final model learned from everybody. It should be a little better than that, but nobody is left to measure it."] if first else []), ""]
 
 
