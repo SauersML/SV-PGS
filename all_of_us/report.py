@@ -292,7 +292,8 @@ def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certifi
                 if test and metric == "pgs_partial_r2":
                     cases = float(np.mean(folds[0].targets)) if reading.binary else None
                     weight = folds[0].targets.size / liability_scale(cases)
-                    tested.append(Tested((candidate, baseline), (cell, level), name, weight, summand(found[candidate], cases), summand(found[baseline], cases)))
+                    parts = (summand(found[method], cases) for method in (candidate, baseline))
+                    tested.append(Tested((candidate, baseline), (cell, level), name, certified == "yes", weight, *parts))
     return accuracy, comparison, tested
 
 
@@ -338,11 +339,12 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         "baselines_incomplete": incomplete,
         "main_number": (
             "relative_gain in the row \"all traits\" of across_traits.tsv: how much larger the summed r^2 of all traits is with the candidate than with "
-            "the baseline, each trait weighted by its number of people and share of cases. The traits that are predicted best lead it (led_by), so each "
-            "trait's own gain stands below it. Its weights were chosen by a comparison on made-up data on 17 December 2026 (commit 8c1efbec), after results "
-            "of earlier fits on real people had been seen, so it is no pre-registered test. The pre-registered analysis of the gain from SVs "
-            "(benchmarks/bench_real/SV_GAIN_PRESPEC.txt) stands beside it unchanged. The panel's test, where a run has one, keeps its own table and its "
-            "own weights."
+            "the baseline, each trait weighted by its number of people and share of cases. It counts only traits whose fits all converged: "
+            f"{len(uncertified)} of {len(reported)} have one that didn't and are left out (uncertified.tsv says why). The traits that are predicted best "
+            "lead it (led_by), so every trait's own gain stands below it, also that of those left out. Its weights were chosen by a comparison on "
+            "made-up data on 17 December 2026 (commit 8c1efbec), after results of earlier fits on real people had been seen, so it is no pre-registered "
+            "test. The pre-registered analysis of the gain from SVs (benchmarks/bench_real/SV_GAIN_PRESPEC.txt) stands beside it unchanged. The panel's "
+            "test, where a run has one, keeps its own table and its own weights."
         ),
         "inference": (
             "Errors are summed within each family of the held-out people, for every method and trait on the same people. They are conditional "
