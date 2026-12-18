@@ -167,8 +167,15 @@ def scripts_of(name: str, page: str, steps: Sequence[Mapping[str, str]], history
     return shown, problems
 
 
+def without_departed(page: str, answered: str) -> str:
+    """The page without its references to folders that ``ANSWERED.md`` lists: the commit in them says where such a folder stands, and not what made a number here."""
+    names = re.findall(r"\| (\w+) \| [^|\n]+ \|$", answered, re.MULTILINE)
+    return re.sub(rf"`(?:{'|'.join(names)})` at [0-9a-f]{{8,40}}\b", "", page) if names else page
+
+
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
+    page = without_departed(page, (REPOSITORY / "benchmarks" / "ANSWERED.md").read_text(encoding="utf-8"))
     rows = list(rows_of(folder))
     recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
     scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)

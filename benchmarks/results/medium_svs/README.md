@@ -1,7 +1,7 @@
 # Why does the fit lose structural variants of medium strength?
 
 <!-- version -->
-*Made with 6337da87 (2026-12-17).*
+*Made with a4c4258a (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 *From "The question" to "What is expected" everything was written before the fits.*
@@ -12,7 +12,7 @@ strength alone the split was never measured.
 
 ## What was found
 
-The fits and their r2 are in `../error_profile/fits.tsv`, all from before the package sampled measured traits. The gap is .078 (.007) in r2.
+The fits and their r2 are in `../error_profile/fits.tsv`, made with `a4c4258a` and `00588216`, all from before the package sampled measured traits. The gap is .078 (.007) in r2.
 
 | Made right | Traits | It closes, in r2 | Share of the gap | What was expected |
 |---|---|---|---|---|
