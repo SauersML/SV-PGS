@@ -76,7 +76,7 @@ def sampled(traits: list[SimpleNamespace], reads: int, seed: int) -> list[Poster
     def run(number: int, seat) -> None:
         trait, sets = traits[number], np.arange(CHAINS) * 2 // CHAINS
         read = SimpleNamespace(
-            gaussian=SimpleNamespace(count=PassCount()), degrees=trait.degrees, target=trait.target, labels=None, noise=1.0, explained=lambda effects: trait.design @ effects,
+            gaussian=SimpleNamespace(count=PassCount()), degrees=trait.degrees, target=trait.target, labels=None, noise=1.0, explained=lambda effects: (trait.design @ effects).T,
         )
 
         def begun() -> _Beginning:
