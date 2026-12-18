@@ -111,7 +111,7 @@ GENETIC_VARIANCE = Table("genetic_variance.tsv", "trait", "n", labels="quantity"
 """The variance of the all-rows ``with_sv`` model's genetic score over the trait's n observed cohort rows, split between
 its structural part and the rest (``genetic_variance_decomposition``). The structural share is of this score's variance, not of the trait's."""
 EFFECTS_BY_TYPE = Table(
-    "effects_by_type.tsv", "trait arm variant_type", "variants", labels="quantity", values="estimate left_of_prior chance_it_matters", notes="status note",
+    "effects_by_type.tsv", "trait arm variant_type", "variants", labels="quantity", values="estimate assumed_low assumed_high left_of_prior chance_it_matters", notes="status note",
 )
 """What each arm's all-rows model says of each type of variant: the package's own report (``sv_pgs.effects_by_type``; docs/formats.md says what each
 quantity is and how far to trust it), over people drawn from the cohort. Numbers of variants among the quantities are estimates, not counts of

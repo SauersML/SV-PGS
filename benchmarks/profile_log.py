@@ -28,7 +28,7 @@ from pathlib import Path
 
 STAMP = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
 RESIDENT = re.compile(r"\| (\d+) MB\] ")
-MESSAGE = re.compile(r"^.*?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:,\d+ \S+ [A-Z]+ |[^\]]*\] )(.*)$")
+MESSAGE = re.compile(r"^.*?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:,\d+ \S+ [A-Z]+ |.*? MB\] |[^\]]*\] )(.*)$")
 TIMING = re.compile(r"^timing: (\S+) ([0-9.]+) s(.*)$")
 EXTRA = re.compile(r"(\w+)=(\S+)")
 QUIET = re.compile(r"^quiet \d+ s; main thread at (.*)$")

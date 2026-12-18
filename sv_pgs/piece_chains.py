@@ -145,12 +145,12 @@ class Model(NamedTuple):
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
     """The host's bytes of ``chains`` of one trait, beside its ``Model``, the laws they are told of and the sums of their sets. Each holds its effects and of every person its residual, in a read also the
     carried one in single precision and, as it begins or ends, the residual once more (``_OneSet``); and what it finds at a piece, also for ``numbers`` of the law. The piece's
-    terms under each node, what was seen of the nodes and what else a member has there (``visits``) are there once for each processor, and its correlations within its block at most once for each chain."""
+    terms under each node, what was seen of the nodes, a member's correlations within its block and what else it has there (``visits``) are there once for each processor."""
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("carried",)) + double * len(("residual", "weighted by person"))
-    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect"))) + single * BLOCK
-    once = ("middle", "start", "own", "per", "acting", "resting", "drawn", "least", "moved", "step", "over", *SUMS, *LOTS), ("unit", "precise", "at rest", "to act", "node", "linked")
-    on_processor = max(single * ((KINDS + 2) * (nodes + LANES) + len(once[0])) + double * len(once[1]), single * own_numbers(nodes, numbers))
+    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
+    once = ("middle", "start", "own", "per", "drawn", "least", "moved", "step", "left of it", "over", *SUMS, *LOTS), ("unit", "node", "linked")
+    on_processor = max(single * ((KINDS + 2) * (nodes + LANES) + BLOCK + len(once[0])) + double * len(once[1]), single * own_numbers(nodes, numbers))
     return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, all_workers()) * on_processor * piece
 
 
@@ -276,7 +276,9 @@ class _Common(NamedTuple):
     def each_other(cls, fits: Sequence[PieceChains]) -> _Common:
         by_trait = [own for fit in fits for own in fit._by_trait]
         weighed = list(dict.fromkeys(by_trait))
-        tables = list(dict.fromkeys(own.tables for own in weighed))
+        tables, turn = list(dict.fromkeys(own.tables for own in weighed)), fits[0]._pieces.key
+        if any(source.pieces.key != turn for source in tables):
+            raise RuntimeError("the tables of correlations are those of other pieces than the read goes by")
         traits, ends = np.cumsum([0, *(len(fit.laws) for fit in fits)]), np.cumsum([0, *(fit.model_count for fit in fits)]).tolist()
         return cls(
             weighed, tables, np.array([weighed.index(own) for own in by_trait], dtype=np.int64), np.array([tables.index(own.tables) for own in weighed], dtype=np.int64),

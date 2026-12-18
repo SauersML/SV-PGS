@@ -850,6 +850,16 @@ def test_chains_go_on_elsewhere_in_the_layout_whose_turn_it_is() -> None:
     assert np.all(here.effect[:, PIECE:] != before[:, PIECE:])
 
 
+def test_a_read_by_the_tables_of_another_layout_stops_before_it_lays_them_out() -> None:
+    problem = long_problem(24)
+    chains = chains_over(problem, {0: (model_of(problem), 2)}, sets=range(2), passes=1, seed=8, layouts=2)
+    read(chains, problem, np.ones(2))
+    first, second = chains._layouts
+    second.by_trait[:] = first.by_trait
+    with pytest.raises(RuntimeError, match="those of other pieces"):
+        read(chains, problem, np.ones(2))
+
+
 def test_a_layout_is_made_once_and_only_where_a_block_is_longer_than_a_piece() -> None:
     problem, source, options = long_problem(23), Source(), {"sets": range(2), "passes": 1, "seed": 7}
     one, two = (chains_over(problem, {0: (model_of(problem), 2)}, source, layouts=layouts, **options) for layouts in (1, 2))
@@ -910,8 +920,8 @@ def _terms(density: np.ndarray, grid: np.ndarray, middle: float) -> tuple[np.nda
     laws[0, 0, : len(grid)], laws[1] = density, 0.0
     laws[1, 0, : len(grid)] = grid
     terms, least = np.empty((1, len(visits._TERMS), nodes), dtype=np.float32), np.empty(1, dtype=np.float32)
-    ones, nothing = np.ones(nodes, dtype=np.float32), np.zeros(1, dtype=np.float32)
-    visits._lay_out(np.array([middle], dtype=np.float32), np.zeros(1, dtype=np.uint8), laws[0], laws[1], ones, nothing, nothing, terms, least)
+    ones = np.ones(nodes, dtype=np.float32)
+    visits._lay_out(np.array([middle], dtype=np.float32), np.zeros(1, dtype=np.uint8), laws[0], laws[1], ones, np.zeros((2, 1)), terms, least)
     return terms, least
 
 
@@ -969,7 +979,7 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     laws, one, none = Laws(*visits.laid([law], 1), *(values[None] for values in law.at(np.arange(1)))), np.ones(1), np.zeros(1, dtype=np.int64)
     effect, sums = np.zeros(1, dtype=np.float32), np.empty((len(SUMS) + 1, 1))
     visits._passes(
-        np.zeros((1, 1), dtype=np.int16), np.zeros((1, visits.BLOCK), dtype=np.float32), np.zeros((1, 0), dtype=np.float32), 0, none[:0], none, np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
+        np.zeros((1, 1), dtype=np.int16), np.zeros((1, 0), dtype=np.float32), 0, none[:0], np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
         np.zeros(1), 1.0, one, none, one, np.full((1, 1), product, dtype=np.float32), 0, 1, passes, 5, np.float32(1.0), effect, sums,
     )
     np.testing.assert_allclose(sums[SUMS.index("variance"), 0] / passes, density @ np.exp(grid), rtol=1e-5)
@@ -977,25 +987,41 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     assert sums[SUMS.index("mean"), 0] == 0.0 and np.isfinite(effect[0])
 
 
+@pytest.mark.parametrize("members", [5, 32, 70])
+def test_a_member_has_the_correlations_of_its_own_block_beside_the_covariates(members: int) -> None:
+    rng, block = np.random.default_rng(9), (np.arange(members) - members) // visits.BLOCK
+    table, load = rng.integers(-32767, 32768, (members, members)).astype(np.int16), 0.2 * rng.standard_normal((members, 3 * lanes.LANES)).astype(np.float32)
+    # The last eight directions are another trait's.
+    of_trait = 2 * lanes.LANES
+    beside, close = table * piece_sweeps._UNIT - load[:, :of_trait].astype(np.float64) @ load[:, :of_trait].T, visits._close(table, load, of_trait)
+    for j in range(members):
+        own = np.flatnonzero(block == block[j])
+        np.testing.assert_allclose(close[j, : own.size], beside[j, own], atol=1e-6)
+        assert not close[j, own.size :].any()
+
+
 @compiled(error_model="numpy")
 def _passed_on(table: np.ndarray, taken: np.ndarray, moved: np.ndarray, seen: np.ndarray, whole: np.ndarray) -> None:
     """``moved`` after passes in which the members take the steps ``taken`` [passes, members] block by block, what each had been told of when its turn came, ``seen`` [passes, members], and at the end of each pass, ``whole``."""
-    members, steps, sums = moved.shape[0], np.zeros(moved.shape[0], dtype=np.float32), np.empty((visits.BLOCK, lanes.LANES), dtype=np.float32)
+    members, blocks, sums, now = moved.shape[0], -(-moved.shape[0] // visits.BLOCK), np.empty((visits.BLOCK, lanes.LANES), dtype=np.float32), np.empty(visits.BLOCK, dtype=np.int16)
+    steps, left, units = np.zeros(members, dtype=np.int16), np.zeros(members, dtype=np.float32), np.zeros(blocks, dtype=np.float32)
     for turn in range(taken.shape[0]):
-        for block in range(-(-members // visits.BLOCK)):
+        for block in range(blocks):
             first, end = visits._border(members, block), visits._border(members, block + 1)
-            visits._tell(table, first, end, steps, sums, moved)
+            visits._tell(table, first, end, steps, units, sums, moved)
             seen[turn, first:end] = moved[first:end]
-            visits._move_on(table, first, taken[turn, first:end], moved)
-            steps[first:end] = taken[turn, first:end]
+            units[block] = visits._in_whole_numbers(taken[turn, first:end], left[first:end], now)
+            visits._move_on(table, first, end, now, units[block], moved)
+            steps[first:end] = now[: end - first]
         for j in range(members):
-            whole[turn, j] = moved[j] + visits._behind(table, j, visits._end_of_block(members, j), steps)
+            whole[turn, j] = moved[j] + visits._behind(table, j, visits._end_of_block(members, j), steps, units)
 
 
 @pytest.mark.parametrize("members", [1, 7, 31, 32, 33, 64, 65, 96, 200])
 def test_each_block_is_told_of_every_step_before_its_turn(members: int) -> None:
-    """From half of the table: the steps of the earlier blocks in the same pass and of all others in the last one. After a pass every member has the whole sum, the others' last steps added."""
-    rng, passes = np.random.default_rng(members), 3
+    """From half of the table: the steps of the earlier blocks in the same pass and of all others in the last one. After a pass every member has the whole sum, the others' last steps added. The steps are told in units of
+    1/8192 of a block's largest, and what is still to be told of a member stays below half a unit whatever the number of passes."""
+    rng, passes = np.random.default_rng(members), 20
     table = np.tril(rng.integers(-30_000, 30_000, (members, members), dtype=np.int16))
     table += np.tril(table, -1).T
     taken = rng.standard_normal((passes, members)).astype(np.float32)
@@ -1003,9 +1029,10 @@ def test_each_block_is_told_of_every_step_before_its_turn(members: int) -> None:
     _passed_on(table, taken, np.zeros(members, dtype=np.float32), seen, whole)
     for turn in range(passes):
         before = taken[:turn].sum(axis=0) + np.where(block < block[:, None], taken[turn], 0.0)
-        # A sum of so many products of single precision is rounded to about 1e-7 of their size.
-        np.testing.assert_allclose(seen[turn], np.sum(table * before, axis=1), atol=1e-6 * 30_000 * members)
-        np.testing.assert_allclose(whole[turn], table.astype(np.float64) @ taken[: turn + 1].sum(axis=0), atol=1e-6 * 30_000 * members)
+        # Of each member less than half a unit of some pass is left, and a sum of so many products of single precision is rounded to about 1e-7 of their size.
+        within = np.abs(table.astype(np.float64)).sum(axis=1).max() * (0.51 * np.abs(taken).max() / visits._MOST + 1e-6 * passes)
+        np.testing.assert_allclose(seen[turn], np.sum(table * before, axis=1), atol=within)
+        np.testing.assert_allclose(whole[turn], table.astype(np.float64) @ taken[: turn + 1].sum(axis=0), atol=within)
 
 
 def _weighing(weights: np.ndarray) -> np.ndarray:

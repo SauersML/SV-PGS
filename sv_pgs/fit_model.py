@@ -329,6 +329,7 @@ def fit(request: FitRequest) -> FittedModel | None:
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
         first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
         begun=None if earlier is None else [Ended.of(earlier, name) for name in request.model_names],
+        names=request.model_names,
     )
     if fitted is None:
         return None

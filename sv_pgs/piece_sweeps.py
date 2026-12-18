@@ -385,6 +385,11 @@ class _Tables:
         self._at_work: tuple[int, Any] | None = None
         self._again, self._seconds = 0, 0.0
 
+    @property
+    def pieces(self) -> Pieces:
+        """Those whose tables these are."""
+        return self._pieces
+
     def table(self, piece: int) -> np.ndarray:
         """The correlations of the members of ``piece``, in ``_UNIT``."""
         count = self._seen[piece].record.size
