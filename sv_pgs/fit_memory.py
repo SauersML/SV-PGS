@@ -27,6 +27,7 @@ from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import chains_bytes, explained_bytes
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.posterior_chains import summing_bytes
+from sv_pgs.product_statistics import BLOCK_RECORDS
 from sv_pgs.shared_rows import sums_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -76,7 +77,8 @@ _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliabilit
 
 
 class FitSize(NamedTuple):
-    """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
+    """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes in the run's folder, which is ``on_memory`` where that has no disk, and ``places`` those that say
+    where each record's are (``shared_codes.Held``), ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
     the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them.
     A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
@@ -91,6 +93,8 @@ class FitSize(NamedTuple):
     sets: int = 1
     traits: int = 1
     tables: bool = True
+    places: int = 0
+    on_memory: bool = False
     columns: int = CURVATURE_COLUMNS
     strong: int = CURVATURE_STRONG
     products: int = CURVATURE_PRODUCTS
@@ -123,9 +127,20 @@ def table_size(table: VariantTable) -> int:
     return sum(int(array.nbytes) for array in (*values, *table.annotations.values()) if isinstance(array, np.ndarray))
 
 
+def coming_bytes(size: FitSize) -> int:
+    """The codes of the block that is at work and of those that come next, less than two of the widest (``StoreGenotypeBlockSource``): the system has them in memory, and without that room a fit would
+    wait for the disk."""
+    return 0 if size.on_memory else min(size.genotypes, (1 + 2) * BLOCK_RECORDS * -(-size.genotypes // size.records))
+
+
+def held_genotypes_bytes(size: FitSize) -> int:
+    """What a fit asks the ledger for to have its genotypes (``training_codes``)."""
+    return size.places + (size.genotypes if size.on_memory else 0)
+
+
 def unasked_bytes(size: FitSize) -> int:
     """What all fits of the group share and no part of the package asks the ledger for."""
-    return PROCESS_BYTES + size.threads * HOST_PIECE_BYTES + size.table + _FLOAT_BYTES * len(_RECORD_ARRAYS) * size.records
+    return PROCESS_BYTES + size.threads * HOST_PIECE_BYTES + size.table + _FLOAT_BYTES * len(_RECORD_ARRAYS) * size.records + coming_bytes(size)
 
 
 def set_bytes(size: FitSize) -> int:
@@ -140,7 +155,7 @@ def design_bytes(size: FitSize) -> int:
 
 def once_bytes(size: FitSize, columns: int = 1) -> int:
     """What all fits of the group share: the sums of a product, which has at most so many ``columns``, are one fit's at a time."""
-    return unasked_bytes(size) + size.genotypes + sums_bytes(size.people, columns) + (table_bytes(size.records, size.people) if size.tables else 0)
+    return unasked_bytes(size) + held_genotypes_bytes(size) + sums_bytes(size.people, columns) + (table_bytes(size.records, size.people) if size.tables else 0)
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:

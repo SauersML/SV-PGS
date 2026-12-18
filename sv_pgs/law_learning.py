@@ -26,7 +26,7 @@ import numpy as np
 from sv_pgs import effect_law
 from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.dual_solve import BlockWork
+from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.fit_journal import Apart, Gone, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each, to_host
 from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of
@@ -119,7 +119,7 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
         for chains, *_rest in wanted:
             chains.step(start, tile)
 
-    return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True)
+    return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True, looks_at=looking([chains.looks_at for chains, *_rest in wanted]))
 
 
 _LAW_ARRAYS = ("its scale", "its chance to act", "its scale as the chains draw by it")
