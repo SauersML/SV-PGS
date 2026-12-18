@@ -185,7 +185,7 @@ class WithGenes:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile(dir=folder) as file:
             effects = np.memmap(file, dtype=np.float32, mode="w+", shape=(rows.size, law.draw_count))
-        step = max(1, _AT_ONCE // (4 * law.draw_count))
+        step = max(1, _AT_ONCE // (effects.itemsize * law.draw_count))
         for start in range(0, kept.size, step):
             effects[kept[start : start + step]] = law.effects[variants[start : start + step]]
         changed, line = np.unique(at, return_inverse=True)
