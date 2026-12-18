@@ -230,14 +230,14 @@ the true prior given there is nothing to average, and that half isn't repeated.
 ## How to repeat it
 
 ```
-uv run --with msprime python -m benchmarks.drivers --points 0 1024 --workers 8 --keep KEPT --out drivers.jsonl
-uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl --out benchmarks/results/variant_effects --workers 8
+uv run --with msprime python -m benchmarks.run drivers --settings 0-1023 --workers 8 --keep --out RUN
+uv run --with msprime python -m benchmarks.variant_effects RUN --out benchmarks/results/variant_effects --workers 8
 ```
 
 ```
 uv run python -m benchmarks.panel_people FOLDER --workers 8
-uv run --with msprime python -m benchmarks.drivers --points 0 128 --methods reference package without_svs --panel FOLDER/panel --workers 8 --keep KEPT --out real.jsonl
-uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl real.jsonl --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
+uv run --with msprime python -m benchmarks.run drivers --settings "0-127 real" --data FOLDER/panel --workers 8 --keep --out REAL
+uv run --with msprime python -m benchmarks.variant_effects RUN REAL --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
 ```
 
 The first makes the fits of [`drivers`](../drivers) and keeps each fit's posterior. The second fits nothing: it simulates each study's people again from its seed and

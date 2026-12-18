@@ -1,9 +1,9 @@
 """Which knobs move the accuracy of SV-PGS, which only together, and how much is chance, from the studies of ``drivers``.
 
-    uv run python -m benchmarks.drivers_map fits FOLDER drivers.jsonl ...
+    uv run python -m benchmarks.drivers_map fits FOLDER RUN ...
     uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map FOLDER --workers 16
 
-``fits`` writes ``FOLDER/fits.tsv``, one row per trait, and the same of studies with a moved knob as ``moved.tsv``. ``map`` reads the
+``fits`` reads the folders that ``benchmarks.run drivers`` filled and writes ``FOLDER/fits.tsv``, one row per trait, and the same of studies with a moved knob as ``moved.tsv``. ``map`` reads the
 first and writes, for each of ``OUTCOMES``, ``knobs.tsv``: how much of the variation between studies is lost when a knob is shuffled in
 left-out studies, and how much a surface over two knobs adds; and ``curves.tsv``: each knob's own curve. A study's traits are averaged
 and count by their number.
@@ -11,7 +11,6 @@ and count by their number.
 from __future__ import annotations
 
 import argparse
-import json
 import math
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
@@ -46,7 +45,7 @@ Row = Mapping[str, str]
 
 
 def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
-    """The rows of one line of ``drivers``, one for each trait. A fit stopped at the limit didn't settle, and took at least so long."""
+    """The rows of one study of ``drivers.gathered``, one for each trait. A fit stopped at the limit didn't settle, and took at least so long."""
     why = "; ".join(f"{name}: {failure['why']}" for name, failure in study["failed"].items())
     study = study | {name: [{"converged": "no", "seconds": failure["seconds"]}] * study["knobs"]["traits"] for name, failure in study["failed"].items() if failure["why"].startswith("Stopped")}
     for trait in range(study["knobs"]["traits"]):
@@ -294,13 +293,15 @@ def main() -> None:
     fits, drawn = commands.add_parser("fits"), commands.add_parser("map")
     for command in (fits, drawn):
         command.add_argument("folder", type=Path)
-    fits.add_argument("lines", type=Path, nargs="+")
+    fits.add_argument("runs", type=Path, nargs="+")
     drawn.add_argument("--workers", type=int, default=1)
     arguments = parser.parse_args()
     if arguments.command == "map":
         write_map(arguments.folder, arguments.workers)
         return
-    lines = sorted((json.loads(line) for path in arguments.lines for line in path.read_text(encoding="utf-8").splitlines()), key=lambda study: (study["seed"] != study["point"], study["point"]))
+    from benchmarks import drivers, run, side_by_side  # ``map`` runs beside gamfit, without what the fits need
+
+    lines = sorted((study for folder in arguments.runs for study in drivers.gathered(side_by_side.read(folder / run.LINES))), key=lambda study: (study["seed"] != study["point"], study["point"]))
     for name, chosen in (("fits.tsv", [study for study in lines if not study["moved"]]), ("moved.tsv", [study for study in lines if study["moved"]])):
         if chosen:
             (arguments.folder / name).write_text(table_text(FITS, (row for study in chosen for row in rows_of(study))), encoding="utf-8")

@@ -28,6 +28,7 @@ COMPARE = ("first", "second", "measure", "per")
 PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
 SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "median_seconds", "converged", "left_out", "why", "commits")
 REPEATED = ", repeated"
+UNSETTLED = "no", "failed"
 OWN_TABLES = {
     "ancestry": "benchmarks.ancestry", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
     "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
@@ -110,7 +111,7 @@ def value_of(row: Row | None, measure: str, converged: bool) -> float | str:
         return "not run"
     if not row[measure]:
         return row["note"] or "not measured"
-    return "not converged" if converged and row["converged"] == "no" else float(row[measure])
+    return "not converged" if converged and row["converged"] in UNSETTLED else float(row[measure])
 
 
 def read_fits(folder: Path, own_columns: Iterable[str] = ()) -> dict[tuple[str, ...], dict[str, dict[str, Row]]]:
@@ -120,8 +121,8 @@ def read_fits(folder: Path, own_columns: Iterable[str] = ()) -> dict[tuple[str, 
         for row in read_table(folder / name, (*FITS, *own_columns)):
             method = row["method"] + (f", {row['variants']}" if row["variants"] not in ("all", "") else "") + suffix
             seeds = found.setdefault(tuple(row[column] for column in CELL), {}).setdefault(method, {})
-            if row["seed"] in seeds or row["converged"] not in ("yes", "no", ""):
-                raise ValueError(f"{folder.name}/{name}: a fit stands there twice, or its `converged` isn't yes, no or empty: {row}")
+            if row["seed"] in seeds or row["converged"] not in ("yes", *UNSETTLED, ""):
+                raise ValueError(f"{folder.name}/{name}: a fit stands there twice, or its `converged` isn't yes, no, failed or empty: {row}")
             seeds[row["seed"]] = row
     return found
 
@@ -144,7 +145,7 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
         for converged in (False, True):
             for first, second, measure, per in questions:
                 sides = [methods[name] for name in (first, second) if name]
-                if converged and not any(row["converged"] == "no" for side in sides for row in side.values()):
+                if converged and not any(row["converged"] in UNSETTLED for side in sides for row in side.values()):
                     continue
                 numbers, weights, reasons, commits, counted = [], [], Counter(), {}, []
                 tried = sides[:1] if first == second + REPEATED else sides

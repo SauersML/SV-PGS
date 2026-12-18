@@ -32,6 +32,7 @@ import numba
 import numpy as np
 
 from benchmarks.fetch import fetch
+from benchmarks.machine import provenance
 from benchmarks.prior_study import altered, arms, cohort, traits
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
@@ -240,7 +241,7 @@ def fit(folder: Path, name: str, method: str, trait: str, out: Path) -> None:
     (out / f"{name}-{method}-{trait}.json").write_text(json.dumps({
         "people": int(true.training.size), "labels": given.table["class_labels"].tolist(), "peak_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
         "cores": len(os.sched_getaffinity(0)), "left_out": [int(np.sum(quality[members] == 0.0)) for members in (is_sv, ~is_sv)],
-        "mean_quality": [float(quality[members & (quality > 0.0)].mean()) for members in (is_sv, ~is_sv)], **arms.provenance(), "rows": rows,
+        "mean_quality": [float(quality[members & (quality > 0.0)].mean()) for members in (is_sv, ~is_sv)], **provenance(), "rows": rows,
     }))
 
 

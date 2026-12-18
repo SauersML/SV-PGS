@@ -37,9 +37,7 @@ import argparse
 import contextlib
 import json
 import os
-import platform
 import resource
-import subprocess
 import tempfile
 import threading
 import time
@@ -56,7 +54,7 @@ from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
 from benchmarks import fitting, gibbs, judge
-from benchmarks.machine import processor
+from benchmarks.machine import provenance
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, stage2_wiring
@@ -849,12 +847,6 @@ def assess(cohort: Cohort, result: dict) -> dict:
         # The last class holds the variants that break or double a gene and the genes' own records.
         record["genes"] = genes.carriers(cohort, values[:, -1], means[:, -1])
     return record
-
-
-def provenance() -> dict[str, str]:
-    """What a fit's result depends on beside its arguments: this checkout's commit, the Python version and the processor."""
-    commit = subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    return {"commit": commit or "not a checkout", "python": platform.python_version(), "processor": processor()}
 
 
 def share_of_gain(full: np.ndarray, base: np.ndarray, oracle: np.ndarray) -> tuple[float, float]:
