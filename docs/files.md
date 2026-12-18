@@ -67,6 +67,8 @@ score counts for each of your traits, and their own effects beside it. Give the 
 - **Association results are no score.** A table with `beta` and `p_value` counts what linked variants share many times over. Give a score that was made from it.
 - **Nobody of your people may have been in the study behind the score.** Then the score knows them already: the accuracy comes out too high, and the score counts for too much in new people as well. No
   file says who was in a study, so the program can't see it.
+- **On chromosome X** a man's one copy counts as two here. If the score was made with one, its variants there count for twice as much in men as they should. Its file mostly doesn't say, so the command says how
+  much of the score is on X.
 - **The variants** are found by position and both alleles. The command says how many are there and how much of the score they carry. One that your genotypes lack is missing for new people too.
 - **Files that say less are fine too.** If a file names only the effect allele of a single letter, your genotypes tell the other one. If some of its variants name the other strand, they are turned, and those where
   that can't be seen, with A and T or C and G, count for less, by how often it happens in this file. The command says how many lines it left out and why.

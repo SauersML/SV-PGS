@@ -115,8 +115,9 @@ def test_a_new_person_s_prediction_is_the_trait_that_the_genotypes_say_in_its_ow
 
 
 def test_a_man_s_score_is_the_same_however_his_file_writes_his_x(tmp_path: Path) -> None:
-    """Two SNVs outside the ends of X act by a known amount per allele, in men and women, and a man's one copy counts as two. New people come from files that write it as 1/1, as 1 and as a dosage of 1."""
-    rng, snvs, first, second = np.random.default_rng(12), 40, 5, 20
+    """Two SNVs outside the ends of X act by a known amount per allele, in men and women, and a man's one copy counts as two. New people come from files that write it as 1/1, as 1 and as a dosage of 1,
+    lack a record, and have the other allele of one that acts."""
+    rng, snvs, first, second, lacking = np.random.default_rng(12), 40, 5, 20, 30
     places, change = _places(X)[BUILDS.index("GRCh38")]
     common = np.flatnonzero(outside_the_ends(places, "GRCh38"))
     chosen = common[:: common.size // snvs][:snvs]
@@ -125,17 +126,21 @@ def test_a_man_s_score_is_the_same_however_his_file_writes_his_x(tmp_path: Path)
     counts = np.where(man, 2 * carried, carried)
     expected = 3.0 + 0.5 * man + 0.6 * counts[first] - 0.4 * counts[second]
     trained = np.arange(PEOPLE) < TRAINED
+    calls = np.array(["0/0", "0/1", "1/1"])
     ways = {
-        "two": ("GT", np.array(["0/0", "0/1", "1/1"])[counts]),
-        "one": ("GT", np.where(man, np.array(["0", "1", "."])[carried], np.array(["0/0", "0/1", "1/1"])[carried])),
-        "dosage": ("DS", carried.astype(str)),
+        "two": ("GT", lambda own: calls[np.where(man, 2 * own, own)]), "one": ("GT", lambda own: np.where(man, np.array(["0", "1", "."])[own], calls[own])), "dosage": ("DS", lambda own: own.astype(str)),
     }
 
-    def store_of(name: str, way: str, people: np.ndarray) -> Path:
+    def store_of(name: str, way: str, people: np.ndarray, turned: int | None = None, without: int | None = None) -> Path:
         form, shown = ways[way]
         lines = ["##fileformat=VCFv4.2", "##contig=<ID=chrX>", '##FORMAT=<ID=GT,Number=1,Type=String,Description="g">', '##FORMAT=<ID=DS,Number=A,Type=Float,Description="d">',
                  "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *(f"person{person}" for person in people)])]
-        lines += ["\t".join(["chrX", str(places[at]), ".", "A", "G" if change[at] == 0 else "C", ".", ".", ".", form, *row[people]]) for at, row in zip(chosen, shown, strict=True)]
+        for number, (at, own) in enumerate(zip(chosen, carried, strict=True)):
+            alleles = ["A", "G" if change[at] == 0 else "C"]
+            if number == turned:
+                alleles, own = alleles[::-1], np.where(man, 1, 2) - own
+            if number != without:
+                lines.append("\t".join(["chrX", str(places[at]), ".", *alleles, ".", ".", ".", form, *shown(own)[people]]))
         (tmp_path / f"{name}.vcf").write_text("\n".join(lines) + "\n")
         import_genotypes([tmp_path / f"{name}.vcf"], tmp_path / name, None, 1, 1 << 30)
         return tmp_path / name
@@ -148,12 +153,14 @@ def test_a_man_s_score_is_the_same_however_his_file_writes_his_x(tmp_path: Path)
         trait_types=np.array(["quantitative"]),
     )
     assert write_model(store, tmp_path / "cohort.npz", tmp_path / "model", detect_compute_budget()) == {}
-    scores = {}
+    scores, rows = {}, np.asarray(load_model(tmp_path / "model").scoring[0].store_rows)
+    assert {first, second, lacking} <= set(rows.tolist())
     for way in ways:
-        theirs = store_of(f"new_{way}", way, new)
+        theirs = store_of(f"new_{way}", way, new, turned=second, without=lacking)
         with DosageStore.open(theirs) as opened:
-            moved, _said = carried_over(load_model(tmp_path / "model"), store / SITES_FILE, opened, theirs / SITES_FILE, None)
+            moved, said = carried_over(load_model(tmp_path / "model"), store / SITES_FILE, opened, theirs / SITES_FILE, None)
             scores[way] = predict(moved, opened, np.arange(new.size), man[new, None].astype(float), detect_compute_budget()).linear_predictor[:, 0]
+        assert said[0].startswith(f"{rows.size - 1} of the {rows.size} records"), way
     np.testing.assert_array_equal(scores["one"], scores["two"])
     np.testing.assert_array_equal(scores["dosage"], scores["two"])
     for who in (man[new], ~man[new]):
