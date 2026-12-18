@@ -6,13 +6,13 @@
 the same before it begins, and ends at once where the machine is too small. Memory doesn't grow with the number of traits: a finished one waits on
 the disk.
 
-The fit keeps a copy of the genotypes it uses in its folder while it runs: a byte for each person and variant.
+While it runs, the fit keeps a copy of the genotypes it uses in its folder. How large it gets is in the first line that `--check` says about memory.
 
 ## Stopping and going on
 
 Every command can be stopped at any time, also by a full disk or a power cut. **Run the same command again and it goes on** from what is finished:
-`import` after the last piece of a file, `fit` after the last finished trait and from the last saved state of the others. While it works, a folder whose name begins with a dot and ends in
-`.work` lies beside the output. It goes when the output is finished; to begin from the start, delete it.
+`import` after the last piece of a file, `fit` after the last finished trait and from the last saved state of the others. What is finished lies in a folder whose name begins with a dot and ends in `.work`, for `import` beside the store and for `fit` in the
+result's folder. It goes when the output is finished; to begin from the start, delete it.
 
 A finished output is never overwritten. Choose another name, or delete it first.
 

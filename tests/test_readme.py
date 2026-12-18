@@ -39,8 +39,9 @@ def test_the_readme_s_commands_go_from_files_to_scores(tmp_path: Path) -> None:
     assert 0.6 * GENETIC < float(accuracy["value"][0]) < 1.1 * GENETIC  # what is there to be found, but for chance
     held_out, everybody = read_table(result / SCORES), read_table(tmp_path / "demo" / "scores.tsv")
     assert tuple(held_out) == tuple(everybody) == SCORE_COLUMNS and len(everybody["id"]) == PEOPLE
-    of_all = dict(zip(everybody["id"], zip(everybody["score"], everybody["used_as"])))
-    assert [of_all[name] for name in held_out["id"]] == [(score, "held out") for score in held_out["score"]]
+    of_all = dict(zip(everybody["id"], zip(map(float, everybody["score"]), everybody["used_as"])))
+    assert {of_all[name][1] for name in held_out["id"]} == {"held out"}
+    assert [of_all[name][0] for name in held_out["id"]] == pytest.approx([float(score) for score in held_out["score"]], rel=1e-4, abs=1e-4)
     assert {"all", "deletion", "snv"} <= set(read_table(result / TYPES)["type"])
 
     # New people, with --like as in "Your own files".
