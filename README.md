@@ -61,7 +61,8 @@ numbers, the scores and the model as tables that open in any spreadsheet, and `d
 - **Relatives:** give them the same value in a column `family`, so that they are held out together. Otherwise the score looks better than it is.
 - **New people:** `sv-pgs import new.vcf.gz new_store` reads them like the others, and `score` takes `new_store` in place of `store`. It finds the variants by position and alleles, and says how much of the score
   their files carry at least.
-- **To pass a model on:** the full one holds rare variants, so first make a version without them, `sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers 20`. It says what that costs.
+- **To pass a model on:** the full one holds rare variants, so first make a version without them, `sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers N`. It keeps the variants that at least `N` of the people in
+  the fit carry, and says what the others cost. The rules of your data say how large `N` must be: where counts up to 20 may not be shown, it is 21.
 
 `sv-pgs fit ... --check` says who would be used and how much memory it needs, and stops. A run that was stopped goes on when you give the same command again. [More on running it](docs/running.md).
 
