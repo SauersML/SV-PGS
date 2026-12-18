@@ -1,7 +1,8 @@
 """Whether a trait's learned law of effects and its score have settled, told by the chains of starts that begin far from each other.
 
-After each read a chain holds what its effects explain of every person, so no other read is needed. Three things keep a trait from being settled:
-two starts whose scores differ by more than chance though the trait tells their laws apart, a law whose numbers still move, and anything that isn't a finite number.
+After each read a chain holds what its effects explain of every person, so no other read is needed. Four things keep a trait from being settled:
+two starts whose scores differ by more than chance though the trait tells their laws apart, a law whose numbers still move, a law that none of its rounds has seen, and anything that isn't a finite
+number.
 
 **The score of someone the fit hasn't seen.** A person of the fit has their own value in their score f. Two laws that a weak trait can't tell apart differ in how much of it, and so in these scores,
 though they would give new people the same. Without that value the score would be c, known up to a variance G. Where this is a normal law, Stein's identity says what the value does to it, whatever its
@@ -21,7 +22,8 @@ difference small, and neither is a reason against it.
 from one end to the other, both laws are answers that the trait allows, neither start is stuck, and the average over them is the remedy: the trait has settled, with a remark on how much its score
 depends on the law. A quadratic holds only near its place, so for ends that are far apart it can be wrong either way.
 
-**What moves** is judged by the numbers that all traits have (``effect_law.TRAIT``), not by those of the columns.
+**What moves** is judged by the numbers that all traits have (``effect_law.TRAIT``), not by those of the columns. A round goes one step at most, so after few rounds a weak trait's numbers can be on their
+way at full pace and yet have moved by less than their standard errors. Such a law, though, lies more than one step beyond its last round (``away``, over all numbers), where no slope was ever taken.
 
 Two starts that are stuck in the same wrong place agree, and nothing here sees that."""
 from __future__ import annotations
@@ -152,9 +154,10 @@ def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -
     with np.errstate(all="ignore"):
         scores, genetic = explained.unseen()
         pairs = [(one, other, _told(laws[one], laws[other])) for one, other in combinations(range(len(starts)), 2)]
-    moved = np.abs(np.array([law["moved"] for law in laws], dtype=np.float64))
+    moved, away = np.abs(np.array([law["moved"] for law in laws], dtype=np.float64)), [float(law["away"]) for law in laws]
     reasons = [f"the start {name} has scores that are no finite numbers" for name, own, size in zip(starts, scores, genetic, strict=True) if not (np.isfinite(own).all() and np.isfinite(size))]
     reasons += [f"the start {name} has a law whose {TRAIT[int(np.argmin(np.isfinite(own)))]} is no finite number" for name, own in zip(starts, moved, strict=True) if not np.isfinite(own).all()]
+    reasons += [f"the start {name} hands out a law whose distance from its last round is no finite number" for name, far in zip(starts, away, strict=True) if not np.isfinite(far)]
     reasons += [f"the evidence between the laws of {starts[one]} and {starts[other]} is no finite number" for one, other, told in pairs if not np.isfinite(told)]
     if reasons:
         return Verdict(False, tuple(reasons), "", np.nan, np.nan, np.nan, np.nan, np.nan)
@@ -168,8 +171,10 @@ def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -
             reasons.append(f"the starts {names} give different scores: {differ}, and the trait tells their laws apart, by {told:.2g} nats")
         else:
             remark = f"the trait allows the laws of {names} alike, {told:.2g} nats apart, and its score depends on which is taken: {differ}"
-    for name, own in zip(starts, moved):
+    for name, own, far in zip(starts, moved, away):
         if (most := float(own.max())) > DRIFT:
             reasons.append(f"the law of the start {name} was still moving: its {TRAIT[int(np.argmax(own))]} went {most:.2g} standard errors in the last quarter of the rounds, and {DRIFT:g} is little enough")
+        if far > 1.0:
+            reasons.append(f"no round has seen the law that the start {name} hands out: it lies {far:.3g} steps from the last round, and slopes hold for one")
     chance = float(np.sum(np.square(scores - scores.mean(axis=1, keepdims=True)))) / (scores.shape[1] - 1) / (scores.shape[1] * len(starts) ** 2)
     return Verdict(not reasons, tuple(reasons), remark, apart, error, told, chance / size if size > 0.0 else 0.0, float(moved.max()))
