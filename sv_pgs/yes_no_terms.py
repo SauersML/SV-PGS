@@ -204,30 +204,31 @@ def _curve_of(pull, lean, peak, usual, powers, own):
 
 
 class Asked(NamedTuple):
-    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], the weights, the slopes and the weighed covariates, with the sums ``whole``; the reference's ``factor``; and in single precision
-    the ``chance`` of each person and ``design`` [covariates, people], the covariates, orthonormal in the weights. Both are 0 for people who don't count."""
+    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], the weights, the slopes and the weighed covariates, with the sums ``whole``; the reference's ``factor``; and in single precision,
+    0 for people who don't count, ``people`` [4, people], each one's chance p, w, w (1 - 2 p) and w (1 - 6 w), and ``design`` [covariates, people], the covariates, orthonormal in the weights."""
 
     linear: F64Array
     whole: F64Array
     factor: F64Array
-    chance: F32Array
+    people: F32Array
     design: F32Array
 
     @classmethod
     def about(cls, reference: Reference, covariates: F64Array) -> Asked:
-        weights = reference.weights
+        weights, chance = reference.weights, reference.chance
+        spread = chance * (1.0 - chance)
         linear, design = np.column_stack([weights, reference.pull, weights[:, None] * covariates]), np.ascontiguousarray((covariates @ reference.factor).T, dtype=np.float32)
-        return cls(linear, linear.sum(axis=0), reference.factor, reference.chance.astype(np.float32), design * (weights > 0.0))
+        people = np.stack([chance, spread, spread * (1.0 - 2.0 * chance), spread * (1.0 - 6.0 * spread)]).astype(np.float32)
+        return cls(linear, linear.sum(axis=0), reference.factor, people, design * (weights > 0.0))
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy", fastmath={"contract", "reassoc", "nsz"})
-def _curves(codes, means, scales, square, pull, slopes, chance, design, own):
+def _curves(codes, means, scales, square, pull, slopes, told, design, own):
     """``own`` (``Terms``) of each record of the signed ``codes`` [records, people], whose genotypes have the ``slopes`` [records, covariates] on the ``design``.
 
     With y the genotype beside the covariates, d a person's of the design, the third derivative of K is the sum of w (1 - 2 p) y^3, and the fourth that of w (1 - 6 w) y^4 less 3 times the square of the sums of
     w (1 - 2 p) y^2 d: so much the covariates' part follows."""
-    people, wide, one = codes.shape[1], design.shape[0], np.float32(1.0)
-    two, three, six, seven, twelve = np.float32(2.0), np.float32(3.0), np.float32(6.0), np.float32(7.0), np.float32(12.0)
+    people, wide = codes.shape[1], design.shape[0]
     for record in numba.prange(codes.shape[0]):
         if square[record] <= 0.0:
             continue
@@ -237,12 +238,12 @@ def _curves(codes, means, scales, square, pull, slopes, chance, design, own):
         scale, start = np.float32(1.0 / scales[record]), np.float32(np.float64(without) - means[record])
         for first in range(0, people, _PEOPLE):
             here = slice(first, min(first + _PEOPLE, people))
-            code, risk = codes[record, here], chance[here]
+            code, chance, weight, lean, peak = codes[record, here], told[0, here], told[1, here], told[2, here], told[3, here]
             s0 = s1 = s2 = s3 = s4 = s5 = third = fourth = squares = cubes = np.float32(0.0)
             for i in range(code.shape[0]):
                 risen = np.float32(code[i]) - without
                 rest[i] = (risen + start) * scale
-                weighed = risk[i] * (one - risk[i]) * (risen * risen)
+                weighed = weight[i] * (risen * risen)
                 squares += weighed
                 cubes += weighed * risen
             for column in range(wide):
@@ -250,21 +251,21 @@ def _curves(codes, means, scales, square, pull, slopes, chance, design, own):
                 for i in range(code.shape[0]):
                     rest[i] -= slope * values[i]
             for i in range(code.shape[0]):
-                y, p = rest[i], risk[i]
-                counts = one if p > 0.0 else np.float32(0.0)
-                none = y * y * counts
-                first_, second = none * p, none * p * p
-                third_ = second * p
-                fourth_ = third_ * p
-                leaning[i] = first_ - three * second + two * third_
-                s0 += none
-                s1 += first_
-                s2 += second
-                s3 += third_
-                s4 += fourth_
-                s5 += fourth_ * p
+                y, p = rest[i], chance[i]
+                none = y * y if p > 0.0 else np.float32(0.0)
+                leaning[i] = none * lean[i]
                 third += y * leaning[i]
-                fourth += y * y * (first_ - seven * second + twelve * third_ - six * fourth_)
+                fourth += none * none * peak[i]
+                s0 += none
+                none *= p
+                s1 += none
+                none *= p
+                s2 += none
+                none *= p
+                s3 += none
+                none *= p
+                s4 += none
+                s5 += none * p
             for number, value in enumerate((s0, s1, s2, s3, s4, s5, third, fourth, squares, cubes)):
                 sums[number] += value
             for column in range(wide):
@@ -282,7 +283,7 @@ def _curves(codes, means, scales, square, pull, slopes, chance, design, own):
 def terms_of(codes: Any, asked: Asked) -> Terms:
     """The terms of the records of ``codes`` (``SharedRows``). A record that doesn't vary beside the covariates among a trait's people has none at all: what rounding leaves of its products must not be
     divided by a standard error."""
-    linear, whole, factor, chance, design = asked
+    linear, whole, factor, people, design = asked
     first, shift = codes.back_powers(linear, 1), codes.shift
     products = (first[:, 1:] + shift[:, None] * whole[1:]) / codes.scales[:, None]
     plain = (codes.back_powers(linear[:, :1], 2)[:, 0] + shift * (2.0 * first[:, 0] + shift * whole[0])) / np.square(codes.scales)
@@ -294,7 +295,7 @@ def terms_of(codes: Any, asked: Asked) -> Terms:
     own[1], own[2], own[2 + GROUPS] = _FLATTEST, 0.5, 4.0 / _FLATTEST**2  # a parabola
     for start in range(0, square.size, _TOGETHER):
         here = slice(start, start + _TOGETHER)
-        launch(_curves, codes.packed.signed(codes.place[here]), codes.means[here], codes.scales[here], square[here], pull[here], slopes[here], chance, design, own[:, here])
+        launch(_curves, codes.packed.signed(codes.place[here]), codes.means[here], codes.scales[here], square[here], pull[here], slopes[here], people, design, own[:, here])
     return Terms(square, own)
 
 
