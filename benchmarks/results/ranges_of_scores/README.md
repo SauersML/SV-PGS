@@ -1,5 +1,9 @@
 # Is a score of a measured trait as unsure as it says, and do imputed records that nobody carries change that?
 
+<!-- version -->
+*Made with fdef82f4 (2026-12-18), the newest of 2 versions here.*
+<!-- /version -->
+
 **Answer.** Nearly, in simulated traits of 2,000 people and 5,000 records: the 90% range holds the true genetic value of 89 to 91% of new people. If the fit is told the true law of the effects, the variance of its draws is 1.002 ± .019 times the
 squared error, so the draws themselves are right. 3,000 more imputed records that hardly anybody carries make the variance 10% larger (.0047 ± .0007) and the score no measurably better or worse. That comes from learning the law, and its cause isn't known yet.
 
@@ -78,7 +82,7 @@ true genotypes while the fit reads dosages. The first mistake alone turns the .9
 The scripts have their answers and are no longer on main. They ran with the package at fdef82f4, the withdrawn table at f948bbdf:
 
     git checkout fdef82f4
-    git checkout FIRST_COMMIT -- benchmarks/true_law.py benchmarks/judge_draws.py
+    git checkout 92e648793a68a149e7fc194817f06f2ba99405cc -- benchmarks/true_law.py benchmarks/judge_draws.py
     uv run --with msprime python -m benchmarks.true_law true_law.tsv --seeds 24 84 --records ordinary --laws true
     uv run --with msprime python -m benchmarks.true_law added.tsv --seeds 84 109 --laws own weighted
     uv run --with msprime python -m benchmarks.true_law first_twelve.tsv --seeds 12 24
