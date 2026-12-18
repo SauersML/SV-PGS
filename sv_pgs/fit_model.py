@@ -144,6 +144,11 @@ class FitRequest:
         timing("genes' own records", time.perf_counter() - began, genes=len(found.names), of_variants=np.unique(found.member_row).size, beside=self.store.n_variants)
         return found
 
+    @property
+    def fitted_store(self) -> DosageStore | WithGenes:
+        """The records that the effects are learned of: ``with_genes``, or the store where no gene has one of its own."""
+        return self.store if self.with_genes is None else self.with_genes
+
     def __post_init__(self) -> None:
         """Check every field before any is converted: a float array of store columns is refused, not truncated, and a mask of
         codes is refused, not read as "train on every nonzero row"."""
@@ -282,13 +287,13 @@ def _restart(request: FitRequest) -> Path:
 def _memory(request: FitRequest) -> Iterable[Needed]:
     """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a fit has begun before."""
     restart = _restart(request)
-    genes = request.with_genes
-    store_key = (request.store if genes is None else genes).digest if restart.is_dir() else None
+    store, genes = request.fitted_store, request.with_genes
+    store_key = store.digest if restart.is_dir() else None
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones((request.model_count, 1 + len(request.published)), dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset) if genes is None else genes.log_reliability
     return request_needs(
-        request.store if genes is None else genes, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
+        store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
         reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, restart, store_key,
     ).values()
 
@@ -319,13 +324,13 @@ def fit(request: FitRequest) -> FittedModel | None:
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key, sites = request.store.digest, sites_digest(request.store.root)
     genes = request.with_genes
-    identity = fit_identity(request, store_key if genes is None else genes.digest)
+    identity = fit_identity(request, request.fitted_store.digest)
     published = parts_of(request.published, request.store, request.store_columns, request.budget) if request.published else []
     covariates = np.column_stack([np.ones(row_count), request.covariates, *(part.values for part in published)])
     adjusted = np.column_stack([request.covariate_columns, np.ones((model_count, len(published)), dtype=bool)])
     earlier = None if request.begun is None else load_model(request.begun)
     fitted = fit_models(
-        store=request.store if genes is None else genes,
+        store=request.fitted_store,
         store_columns=request.store_columns,
         covariates=covariates,
         covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), adjusted]),

@@ -96,6 +96,18 @@ def _numbers(values: Sequence[str]) -> F64Array | None:
         return None
 
 
+def _no_number(values: Iterable[str]) -> str:
+    """The first of the ``values`` that is there and is no number."""
+    return next(value for value in values if value and _numbers([value]) is None)
+
+
+def _yes_no(values: Sequence[str]) -> F64Array | None:
+    """The values as 1 and 0, NaN where one is missing; None where one is no word of ``YES_NO``."""
+    if not {value.lower() for value in values if value} <= YES_NO.keys():
+        return None
+    return np.array([YES_NO[value.lower()] if value else np.nan for value in values])
+
+
 READING_COLUMNS = ("column", "used_as", "value", "read_as")
 
 
@@ -228,13 +240,11 @@ class People:
     def trait(self, name: str) -> tuple[F64Array, TraitType]:
         """The trait, NaN where it isn't known, and its kind: yes/no where nothing but 0 and 1 stands there, PLINK's 1 and 2, or words such as yes and no."""
         values = self._used(name)
-        said = {value.lower() for value in values if value}
-        if said and said <= YES_NO.keys():
-            return np.array([YES_NO[value.lower()] if value else np.nan for value in values]), TraitType.BINARY
+        if any(values) and (said := _yes_no(values)) is not None:
+            return said, TraitType.BINARY
         numbers = _numbers(values)
         if numbers is None:
-            odd = next(value for value in values if value and _numbers([value]) is None)
-            raise InputError(f"{self.path}: {name} has the value {odd!r}. A trait is a number, or 1 for yes and 0 for no; write NA where it isn't known")
+            raise InputError(f"{self.path}: {name} has the value {_no_number(values)!r}. A trait is a number, or 1 for yes and 0 for no; write NA where it isn't known")
         if self.one_is_no(name):
             tell(f"{name} is 1 or 2 for everybody, PLINK's way to write no and yes, and is taken as that")
             return numbers - 1.0, TraitType.BINARY
@@ -249,12 +259,11 @@ class People:
     def trait_as_fitted(self, name: str, kind: TraitType, one_is_no: bool) -> F64Array:
         """A trait that a model has, NaN where it isn't known. ``one_is_no``: how the fit's table wrote it. A table where it is 1 for everybody doesn't say by itself whether that means yes."""
         values = self._used(name)
-        if kind == TraitType.BINARY and {value.lower() for value in values if value} <= YES_NO.keys():
-            return np.array([YES_NO[value.lower()] if value else np.nan for value in values])
+        if kind == TraitType.BINARY and (said := _yes_no(values)) is not None:
+            return said
         numbers = _numbers(values)
         if numbers is None:
-            odd = next(value for value in values if value and _numbers([value]) is None)
-            raise InputError(f"{self.path}: {name} has the value {odd!r}, and the model has it as {'a yes/no trait' if kind == TraitType.BINARY else 'a number'}. Write NA where it isn't known")
+            raise InputError(f"{self.path}: {name} has the value {_no_number(values)!r}, and the model has it as {'a yes/no trait' if kind == TraitType.BINARY else 'a number'}. Write NA where it isn't known")
         known = set(numbers[np.isfinite(numbers)].tolist())
         if kind != TraitType.BINARY or (known <= {0.0, 1.0} and not one_is_no):
             return numbers
@@ -283,7 +292,7 @@ class People:
             times = Counter(value for value in values if value)
             levels = [level for level, _times in times.most_common()]
             if (number := next((level for level in levels if _numbers([level]) is not None), None)) is not None:
-                text = next(level for level in levels if _numbers([level]) is None)
+                text = _no_number(levels)
                 raise InputError(
                     f"{self.path}: the covariate {name} has numbers, such as {number}, and texts, such as {text!r}. Write NA where a number isn't known; if they are names of groups, give each one "
                     "that isn't a number"
