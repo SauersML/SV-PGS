@@ -37,7 +37,7 @@ import numba
 import numpy as np
 
 from sv_pgs import progress
-from sv_pgs.phase_timer import parts_apart, take_in, timing
+from sv_pgs.progress import parts_apart, take_in, timing
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from sv_pgs.shared_arrays import Memory, mapped, new_memory, place_of
 

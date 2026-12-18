@@ -7,8 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.dosage_store import DosageStore
-from sv_pgs.store_rows import StoreRowReader, finish, row_chunks
+from sv_pgs.dosage_store import DosageStore, StoreRowReader, finish, row_chunks
 from tests.stores import write_store
 
 _COUNTS = {"chr21": 1500, "chr22": 900}

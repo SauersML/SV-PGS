@@ -16,8 +16,9 @@ import pytest
 from sv_pgs import fit_model, full_data_fit, law_learning, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.cli import FAILED_FITS, main
+from sv_pgs.code_arrays import write_column
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory, write_column
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import discard
 from sv_pgs.memory_broker import TooLittleMemory

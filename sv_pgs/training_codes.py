@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np
 
 from sv_pgs._typing import I64Array
-from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS, DosageStore
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS
+from sv_pgs.dosage_store import DosageStore, StoreRowReader
 from sv_pgs.filed_arrays import Disk
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.phase_timer import GB, timing
+from sv_pgs.progress import GB, timing
 from sv_pgs.shared_codes import GROUP, Held, SharedCodes
-from sv_pgs.store_rows import StoreRowReader
 
 
 def read_together(store: DosageStore, records: int) -> int:

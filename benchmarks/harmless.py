@@ -146,7 +146,8 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     from sv_pgs.artifact import load_model, save_model
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.config import TraitType, VariantClass
-    from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, code_sums, write_dosage_store
+    from sv_pgs.code_arrays import code_sums
+    from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
     from sv_pgs.fit_model import FitRequest, fit
 
     trained, (records, people) = correctness.TRAINED, given.dosage.shape

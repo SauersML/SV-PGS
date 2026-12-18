@@ -17,7 +17,6 @@ from sv_pgs.fit_journal import recorded
 from sv_pgs.host_kernels import _block_side, row_kernel
 from sv_pgs.looked_up_records import LookedUpRecords
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, grantable, piece_rows, to_host
-from sv_pgs.phase_timer import part
 from sv_pgs.prior_curvature import _anchor_value
 from sv_pgs.scale_mixture import (
     _EPSILON, _HALF_PRECISION, _LOST_BELOW, ScaleMixturePrior, _density_and_scale, _log_normalized,

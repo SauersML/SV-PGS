@@ -25,12 +25,11 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, record_lengths
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, StoreRowReader, record_lengths
 from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import each
-from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 SNV, SHORT_INDEL, REPEAT, COPY_NUMBER = VariantClass.SNV.value, "short_indel", VariantClass.STR_VNTR_REPEAT.value, VariantClass.COPY_NUMBER.value
