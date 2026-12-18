@@ -1,14 +1,14 @@
 """Many traits of the same people as one job: what one trait costs beside others.
 
     uv run --with msprime==1.4.5 python -m benchmarks.many_traits cohort WORK [--people 30000] [--records 100000] [--traits 32]
-    uv run python -m benchmarks.many_traits fits WORK FIRST COUNT [--missing 0] [--own] [--quantitative] [--minutes 600] [--parts 3 [--part 1]]
+    uv run python -m benchmarks.many_traits fits WORK FIRST COUNT [--missing 0] [--one_ancestry TRAIT...] [--own] [--quantitative] [--seed 1] [--minutes 600] [--parts 3 [--part 1]]
     uv run python -m benchmarks.many_traits sweeps [--people 30000] [--records 32768] [--traits 1 2 4 8 16 32]
 
 ``cohort`` simulates the people and yes/no traits, whose shares of cases are ``CASES`` in turn. ``fits`` fits COUNT of them
 from number FIRST on as one job and prints a row for each, for ``results/many_traits/fits.tsv``: the trait is its seed, the
 job's size its method, and its seconds and memory are the whole job's. A job that was ended goes on from its finished models with the same
 command; its seconds are then the last start's. ``--missing`` leaves out people, others for each trait: the
-traits take the shares given in turn. ``--own``: each trait has the covariates in columns of its own, 0 where it leaves a person out, and one more that no
+traits take the shares given in turn. The traits of ``--one_ancestry`` were measured in one population only, a quarter of the people, whom the first principal component tells apart. Fits of another ``--seed`` have other random numbers. ``--own``: each trait has the covariates in columns of its own, 0 where it leaves a person out, and one more that no
 other has, as a study's cohort does (``all_of_us.cohort``). ``--quantitative``: zeros and ones are fitted as a quantitative trait. ``--parts N``: the traits are
 fitted by N jobs, each started with its ``--part`` from 1 on, which can run at the same time, on one machine each; the job without ``--part`` comes after them, brings their models together, fits
 what is missing and scores (``all_of_us.mirror.fetch_models``, as a study's jobs do). ``apart`` is how far the trait's scores in new people are from those of its fit alone
@@ -29,7 +29,7 @@ import re
 import shutil
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -81,6 +81,15 @@ def missing_share(trait: int, shares: Sequence[float]) -> float:
     return shares[(trait + trait // len(CASES)) % len(shares)]
 
 
+def who_counts(people: Mapping[str, np.ndarray], trait: int, shares: Sequence[float], one_ancestry: Sequence[int]) -> np.ndarray:
+    """The people in the fit of a trait."""
+    along = people["covariates"][:, people["covariate_names"].tolist().index("pc1")]
+    above = along > (along.min() + along.max()) / 2.0
+    there = above if 2 * np.count_nonzero(above) < above.size else ~above
+    counted = people["training"] & (np.random.default_rng([20261217, trait]).random(along.size) >= missing_share(trait, shares))
+    return counted & there if trait in one_ancestry else counted
+
+
 def own_columns(covariates: np.ndarray, counted: np.ndarray, first: int) -> tuple[np.ndarray, np.ndarray]:
     """(the columns, which of them each trait has): the covariates and one made up for the trait, for each trait anew and 0 for whoever does not count for it."""
     blocks = []
@@ -90,7 +99,7 @@ def own_columns(covariates: np.ndarray, counted: np.ndarray, first: int) -> tupl
     return np.column_stack(blocks), np.kron(np.eye(counted.shape[1], dtype=bool), np.ones(covariates.shape[1] + 1, dtype=bool))
 
 
-def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float], own: bool, quantitative: bool, parts: int, part: int | None) -> None:
+def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float], one_ancestry: Sequence[int], own: bool, quantitative: bool, seed: int, parts: int, part: int | None) -> None:
     """Fit and, but for a ``part``, score; ``folder/found.json`` has the job's counts, and ``folder/scores.npy`` each trait's scores in the new people."""
     from all_of_us.mirror import fetch_models
     from sv_pgs.artifact import model_subset, predict_models
@@ -102,7 +111,7 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
 
     people, labels, budget = np.load(work / "people.npz"), np.load(work / "many.npz")["labels"][:, first : first + count], detect_compute_budget()
     training, covariates, store = people["training"], people["covariates"], DosageStore.open(work / "store")
-    counted = np.column_stack([training & (np.random.default_rng([20261217, trait]).random(training.size) >= missing_share(trait, shares)) for trait in range(first, first + count)])
+    counted = np.column_stack([who_counts(people, trait, shares, one_ancestry) for trait in range(first, first + count)])
     names, chosen = tuple(map(str, people["covariate_names"])), np.ones((count, covariates.shape[1]), dtype=bool)
     if own:
         covariates, chosen = own_columns(covariates, counted, first)
@@ -116,7 +125,7 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
         store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=names, covariate_columns=chosen, targets=np.where(counted, labels, np.where(training[:, None], np.nan, 0.0)), training=counted,
         model_names=model_names, trait_types=(TraitType.QUANTITATIVE if quantitative else TraitType.BINARY,) * count,
         research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder / f"work_{restart}",
-        restart_dir=folder / "restart" / restart, seed=1, mode_orders=ORDERS, first_models=None if part is None else model_names[part - 1 :: parts],
+        restart_dir=folder / "restart" / restart, seed=seed, mode_orders=ORDERS, first_models=None if part is None else model_names[part - 1 :: parts],
     ))
     if model is None:
         return
@@ -149,9 +158,9 @@ def accuracy(work: Path, trait: int, scores: np.ndarray, alone: np.ndarray | Non
     return found
 
 
-def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: float, own: bool, quantitative: bool, parts: int, part: int | None) -> None:
+def fits(work: Path, first: int, count: int, shares: Sequence[float], one_ancestry: Sequence[int], minutes: float, own: bool, quantitative: bool, seed: int, parts: int, part: int | None) -> None:
     """A row for each trait of one job, also where it failed or its time was over."""
-    kind = ("_own" if own else "") + ("_quantitative" if quantitative else "")
+    kind = ("_own" if own else "") + ("_quantitative" if quantitative else "") + ("" if seed == 1 else f"_seed{seed}")
     commit, folder = git("rev-parse", "HEAD"), work / f"{'fits' if parts == 1 else f'parts{parts}'}_{first}_{count}{kind}"
     log = folder / f"fit{'' if part is None else part}.log"
     folder.mkdir(exist_ok=True)
@@ -162,7 +171,7 @@ def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: f
         "processor": processor(),
     }
     try:
-        spent, text = measured([sys.executable, "-m", "benchmarks.many_traits", "one", str(work), str(folder), str(first), str(count), "--missing", *map(str, shares), *(["--own"] if own else []), *(["--quantitative"] if quantitative else []),
+        spent, text = measured([sys.executable, "-m", "benchmarks.many_traits", "one", str(work), str(folder), str(first), str(count), "--missing", *map(str, shares), "--one_ancestry", *map(str, one_ancestry), *(["--own"] if own else []), *(["--quantitative"] if quantitative else []), "--seed", str(seed),
                                 "--parts", str(parts), *([] if part is None else ["--part", str(part)])], log, REPOSITORY, dict(os.environ), 60.0 * minutes)
         job |= spent | {"core_hours_a_trait": spent["seconds"] * cores / 3600.0 / count}
     except Unfinished:
@@ -178,7 +187,7 @@ def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: f
     for number in range(count) if part is None else range(part - 1, count, parts):
         trait = first + number
         named = ("0 and 1 as quantitative" if quantitative else "yes/no") + f", {cases[trait]:.0%} cases" + (", own covariates" if own else "")
-        row = job | {"scenario": named + (f", {missing_share(trait, shares):.0%} missing" if any(shares) else ""), "seed": trait}
+        row = job | {"scenario": named + (f", {missing_share(trait, shares):.0%} missing" if any(shares) else "") + (", one ancestry" if trait in one_ancestry else ""), "seed": trait}
         if done:
             row |= {"converged": found["converged"][number], "issues": found["issues"][number]}
         if done and found["converged"][number] != "failed":
@@ -247,8 +256,10 @@ def main() -> None:
         command.add_argument("first", type=int)
         command.add_argument("count", type=int)
         command.add_argument("--missing", type=float, nargs="+", default=[0.0], help="the shares of people who do not count for a trait")
+        command.add_argument("--one_ancestry", type=int, nargs="*", default=[], metavar="TRAIT", help="the traits that were measured in one population only")
         command.add_argument("--own", action="store_true", help="every trait's covariates in columns of its own")
         command.add_argument("--quantitative", action="store_true", help="fit zeros and ones as a quantitative trait")
+        command.add_argument("--seed", type=int, default=1, help="of the fits' random numbers")
         command.add_argument("--parts", type=int, default=1, help="how many jobs share the traits")
         command.add_argument("--part", type=int, default=None, help="which of them this one is, from 1 on; without it the last one, which brings all together")
     fitting.add_argument("--minutes", type=float, default=600, help="the job's time limit")
@@ -260,9 +271,9 @@ def main() -> None:
     if given.command == "cohort":
         cohort(given.work, given.people, given.records, given.traits)
     elif given.command == "fits":
-        fits(given.work, given.first, given.count, given.missing, given.minutes, given.own, given.quantitative, given.parts, given.part)
+        fits(given.work, given.first, given.count, given.missing, given.one_ancestry, given.minutes, given.own, given.quantitative, given.seed, given.parts, given.part)
     elif given.command == "one":
-        one(given.work, given.folder, given.first, given.count, given.missing, given.own, given.quantitative, given.parts, given.part)
+        one(given.work, given.folder, given.first, given.count, given.missing, given.one_ancestry, given.own, given.quantitative, given.seed, given.parts, given.part)
     else:
         sweeps(given.people, given.records, given.traits)
 
