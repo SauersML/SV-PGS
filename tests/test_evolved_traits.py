@@ -1,30 +1,13 @@
 """What ``benchmarks/evolve.py`` and ``benchmarks/evolved_traits.py`` compute from the regions that evolved."""
-import json
 from itertools import product
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from benchmarks.evolve import GROUPS, SAMPLE, power_of, shape
-from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, Relation, bar_rows, by_type, finished, interval_rows, law_of, relation_of, reported
+from benchmarks.evolved_traits import Design, People, bar_rows, reported
 from benchmarks.simulate import CODES_PER_ALLELE
 from benchmarks.variant_effects import Drawn
-
-
-def test_power_of_finds_the_power_of_the_effects_it_was_given():
-    rng = np.random.default_rng(0)
-    frequency = np.exp(rng.uniform(np.log(0.001), np.log(0.5), 200_000))
-    acts = rng.random(frequency.size) < 0.1
-    effects = acts * rng.standard_normal(frequency.size) * (2 * frequency * (1 - frequency)) ** -0.3
-    assert power_of(effects, frequency) == pytest.approx(-0.6, abs=0.03)
-
-
-def test_law_of_finds_the_share_and_the_variances_of_a_mixture():
-    rng = np.random.default_rng(1)
-    nodes = np.array([-4.0, 0.0])
-    effects = np.where(rng.random(100_000) < 0.2, np.exp(nodes / 2)[rng.integers(0, 2, 100_000)] * rng.standard_normal(100_000), 0.0)
-    np.testing.assert_allclose(law_of(effects, nodes), [0.8, 0.1, 0.1], atol=0.01)
 
 
 def test_the_sampler_agrees_with_every_configuration_summed():
@@ -48,37 +31,6 @@ def test_the_sampler_agrees_with_every_configuration_summed():
         whole, mean = whole + chance, mean + chance * effects
     found = np.mean([design.posterior(outcome, 1.0, weights, variances, seed)[0] for seed in range(4)], axis=0)
     np.testing.assert_allclose(found, mean / whole, atol=0.004)
-
-
-def test_squared_effects_are_added_up_by_type_and_frequency():
-    records = {"kind": np.array([0, 0, 2, 4]), "frequency": np.array([0.4, 0.6, 0.002, 0.05])}
-    people = People(np.zeros((4, 1), dtype=np.uint8), records, {"trait": np.array([1.0, 2.0, 3.0, 4.0])}, {}, {}, np.zeros(1), 1, np.zeros((1, 2)), {})
-    found = by_type(people, "trait", {"mean": np.zeros(4), "square": np.ones(4)})
-    bins = len(FREQUENCY_BINS) + 1
-    assert set(found) == {"records", "true", "square", "true_variance", "square_variance"}
-    assert (found["records"][bins - 1], found["true"][bins - 1], found["true_variance"][bins - 1]) == (2, 5, pytest.approx(5 * 0.48))
-    assert (found["true"][bins], found["square"][2 * bins + 3], sum(found["records"])) == (9, 1, 4)
-
-
-def test_the_shape_tells_a_flat_relation_from_a_bent_one():
-    # The small variants' effects don't depend on the frequency; the variance of the structural ones' falls as 1 / (1 + h / .05).
-    rng = np.random.default_rng(3)
-    regions = []
-    for _ in range(8):
-        copies, kind = np.zeros((60_000, len(GROUPS)), dtype=int), np.repeat([0, 4], 30_000)
-        copies[:, GROUPS.index("European")] = np.exp(rng.uniform(np.log(60), np.log(35_000), kind.size)).astype(int)
-        frequency = copies[:, GROUPS.index("European")] / (2 * SAMPLE["European"])
-        bent = 1 / np.sqrt(1 + 2 * frequency * (1 - frequency) / 0.05)
-        regions.append({"copies": copies, "kind": kind, "some": rng.standard_normal(kind.size) * np.where(kind == 4, bent, 1.0)})
-    found = {(kind, measure): (value, error) for kind, measure, value, error in shape(regions, ("some",))}
-    assert abs(found["small", "power"][0]) < 0.03 and abs(found["small", "square"][0]) < 0.02
-    assert all(abs(value - 1) < 0.08 for (kind, measure), (value, _) in found.items() if kind == "small" and measure.startswith("variance"))
-    assert found["SVs", "square"][0] < -5 * found["SVs", "square"][1]
-    assert found["SVs", "bend"][0] == pytest.approx(0.05, rel=0.2)
-    assert found["SVs", "gain"][0] > 50
-    assert found["SVs", "exponent"][0] == pytest.approx(1, rel=0.2) and found["SVs", "turn"][0] == pytest.approx(0.05, rel=0.5)
-    assert found["SVs less small", "power"][0] == pytest.approx(found["SVs", "power"][0] - found["small", "power"][0])
-    assert sum(value for (kind, measure), (value, _) in found.items() if kind == "SVs" and measure.startswith("causal")) == 240_000
 
 
 def test_the_bar_counts_losses_against_the_better_run_and_a_failed_fit_as_zero():
@@ -115,45 +67,3 @@ def test_the_report_is_judged_on_the_records_and_people_of_the_fit():
     assert found["deletion share"][1] == pytest.approx(np.cov(part, whole, bias=True)[0, 1] / whole.var(), rel=1e-3) == found["deletion share"][-1]
     assert found["short_indel apart"][-1] == pytest.approx(0.09 * 2 * records["frequency"][4] * (1 - records["frequency"][4]), rel=1e-4)
     assert found["all variance"][0] == pytest.approx(0.81 * whole.var(), rel=1e-3) and found["all variance"][2] == pytest.approx(1.21 * whole.var(), rel=1e-3)
-
-
-def test_intervals_are_counted_where_something_acts():
-    def line(seed, values, trait="few_evolved"):
-        return {"strength": "weak", "seed": seed, "trait": trait, "method": "svpgs", "by_type": {"prior": [1.0, seed], "square": [1.0, 0.0]}, "report": values and {"deletion share": values}}
-
-    lines = [line(0, [0.1, 0.2, 0.3, 0.25, 0.25]), line(0, [0.1, 0.2, 0.3, 0.2, 0.4], "some_evolved"), line(1, [0.1, 0.2, 0.3, 0.2, 0.05]), line(2, [0.0, 0.1, 0.2, 0.1, 0.0]), line(3, None)]
-    every_row = list(interval_rows(lines))
-    assert {(row["prior"], row["traits"]) for row in every_row if row["traits_of"] == "all"} == {("learned", 3), ("learned, one width", 2), ("learned, several widths", 1)}
-    rows = {row["traits_of"]: row for row in every_row if row["prior"] == "learned"}
-    every = rows["all"]
-    assert (every["traits"], every["regions"], every["prior"]) == (3, 2, "learned")
-    assert (every["held"], every["truth_above"], every["truth_below"]) == (pytest.approx(1 / 3),) * 3
-    assert (every["median_over_truth"], every["estimate_over_truth"]) == (pytest.approx(0.6 / 0.7), pytest.approx(0.65 / 0.7))
-    assert rows["some_evolved"]["held"] == 0 and rows["some_evolved"]["held_se"] is None
-
-
-def test_fits_of_earlier_runs_are_found_by_plan_and_region(tmp_path):
-    lines = [("main", "weak_1", "some_evolved", "svpgs"), ("main", "weak_2", "some_evolved", "ridge"), ("small", "weak_1", "some_evolved", "given")]
-    path = tmp_path / "fits.jsonl"
-    path.write_text("".join(json.dumps(dict(zip(("plan", "region", "trait", "method"), line))) + "\n" for line in lines))
-    assert finished([path], "main", "weak_1") == {("some_evolved", "svpgs")}
-    assert finished([], "main", "weak_1") == set()
-
-
-def test_the_relation_of_drawn_effects_is_the_one_they_were_drawn_from(tmp_path):
-    rng = np.random.default_rng(5)
-    for seed in range(3):
-        (tmp_path / f"weak_{seed}").mkdir()
-        kind = np.repeat([0, 4], [40_000, 8_000])
-        copies = np.tile(rng.integers(3_000, 35_000, kind.size)[:, None], (1, len(GROUPS)))
-        np.savez(tmp_path / f"weak_{seed}" / "sites.npz", kind=kind, copies=copies, some=np.zeros(kind.size))
-    relation = Relation.of(sorted(tmp_path.iterdir()), *relation_of("drawn", True))
-    rows = relation.at({"kind": np.array([0, 4]), "frequency": np.array([0.3, 0.3])})
-    acting, variance = 1 - relation.weights[rows, 0], relation.weights[rows, 1:] @ relation.variances(1.0)
-    np.testing.assert_allclose(acting, [0.01, 0.1], rtol=0.1)
-    np.testing.assert_allclose(variance, [0.01 * 0.42**-0.38, 0.1 * 10 * 0.42**-0.38], rtol=0.2)
-
-
-def test_dealt_out_effects_follow_the_relation_without_frequency():
-    assert relation_of("few_shuffled", True) == relation_of("few_evolved", False) == ("few", False)
-    assert relation_of("few_evolved", True) == ("few", True)

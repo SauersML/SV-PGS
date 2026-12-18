@@ -1,5 +1,9 @@
 # A hundred yes/no traits that share part of their effects: what do the rare ones gain?
 
+<!-- version -->
+*Made with ce4e83f8 (2026-12-17). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *The question, the design, the guesses and the bar were written down before the first fit (0c139f4c).*
 
 **Answer.** They gain a lot, and unrelated traits lose nothing. A trait with 0.1 % cases has an r2 of .003 by itself. If it shares a quarter of its effects with nine other traits, adding up their

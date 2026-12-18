@@ -42,11 +42,13 @@ from scipy.stats import qmc
 
 from benchmarks import panel_people, profile_log
 from benchmarks.drivers_map import APART
-from benchmarks.prior_study.arms import accuracy, laws_learned, learned_with, provenance
+from benchmarks.prior_study.arms import accuracy, laws_learned, learned_with, provenance, replaced
 from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASS_SHARE, CODES_PER_ALLELE, CLASSES, chromosome, imputed, principal_components, records_of
+from sv_pgs.effect_law import Nodes, SavedLaw, nodes_of
+from sv_pgs.learned_fit import GivenLaw
 
 SEED = 20261216
 KNOBS = {
@@ -137,6 +139,8 @@ class Study:
     likely: dict[int, np.ndarray] = dataclasses.field(default_factory=dict)
     """For each trait that ``references`` has been through: draws of the held-out people's genetic values from the exact posterior,
     beyond the covariates [people, draws]."""
+    annotated: np.ndarray | None = None
+    """What the distance to a gene adds to the log of each record's ``variance``."""
 
 
 def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.Panel | None = None) -> Study:
@@ -164,7 +168,8 @@ def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.P
     kept = np.r_[:training, most - TEST:most]
 
     closeness = -records["log_tss_distance"]
-    scale = np.exp(knobs["frequency_power"] * np.log(2 * frequency * (1 - frequency)) + knobs["annotation"] * (closeness - closeness.mean()) / closeness.std())
+    annotated = knobs["annotation"] * (closeness - closeness.mean()) / closeness.std()
+    scale = np.exp(knobs["frequency_power"] * np.log(2 * frequency * (1 - frequency)) + annotated)
     causal, spread, variance = np.full(position.size, knobs["causal"]), genotypes.var(axis=1), np.zeros(position.size)
     parts = [(np.ones(position.size, dtype=bool), 1.0)]
     if knobs["sv_variance"] is not None:
@@ -193,7 +198,7 @@ def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.P
         "class_names": np.array(CLASSES if panel is None else panel_people.CLASSES),
     }
     return Study(codes[:, kept], genotypes[:, kept].astype(np.uint8), table, np.column_stack([age, sex, components])[kept], training, traits[kept], genetic[kept], risk, causal, variance, spread,
-                 1 - knobs["heritability"] + float(np.sum(causal * variance * spread * (1 - records["quality"]))), effects)
+                 1 - knobs["heritability"] + float(np.sum(causal * variance * spread * (1 - records["quality"]))), effects, annotated=annotated)
 
 
 @numba.njit(cache=True, nogil=True)
@@ -357,14 +362,40 @@ def logged(log: io.StringIO, keep: Path | None) -> Iterator[None]:
             keep.with_suffix(".log.gz").write_bytes(gzip.compress(log.getvalue().encode()))
 
 
-def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[str, object]]:
+LAWS = ("learned", "unannotated", "true", "flat")
+"""What a fit is told of the law of its effects: nothing; nothing, and no annotation either; the law that drew them; that one without what the annotation does, for as much genetic variance."""
+
+
+def drawn_law(study: Study, flat: bool) -> GivenLaw:
+    """The law that drew the effects of a measured trait of ``study``, as ``fit_models`` takes one: a record acts with a chance of its own, and its effect is then normal."""
+    chance, variance = np.clip(study.causal, 1e-12, 1 - 1e-12), study.variance
+    if flat:
+        variance = variance / np.exp(study.annotated)
+        variance = variance * np.sum(study.causal * study.variance * study.spread) / np.sum(study.causal * variance * study.spread)
+    # A log-normal without width, and next to nothing for a record that doesn't act. The one column is the record's own log odds of acting.
+    numbers, odds = np.array([0.0, 0.0, -20.0, -30.0, 1.0, 0.0]), (np.log(chance) - np.log1p(-chance))[:, None]
+
+    def law(rows: np.ndarray, scales: np.ndarray, left: np.ndarray) -> Nodes:
+        return nodes_of(numbers, odds[rows], np.log(variance[rows]) + 2 * np.log(scales / CODES_PER_ALLELE) + np.log(np.maximum(left, np.finfo(np.float64).tiny)))
+
+    return law
+
+
+def told_law(law: object) -> dict[str, list] | None:
+    """What each start of a fit learned of its law, ``effect_law.SavedLaw``'s fields; None for a fit that learned none from samples."""
+    if not isinstance(law, SavedLaw) or not law.starts.size:
+        return None
+    return {name: getattr(law, name).tolist() for name in ("starts", "columns", "spreads", "numbers", "matters", "factors", "prior")}
+
+
+def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "learned") -> list[dict[str, object]]:
     """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. A trait without a fit has
-    an r2 of 0. Its seconds are those of all traits together. The posterior goes to the file ``keep``, the log beside it."""
+    an r2 of 0. Its seconds are those of all traits together. The posterior goes to the file ``keep``, the log beside it. ``law``: one of ``LAWS``."""
+    from sv_pgs import fit_model
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.fit_model import FitRequest, fit
     from sv_pgs.model_acceptance import ending_notes, found_nothing, subset_refusals
 
     people, count = study.traits.shape
@@ -380,12 +411,13 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
         (root / "work").mkdir()
         peak_gb(start=True)
         started = time.perf_counter()
-        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log), laws_learned() as learned:
-            model = fit(FitRequest(
+        given = contextlib.nullcontext() if law in ("learned", "unannotated") else replaced(fit_model, fit_models=partial(fit_model.fit_models, laws=[drawn_law(study, law == "flat")] * count))
+        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log), laws_learned() as learned, given:
+            model = fit_model.fit(fit_model.FitRequest(
                 store=store, store_columns=np.arange(people), covariates=study.covariates, covariate_names=names, covariate_columns=np.ones((count, len(names)), dtype=bool),
                 targets=np.where(training[:, None], study.traits, np.nan), training=np.repeat(training[:, None], count, axis=1), model_names=tuple(f"trait{trait}" for trait in range(count)),
                 trait_types=(TraitType.BINARY if binary else TraitType.QUANTITATIVE,) * count, research_ids=tuple(f"p{person}" for person in range(people)),
-                log_variance_offset=None, budget=budget, work_dir=root / "work", seed=SEED,
+                log_variance_offset=None, annotated_prior=law != "unannotated", budget=budget, work_dir=root / "work", seed=SEED,
             ))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
@@ -407,12 +439,16 @@ def package(study: Study, hidden: bool, keep: Path | None = None) -> list[dict[s
         "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
         "found_nothing": "yes" if found_nothing(terms)[trait] else "no", "settled": "yes" if terms["prior_settled"][trait] else "no",
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),
-        "refusals": subset_refusals(model.refusals, [trait]), "effects": by_side(study, trait, model.scoring[trait]),
+        "refusals": subset_refusals(model.refusals, [trait]), "effects": by_side(study, trait, model.scoring[trait]), "law": told_law(model.hyperparameters[trait]),
     } for trait in range(count)]
 
 
 class Stopped(BaseException):
     """A fit reached its limit. Not an ``Exception``, so nothing in the package takes it for a failed step."""
+
+
+AGAIN = 10.0
+"""Seconds after which a limit strikes again. One alone can get lost: a first fit went on past its limit while its loops were compiled."""
 
 
 @contextlib.contextmanager
@@ -421,11 +457,11 @@ def at_most(seconds: int) -> Iterator[None]:
         raise Stopped(f"at the limit of {seconds} s")
 
     signal.signal(signal.SIGALRM, stop)
-    signal.alarm(seconds)
+    signal.setitimer(signal.ITIMER_REAL, seconds, AGAIN)
     try:
         yield
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 METHODS = {

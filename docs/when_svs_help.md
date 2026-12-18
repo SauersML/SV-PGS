@@ -1,5 +1,9 @@
 # When do structural variants help?
 
+<!-- version -->
+*All results behind this page were made before d0c49a9b (2026-12-17). Since then measured traits are fitted in another way, so the page says how the package did, and not how it does now.*
+<!-- /version -->
+
 ## The rule
 
 > A structural variant (SV) adds to a score once it is strong enough to be found on its own: when the number of people in training

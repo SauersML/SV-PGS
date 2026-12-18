@@ -31,7 +31,7 @@ from sv_pgs.host_kernels import launch
 from sv_pgs.fit_journal import midway
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.phase_timer import timing
-from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
+from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _QUANTITIES, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.shared_crosses import all_or_nothing
 from sv_pgs.shared_rows import SharedRows
@@ -579,8 +579,17 @@ def chains_of(part: Part, count: int) -> Part:
     })
 
 
+_IN_COMMON = ("its row", "its sign", "its log scale", "its square", "its log scale in the fit's own order")
+"""What a trait's chains have once for all of them of each record, beside its class and the laws ``held`` of their ``Part``."""
+
+
+def common_bytes(members: int) -> int:
+    """The host's bytes of what a trait's chains have in common (``chains_of``), beside the law that they are told of later."""
+    return members * (np.dtype(np.float64).itemsize * (_QUANTITIES + len(_IN_COMMON)) + np.dtype(np.uint8).itemsize)
+
+
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
-    """The host's bytes of ``chains``, beside the laws they share and the sums of their sets. Each holds its effects, of every person its weight, image and carried residual in single
+    """The host's bytes of ``chains`` of one trait with what they have in common, beside the laws they are told of and the sums of their sets. Each holds its effects, of every person its weight, image and carried residual in single
     and its mask and residual in double precision, for the moment in which a read begins the weighted residual twice more (while the chains are made it is less), and what it finds at a piece, also for ``numbers`` of the
     law. The piece's terms under each node, and what was seen of the nodes, are there once for each processor.
 
@@ -589,7 +598,7 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
     of_people = single * len(("weight", "image", "carried")) + double * len(("mask", "residual", "weighted", "weighted by person"))
     at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
     on_processor = single * (_KINDS + 2) * (nodes + _LANES)
-    return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
+    return common_bytes(members) + chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
 
 
 def averaging_bytes(sets: int, members: int) -> int:
@@ -698,8 +707,11 @@ class _Common(NamedTuple):
         )
 
 
-def _drawn(fits: Sequence[PieceChains], common: _Common, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray) -> np.ndarray:
-    """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' steps [chains, members]."""
+def _drawn(
+    fits: Sequence[PieceChains], common: _Common, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' effects and how far each went [chains, members], and the sums over the
+    passes that count (``_draw``)."""
     width, first = here.stop - here.start, fits[0]
     tables, loads = np.empty((len(common.tables), width, width), dtype=np.int16), np.zeros((len(common.weighed), width, int(common.lanes.max())), dtype=np.float32)
     for source, into in zip(common.tables, tables):
@@ -735,9 +747,17 @@ def _drawn(fits: Sequence[PieceChains], common: _Common, number: int, here: slic
         np.cumsum([0, *map(len, linked)]), np.concatenate(partners), laws_here, likelihoods, common.owner, common.covered, common.sizes, squares, common.noise, first._before, first._passes,
         keys, effect, steps, found,
     )
+    return effect, steps, found
+
+
+def _go_through(
+    sweeps: PieceSweeps, chains: np.ndarray, fits: Sequence[PieceChains], common: _Common, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray,
+) -> None:
+    """The ``fits``, whose ``chains`` these are among those of ``sweeps``, move a piece. What can fail comes before they take its effects: a read that breaks off has moved a piece or it hasn't."""
+    effect, steps, found = _drawn(fits, common, number, here, genotypes, products)
+    sweeps._move_by(genotypes, here, chains, steps)
     for fit, its in zip(fits, common.of):
-        fit._take(number, members, effect[its], found[its])
-    return steps
+        fit._take(number, fit._pieces.members[here], effect[its], found[its])
 
 
 class _OneSet(PieceSweeps):
@@ -778,7 +798,7 @@ class _OneSet(PieceSweeps):
         chains = np.concatenate([np.arange(ends[at], ends[at + 1]) for at in movers])
         carried = self._carried if chains.size == self.model_count else np.ascontiguousarray(self._carried[:, chains])
         products = genotypes.codes.back(carried, self._sums[chains], np.float32)
-        self._move_by(genotypes, here, chains, _drawn(fits, self._commons[movers], number, here, genotypes, products))
+        _go_through(self, chains, fits, self._commons[movers], number, here, genotypes, products)
 
 
 class PieceChains(PieceSweeps):
@@ -821,8 +841,8 @@ class PieceChains(PieceSweeps):
         self.visits = np.zeros((int(self._sets.max()) + 1, len(self._pieces.bounds) - 1), dtype=np.int64)
         self._gather: Gather | None = None
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
-        # Within a read: whether one goes on, the pieces that had moved where it began in the middle, and what may save the fit after a block.
-        self._reads_now, self._before_it = False, 0
+        # Within a read: whether one goes on, the pieces that had moved where it began in the middle, those that have by now, and what may save the fit after a block.
+        self._reads_now, self._before_it, self._moved = False, 0, 0
         self._midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self.saves: Callable[[], None] | None = None
         self._adjusted, self._common = list(adjusted), None
@@ -987,19 +1007,25 @@ class PieceChains(PieceSweeps):
     def begin(self, noise: np.ndarray, pieces: Sequence[int] | None = None, gather: Gather | None = None) -> None:
         """A read begins, each chain at its ``noise``, 1 for a yes/no trait. Only ``pieces`` move, or all; the effects of the others stay in the residuals.
 
-        ``gather`` takes what the sums and the visits else would count, after each piece: its number, its members and their part of the sums, over this read alone."""
+        ``gather`` takes what the sums and the visits else would count, after each piece: its number, its members and their part of the sums, over this read alone.
+
+        Where the read before broke off, for want of memory say, this is the same one, asked for again (``side_by_side``): it goes on after the last piece that moved."""
         self._gather = gather
+        if self._reads_now and self._midway is None:
+            self._midway = np.array(self._moved), self._carried, self._sums
+            self._image[:] = 0.0
         if np.any(np.asarray(noise)[np.isin(self._names[:, 0], list(self._about))] != 1.0):
             raise ValueError("a yes/no trait's noise is in its weights")
         self._weigh_anew()
         self._open(noise, pieces)
         self._carried = self._carried.astype(np.float32)
         self._common = _Common.each_other([self])
-        self._of_read, self._reads_now, self._before_it = self._moving, True, 0
+        self._of_read, self._before_it = self._moving, 0
         if self._midway is not None:
             (moved, self._carried[:], self._sums[:]), self._midway = self._midway, None
             self._before_it = int(moved)
             self._moving = frozenset(piece for piece in self._moving if piece >= moved)
+        self._moved, self._reads_now = self._before_it, True
 
     def passed(self) -> None:
         """A block is done for all chains of the read. The fit may be saved here, but not before a read that began in its middle has come farther."""
@@ -1023,7 +1049,7 @@ class PieceChains(PieceSweeps):
 
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
         products = genotypes.codes.back(self._carried, self._sums, np.float32)
-        self._move_by(genotypes, here, np.arange(self.model_count), _drawn([self], self._common, number, here, genotypes, products))
+        _go_through(self, np.arange(self.model_count), [self], self._common, number, here, genotypes, products)
 
     def _tell(self, trait: int, number: int, here: slice, genotypes: _Genotypes) -> None:
         """What the records of a piece say of a yes/no ``trait`` about its reference."""
@@ -1040,7 +1066,7 @@ class PieceChains(PieceSweeps):
 
     def _take(self, number: int, members: np.ndarray, effect: np.ndarray, found: np.ndarray) -> None:
         """The ``effect`` [chains, members] that the draws of a piece left, and their sums, ``found`` [chains, ``SUMS`` and then the law's numbers, members]."""
-        self.effect[:, members] = effect
+        self.effect[:, members], self._moved = effect, number + 1
         if self._gather is None:
             for one, into in zip(found, self._sets):
                 self.sums[into][:, members] += one

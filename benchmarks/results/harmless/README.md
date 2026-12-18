@@ -1,5 +1,9 @@
 # What must not change a score, and does it?
 
+<!-- version -->
+*Made with 2ba1e8b8 (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Question.** Does a score stay the same when the data are written down differently, and nothing about the trait has changed?
 
 **Answer.** Yes, where the fit converged: of 738 such comparisons 733 stay within 1e-4 of the scores' spread, and the largest change is .15% of it. Where the fit

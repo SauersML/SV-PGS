@@ -1,5 +1,9 @@
 # How much can structural variants add at most, and how close does the fit come?
 
+<!-- version -->
+*Made with da5fcc69 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Given the genotypes of the structural variants (SVs), the best possible score reaches an r2 of .64 instead of .42 where 10% of the SVs have an
 effect, and .60 instead of .55 where 1% do. The package's fit loses SVs of medium strength: where people x (share of the trait's variance that the SV
 explains) is 3 to 10, it holds .17 (standard error .05) of an SV and the best score .53 (.06); at 10 to 30 it holds .53 (.08) against .79 (.06). From 30 on

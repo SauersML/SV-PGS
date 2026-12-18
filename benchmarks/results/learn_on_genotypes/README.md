@@ -1,5 +1,9 @@
 # Can the effects' law be learned from the genotypes, without the products of all records with each other?
 
+<!-- version -->
+*Made with 17d09b91 (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Yes for 10,000 people and 10,000 records, if every round draws all effects anew: the r2 is then .0003 below that of the same learner with all products (standard error .0006). With an eighth of the genome
 a round it isn't as good at this size, .0036 below on average (standard error .0033) and .055 for one trait. With 100,000 people and 100,000 records an eighth a round is enough on the two
 traits we tried: the r2 is within .006 of the true law's after 65 rounds and within .005 after 260, from both starts, in 3.3 GB. But only after 260 rounds do the learned laws stand still, so only then can one tell without the truth.

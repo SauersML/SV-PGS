@@ -16,11 +16,12 @@ from sv_pgs import piece_chains, piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, explained_bytes, links
+from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes, links
 from sv_pgs.piece_sweeps import Part, Pieces, _Tables, half_bytes
 from sv_pgs.posterior_chains import READS, _factor, _Sampling, rescaled
 from sv_pgs.shared_covariates import Adjusted, shared_covariates
 from sv_pgs.shared_crosses import cross_bytes
+from sv_pgs.side_by_side import side_by_side
 from tests.test_piece_sweeps import Source, made, part_of
 
 
@@ -221,6 +222,15 @@ def test_a_chain_never_holds_more_than_counted() -> None:
     counted = chains_bytes(many, 8, samples, 3) - chains_bytes(few, 8, samples, 3)
     made, whole = np.subtract(most(many), most(few))
     assert made <= whole <= 1.001 * counted <= 1.05 * whole
+
+
+def test_what_a_trait_s_chains_have_in_common_is_counted_once() -> None:
+    problem = made(3)
+    pieces = Pieces(problem["member_blocks"])
+    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 3)], [0], sets=range(3), passes=1, seed=1)
+    state = chains._models
+    common = {id(own): own.nbytes for own in (*state.held, *state.classes, *state.log_scale, *state.squares, chains._rows, chains._signs, chains.laws[0].log_scale)}
+    assert common_bytes(pieces.members.size) == sum(common.values())
 
 
 def named(row: np.ndarray) -> np.ndarray:
@@ -618,6 +628,48 @@ def test_fits_with_other_covariates_and_people_have_their_own_bits_in_one_set() 
         in_one_read(source, problem, [(chains, noise, None) for chains in together])
     for chains, others in zip(alone, together, strict=True):
         assert_same(chains, others)
+
+
+class Tiled(Source):
+    """The tiles of a ``problem`` to be read."""
+
+    def __init__(self, problem: dict) -> None:
+        self.array_module, self.sample_count, self.variant_count, self.block_bounds = np, problem["masks"].shape[1], problem["bounds"][-1][1], problem["bounds"]
+        self._tiles = problem["tiles"]
+
+    def blocks(self):
+        for (start, stop), tile in zip(self.block_bounds, self._tiles, strict=True):
+            yield start, stop, tile
+
+
+@pytest.mark.parametrize("piece", range(6))
+def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypatch: pytest.MonkeyPatch, piece: int) -> None:
+    """Two fits have no memory left in the middle of moving a piece. Each then reads by itself, and has the bits of a fit whose reads all went well."""
+    monkeypatch.setattr(piece_sweeps, "PIECE", 3)
+    problem, moved, launched = linked_problem(3), list[int](), piece_sweeps.launch
+    pieces, noise = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], 4)
+
+    def launch(kernel, image, *arguments):
+        if kernel is piece_sweeps._move:
+            moved.append(image.shape[1])
+            if len(moved) == piece + 1:
+                raise MemoryError
+        return launched(kernel, image, *arguments)
+
+    def reading(source: Source, trait: int) -> PieceChains:
+        chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 4)], [trait], source=source, sets=[0, 0, 1, 1], passes=2, seed=5)
+        for _turn in range(3):
+            chains.read(noise)
+        return chains
+
+    whole, found = [reading(Tiled(problem), trait) for trait in range(2)], dict[int, PieceChains]()
+    monkeypatch.setattr(piece_sweeps, "launch", launch)
+    side_by_side(Tiled(problem), range(2), 2, lambda trait, seat: found.update({trait: reading(seat, trait)}))
+    assert moved == [8] * (piece + 1) + [4] * 2 * (3 - piece % 3) + [8] * 3 * (2 - piece // 3)
+    for trait, chains in enumerate(whole):
+        assert_same(found[trait], chains)
+        np.testing.assert_array_equal(found[trait].visits, chains.visits)
+        assert_residuals(problem, np.zeros(4, dtype=np.int64), chains, chains.residuals())
 
 
 def test_a_set_has_the_sums_of_its_chains() -> None:

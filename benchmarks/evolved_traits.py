@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
 from queue import Queue
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numba
 import numpy as np
@@ -457,13 +457,22 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", scoring.posterior_draws.prior_variance * np.square(found.unit))):
         per_record[name][found.store_rows] = values
     report = {} if effects is None else {"report": None if found_nothing(model.certificate)[0] else reported(people, effects, scoring), "settled": bool(model.certificate["prior_settled"][0])}
-    return {"effects": per_record, **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
+    return {"effects": per_record, "law": law_of(model), **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
             "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None,
             "untried_weights": str(model.certificate["untried_weights"][0]) if "untried_weights" in model.certificate else None,
             "noise": float(np.asarray(model.noise_variance).ravel()[0]),
             # The bound under the law the fit ended with, before any average over laws: at the main solution and at the highest, and the penalty on that law,
             # which neither has in it. A version that doesn't write them gives None.
             "bound": next((tuple(map(float, found)) for found in reversed(re.findall(r"; ELBO (\S+) at the main one, (\S+) at the highest, penalty (\S+)", told))), None)}
+
+
+def law_of(model: Any) -> dict[str, object] | None:
+    """What a fit's row says of the law that it learned, by start: the first four numbers, each column's chance to matter, the rounds, and what the fit's verdict says of the starts (``settled.Verdict``). None where no law was learned."""
+    law = model.hyperparameters[0]
+    if not len(getattr(law, "starts", ())):
+        return None
+    return {"starts": law.starts.tolist(), "columns": law.columns.tolist(), "numbers": np.round(law.numbers[:, :4], 3).tolist(), "matters": np.round(law.matters, 3).tolist(), "rounds": law.by_round.shape[1],
+            **{name: float(model.certificate[f"law_{name}"][0]) for name in ("apart", "evidence", "drift")}}
 
 
 def judged(people: People, name: str, effects: np.ndarray, binary: bool) -> dict[str, dict[str, float]]:
@@ -585,7 +594,8 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
                 if per_record:
                     line["by_type"] = by_type(people, name, per_record)
                 if keep is not None and per_record:
-                    np.savez_compressed(keep / f"{folder.name}_{job['name']}_{name}_{method}.npz", **{key: values.astype(np.float32) for key, values in per_record.items()})
+                    score = effects.astype(np.float32) @ people.genotypes[:, held]
+                    np.savez_compressed(keep / f"{folder.name}_{job['name']}_{name}_{method}.npz", score=score, **{key: values.astype(np.float32) for key, values in per_record.items()})
             except Exception as error:  # a fit that fails is a result
                 line |= {"failed": f"{type(error).__name__}: {error}"[:400], "where": traceback.format_exc().splitlines()[-3:-1], "seconds": time.perf_counter() - started}
             yield line

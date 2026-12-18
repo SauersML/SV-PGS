@@ -1,5 +1,9 @@
 # Does the score hold for traits that evolved?
 
+<!-- version -->
+*Made with 89faba7a (2026-12-17), the newest of 8 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *Written before any fit of this folder. The regions and the calibration come first; the calibration looks at the true effects and at no score. The
 program was tried on regions that aren't part of this study. The guesses below were written before those trials and stay as they were, though the
 trials spoke against the first one: in three of four traits SV-PGS didn't converge and stayed near ridge regression. Two of the three were fitted

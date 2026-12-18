@@ -1,5 +1,9 @@
 # Can theory say beforehand what structural variants add to a score, at home and in other ancestries?
 
+<!-- version -->
+*Made with 52db1e10 (2026-12-16), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** The first calculation couldn't. It said that a score trained in Europeans gains 1.9 times as much from structural variants (SVs, 50 bp or
 more) in admixed Africans as in Europeans. In nine simulated traits it gains 0.63 times as much (95% range 0.10 to 1.17), so that was wrong. A second
 calculation, made after this miss, was then right for five traits whose fits its author hadn't seen: a gain per share of the SVs' variance of 0.31 in

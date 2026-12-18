@@ -224,9 +224,6 @@ class _Stub:
         self.mean = self.shift = self.start.copy()
         self.residual = [-self.start[:, 0]]
 
-    def weigh(self, component, *_prior):
-        return component
-
     def _solved(self, _hyperparameters, solving):
         at, mode = float(self.prior.log_variance_offset[0] - _Stub.given.log_variance_offset[0]), int(np.argmax(self.start[:, 0]))
         self.asked.append(at)
@@ -254,7 +251,7 @@ def _one_place(_main, _model, _fitted, priors, _resolution):
     weights = (weights / weights.sum(axis=1, keepdims=True)).T
     means = weights.T @ np.array([point.image for point in solutions])
     several = AveragedPriors(tuple((one.coefficients, one.log_factor) for one in priors), shares, owner)
-    return _Average(priors, shares @ means, (np.zeros(0), np.zeros(0)), weights, np.tile(np.arange(len(priors))[:, None], (1, 3)), 1.0, None, 1.0, several), means.T
+    return _Average(priors, shares @ means, (np.zeros(0), np.zeros(0)), weights, np.tile(np.arange(len(priors))[:, None], (1, 3)), None, 1.0, several), means.T
 
 
 def _plain(held: _Held):

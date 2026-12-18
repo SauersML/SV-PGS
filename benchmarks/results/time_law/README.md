@@ -1,5 +1,9 @@
 # What drives the time and memory of a fit, and can small fits predict a large one?
 
+<!-- version -->
+*Made with b833ed38 (2026-12-16), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *Written before any fit of this folder. The two large fits in `predicted_runs.tsv` were running, and `seen` says what was known of them.
 The rounds of `a` had ended a few minutes before, which was seen only afterwards; its search for other solutions was still running.*
 
