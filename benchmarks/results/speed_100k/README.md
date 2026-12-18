@@ -1,12 +1,22 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
 <!-- version -->
-*Made with f948bbdf (2026-12-17), the newest of 46 versions here.*
+*Made with 8508695d (2026-12-18), the newest of 49 versions here.*
 <!-- /version -->
 
-**Answer.** On 16 cores of a busy EPYC 9534 a whole fit of one quantitative trait of 100,000 people takes 71 to 101 seconds with 100,000 records and 481 to 696 with a million, where the law of its
-effects settles at the first try. The newest version timed, f948bbdf, is slower than the one before it, 2d45d552, whose numbers follow. Of the 481 seconds, reading the data takes 67, learning the law 108 and sampling the posterior 282, and on average 8 of the 16 cores are at work (which steps: `results/limits`). The
-593 are the same fit of the same version while more other programs ran on the machine. The fit needs 11 GB of memory, with 100,000 records 3.2. These are versions that learn the law from samples (5ab2e913 to f948bbdf). Since 591f4350 the law has settled at the first try for all six traits tried here.
+**Answer.** On 16 cores of a busy EPYC 9534 a whole fit of one quantitative trait of 100,000 people takes 41 minutes with 5 million records (c8c78b21), 16 with 2 million (a53f83ef), 5.6 to 5.8 with a
+million and 1 with 100,000 (both 8508695d). The sizes above a million are one fit each. Of the 41 minutes, learning the law of the effects and sampling the posterior take 16 each, hashing the genotypes' files 4 and
+reading them 2. The fit needs 44 GB of memory with 5 million records, 19 with 2 million, 10.5 with a million and 3 with 100,000. In all these fits the law settled at the first try. How far each part is from what the hardware
+allows is in `results/limits`.
+
+**Five times the records took 7.5 times as long.** The fit of 5 million took 2,471 seconds, and two of a million at the same version 327 and 333. Those had a quieter machine (load 12 to 30, not 47 to 85), and one fit can't
+tell the load from real growth. The forecast made from the million before the run was 28 to 37 minutes and 42 GB, too low in both; `results/limits` has the two side by side. The 2 and the 5 million hold the million's records and
+its trait with other records around them, so the same effects are harder to find: r2 with the genetic part is .327, .315 and .300. All r2 from a53f83ef on are provisional until the prior that 5896ce25 changed
+has been checked.
+
+**From 2d45d552 to 8508695d the fit became 1.6 times as fast.** In turns on one machine a million records took 346 seconds at 8508695d, 549 at 2d45d552 and 337 at 8508695d again. With 100,000 records it was 59 and
+84, one fit each. r2 with the genetic part is .3263 and .3267, and .5113 and .5127. One of the steps between them is a repair of the tables of products within each piece. In turns on another machine c8c78b21, which has it, took
+327 and 333 seconds for a million, and a53f83ef without it 453, with the same scores in every digit; with 100,000 records it was 59 and 78.
 
 At 591f4350 five traits of the 100,000 records settled in 65 rounds. Three have r2 of the genetic part .707, .923 and .552, where the true law gives .707, .925 and .555, and one without any genetic part gets a score
 that is next to nothing. The trait of all earlier fits here gets .514, where the last version that searched for its prior had .458 after 921 seconds (c5a4da47) and the fastest one .427 after 298 to 375
@@ -16,9 +26,9 @@ searched for its prior in these versions.
 **f948bbdf takes 1.3 times as long as 2d45d552.** In turns on one machine a fit of a million records took 696 seconds at f948bbdf, 506 at 2d45d552 and 614 at f948bbdf again. With 100,000 records it was 101
 and 79, one fit each. The scores are as good: r2 with the genetic part is .3265 and .3267, and .5120 and .5127. The sampling got faster, 271 and 242 seconds in place of 294, with 16 chains over two layouts of
 the pieces in place of 32 over one. Learning the law got slower, 322 and 289 seconds in place of 121. It makes 65 rounds on the whole genome in place of 16, but more than half of the difference is the tables of products
-within each piece: 980 in both versions, 145 and 127 seconds in place of 24, with 6 of the 15 threads at work in place of 13. Why these tables take longer wasn't measured.
+within each piece: 980 in both versions, 145 and 127 seconds in place of 24, with 6 of the 15 threads at work in place of 13. That is what c8c78b21 repaired.
 
-**967 and 593 seconds for a million records aren't one gain.** The first are 76b07aec on an EPYC 7763, the second 2d45d552 on an EPYC 9534, and both ran beside other programs. Learning took 370 and 133 seconds: the
+**967 and 593 seconds for a million records aren't one gain.** The first are 76b07aec on an EPYC 7763, the second 2d45d552 on an EPYC 9534, and both ran beside other programs. The same fit of 2d45d552 took 481, 506 and 549 seconds at lower loads. Learning took 370 and 133 seconds: the
 newer version begins on a tenth of the genome, and it settled, which the older one had not after 65 rounds. The sampling makes the same reads with as many chains in both and took 491 and 338, so about a third of its
 time went with the machine and with faster loops, and these fits can't tell the two apart.
 
@@ -88,7 +98,7 @@ fit takes 13 minutes, but it is a worse fit: its scores differ from the full one
 int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Of the rows of `100k` and `linked`, those of f614e62c, 8d4c36ac, 84a23460, 5b690bb7, 67d3b701, 71a71c53, dbd8cb3e, 9ee16522 and 1c515e1e have all.
 Only 1c515e1e also has fc62f468, which lets a kernel's threads sleep while they wait for each other. Before it a fit on a busy machine could take much longer than on a quiet one.
 
-**Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3. With 100,000 records both are reached for traits whose law settles. With a million the first is reached at 2d45d552, in all three fits, and missed at f948bbdf, in both.
+**Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3. With 100,000 records both are reached for traits whose law settles. With a million the first is reached at 2d45d552 and from a53f83ef on, in all fits, and the second in none. With 2 and 5 million neither is.
 
 **Compared.** Fits at different commits over one simulated cohort, `100k`: 100,000 records on 35 Mb, 1,000 of them causal, one draw. Its heritability is .05, but the covariates take
 out the differences between the ancestries, and .016 is left beyond them: a perfect score would have r2 .020 with the trait. Some fits take only its first 30,000 people. The other traits (`causal` other than 1,000, `cases`, or a note that says so) belong to the same people and
@@ -103,7 +113,7 @@ In c6063aeb all three searches converged too, but it had made only 25 of up to 6
 
 ## What this doesn't show
 
-- What more than a million records cost, or another draw of a million.
+- What more than 5 million records cost, or another draw of a million. The 2 and the 5 million are one fit each, on machines with different loads.
 - Fits with real LD. Beside 122 unrelated people of European ancestry from 1000 Genomes, over 114 windows of 2 Mb and variants with a frequency of 5% or more, as many simulated ones have
   slightly too much LD within 50 kb (mean r2 .208 where the people have .190, 20 to 50 kb apart), as much at 50 to 100 kb (.108 and .114) and too little beyond (.043 and .062 at 100 to
   200 kb, .009 and .023 at 200 to 500 kb). They have 878 such variants a megabase where the people have 2,147. `benchmarks/ld_reach.py` makes this comparison.
