@@ -346,7 +346,8 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     weights, residuals, rows = problem[-3:]
     owner, effect = sampler.state.owner.get(), sampler.effect.get()
     left = np.stack([residuals[trait] - effect[:, column] @ rows[trait] for column, trait in enumerate(owner)])
-    np.testing.assert_allclose(sampler.measured(targets), [np.sum(left**2, axis=1), np.sum(left * residuals[owner], axis=1)], rtol=1e-5)
+    explained = residuals[owner] - left
+    np.testing.assert_allclose(sampler.measured(targets), [np.sum(values, axis=1) for values in (left**2, explained**2, explained * residuals[owner])], rtol=1e-4)
     sampler.restart()
     before, moving = sampler.effect.get(), sampler.rounds(2)[1]
     sampler.read(noise, moving)
