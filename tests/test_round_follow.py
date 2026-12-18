@@ -235,7 +235,7 @@ def test_a_store_s_job_is_followed_too_and_the_next_converts_what_is_left(tmp_pa
     follower.resubmit()
     (sent,) = _submitted(fake)
     assert (sent["BUDGET_SLOT"], sent["THROUGH"], sent["STORE_SHARDS"], sent["TASK_COUNT"]) == ("train-3", "store", "0 2", "2")
-    # The jobs together cost no more than the first alone could have.
+    # No further job starts once they have cost what the first alone could have.
     assert follower.cap == 40.0
 
 

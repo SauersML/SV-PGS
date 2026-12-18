@@ -155,7 +155,7 @@ download from the mirror or a push that failed, and not at all after the time ca
 out of memory among them, is never tried again. The mirror holds a fit's Stage 0, its finished models and what the models under way go on
 from (`sv_pgs/fit_journal.py`). A machine that is told it will be taken away uses its last seconds to save and send what it can.
 A single job, such as the store's, is looked after in the same way once `follow.sh start` has been given the file that `submit.py`
-names at its end. It and the jobs after it then cost together at most what the first alone could have.
+names at its end. No further job starts once they have cost together what the first alone could have; the last one may still go over that.
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
