@@ -5,6 +5,8 @@ In place of ``stage2_wiring.fit_models`` a stub fits a simple model from the sto
 from __future__ import annotations
 
 import dataclasses
+import errno
+import os
 from pathlib import Path
 from typing import Any
 
@@ -207,6 +209,14 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
     assert model.provenance.offset_digest == offset_digest(None)
 
 
+def test_a_fit_names_the_model_that_did_not_converge(tmp_path: Path, store_root: Path, driver: _StubDriver, caplog) -> None:
+    cohort = _cohort(np.random.default_rng(7))
+    model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 7))
+    np.testing.assert_array_equal(model.certificate["outer_criterion_met"], driver.results[0].certificate.outer_criterion_met)
+    warned = [record.getMessage().split(" DID NOT CONVERGE")[0] for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
+    assert warned == [cohort.model_names[1]]
+
+
 def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
     """I11: the cohort digest sorts, so it is blind to which store column each person was read from and to every
     model's own training set. The problem digest is not, and the prior digest identifies the schema the saved
@@ -375,6 +385,21 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert main(command) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
+
+
+def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    cohort = _cohort(np.random.default_rng(5))
+    _save_cohort(tmp_path / "cohort.npz", cohort)
+
+    def busy(path: str, **keywords: Any) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    monkeypatch.setattr(os, "rmdir", busy)
+    fit_model.write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", cpu_budget())
+    assert load_model(tmp_path / "model").model_names == cohort.model_names
+    assert "could not remove" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("change, message", [

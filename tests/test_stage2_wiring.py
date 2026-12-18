@@ -578,6 +578,18 @@ def test_too_little_memory_in_one_fit_ends_the_request_and_keeps_the_finished_on
     assert set(begun[2:]) == {store.n_samples - 10} and all(scoring.store_rows.size for scoring in fitted.scoring)
 
 
+def test_an_error_without_text_fails_its_trait_all_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As Python's own MemoryError has none. The model once had an empty reason, by which it was taken for a fitted one."""
+
+    def no_room(*_arguments, **_keywords):
+        raise MemoryError
+
+    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", no_room)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
+    assert failures(fitted.certificate.refusals, 1) == ["MemoryError"] and not fitted.scoring[0].store_rows.size
+
+
 def _three_traits(root: Path):
     """``trait_store``, its covariate, and three traits on its genetic value each on
     two training sets (all samples but the last fifth, all but the first): (store, covariate, model targets [n, 6],

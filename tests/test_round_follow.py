@@ -166,6 +166,32 @@ def test_a_time_cap_is_resubmitted_only_after_progress_and_the_spend_cap_stops_s
     assert len(_submitted(fake)) == 1 and follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "spend cap")
 
 
+def test_max_resubmissions_and_a_deleted_job_end_a_chain(tmp_path, cloud) -> None:  # noqa: F811
+    plan, fake = _round(tmp_path, max_resubmissions=1)
+    gcloud = planner.Gcloud(BUCKET, True)
+    follower = planner.Follower(plan, gcloud, cloud, "p", "r")
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001])
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
+    follower.forget()
+    follower.resubmit()
+    _set(fake, "svpgs-aou-r7-l-train-3", "FAILED", [50001])
+    follower.forget()
+    follower.resubmit()
+    assert len(_submitted(fake)) == 1 and "max_resubmissions" in follower.ended["svpgs-aou-r7-l-train-1"][1]
+    # A job someone deleted is not resubmitted.
+    follower = planner.Follower(plan, gcloud, cloud, "p", "r")
+    chains = fake / "gcs" / BUCKET / "svpgs/_rounds/r7/follow/chains"
+    shutil.rmtree(chains)
+    (fake / "jobs/svpgs-aou-r7-l-train-1").unlink()
+    chains.mkdir()
+    (chains / "svpgs-aou-r7-l-train-1.json").write_text(json.dumps({"jobs": [
+        {"name": "svpgs-aou-r7-l-train-1", "run_id": "aou-r7-l", "slot": "train-1", "environment": {}, "reason": "planned", "time": None}]}))
+    _ledger(fake, [("svpgs-aou-r7-l-train-1", 80, 7200)])
+    follower.forget()
+    follower.resubmit()
+    assert follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "deleted") and len(_submitted(fake)) == 1
+
+
 def test_the_follower_ends_with_the_round_and_stops_on_stop(tmp_path, cloud) -> None:  # noqa: F811
     plan, fake = _round(tmp_path)
     gcloud = planner.Gcloud(BUCKET, True)
@@ -222,6 +248,16 @@ def test_two_followers_submit_one_job_for_one_failure(tmp_path, cloud, monkeypat
     first.forget()
     first.resubmit()
     assert len(_submitted(fake)) == 1 and [job["slot"] for job in first.chain(plan.jobs[0])] == ["train-1", "train-3"]
+
+
+def test_a_record_gcloud_sent_twice_is_the_follower_s_own(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811
+    plan, fake = _round(tmp_path)
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001, 50001])
+    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING")
+    monkeypatch.setenv("FAKE_GCLOUD_TWICE", "1")
+    follower.resubmit()
+    assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]
 
 
 def test_a_refused_submission_leaves_the_chain_as_it_was_and_spend_counts_each_task(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811

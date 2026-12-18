@@ -54,6 +54,16 @@ def _bits(array) -> np.ndarray:
     return cupy.asnumpy(array).view(np.uint64)
 
 
+def test_cuda_operand_spanning_the_int32_exact_depth_matches_exact_integers() -> None:
+    rng = np.random.default_rng(15)
+    samples = 270_001
+    codes = _signed_codes(rng, 8, samples)
+    tile = CodeBlockTile(cupy.asarray(codes), cupy.zeros(8), cupy.ones(8), cupy, 1 << 33)
+    operand = rng.integers(-5000, 5000, size=(samples, 2)).astype(np.float64)
+    produced = cupy.asnumpy(tile.rmatmat(tile.sample_operand(cupy.asarray(operand), FLOAT64_ROUNDING)))
+    np.testing.assert_array_equal(produced, (codes.astype(np.int64) @ operand.astype(np.int64)).astype(np.float64))
+
+
 def test_cuda_weighted_column_squares_match_the_cpu_tile() -> None:
     rng = np.random.default_rng(16)
     variants, samples = 61, 5003

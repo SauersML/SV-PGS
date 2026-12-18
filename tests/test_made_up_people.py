@@ -191,7 +191,8 @@ def test_nine_people_in_ten_lie_inside_the_ranges_they_are_given(people: People)
     genetic = np.column_stack([people.genetic(TRAITS[trait]) for trait in measured])
     values = np.column_stack([people.values[TRAITS[trait]][LEARN:] for trait in measured])
     predicted = people.predicted
-    of_scores = np.abs(genetic - predicted.genetic.means[:, measured]) < NINE_IN_TEN * np.sqrt(predicted.genetic.variances[:, measured])
+    low, high = predicted.genetic_range[:, :, measured]
+    of_scores = (low < genetic) & (genetic < high)
     of_values = np.abs(values - predicted.predictive_mean[:, measured]) < NINE_IN_TEN * np.sqrt(predicted.predictive_variance[:, measured])
     # The people of a trait share its effects, so a trait's share inside swings more than their number says.
     assert 0.8 < of_scores.mean() < 0.97, of_scores.mean(axis=0)

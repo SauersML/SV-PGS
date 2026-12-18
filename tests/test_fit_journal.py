@@ -267,6 +267,14 @@ def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, mo
     assert course() == [0.0, 1.0, 2.0] and made[-1] == 3
 
 
+def test_a_save_that_cannot_be_written_ends_the_fit_at_its_next_pause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _Written(monkeypatch, 0, OSError("no space left")).may.set()
+    with pytest.raises(OSError, match="no space left"), keeping(tmp_path, FACTS):
+        once("answer", lambda: 1, keeps=True)
+        fit_journal._CURRENT.get()._writer.shutdown()
+        pause()
+
+
 def _measured(tmp_path: Path) -> Callable[[], Any]:
     problem = trait_problem(tmp_path, 7)
     return lambda: problem.fit(engine=_fit)

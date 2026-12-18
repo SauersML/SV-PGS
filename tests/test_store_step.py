@@ -22,7 +22,7 @@ from all_of_us.mirror import push
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE
 from all_of_us.samples import samples_inputs
-from all_of_us.sites import StrataSites, path_counts, store_group_first, strata_manifest
+from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
 from sv_pgs import finished
 from sv_pgs.config import VariantClass
@@ -138,6 +138,15 @@ def test_path_counts_count_only_the_first_kept_paths_and_check_the_sidecar() -> 
         path_counts(_strata(["x"], [3], [12]), [bubble])
     with pytest.raises(ValueError, match="no bubble.split path"):
         path_counts(_strata(["w"], [1], [2]), [bubble])
+
+
+def test_overlapping_repeats_are_refused_with_the_file_and_chromosome_when_they_are_read(tmp_path: Path) -> None:
+    repeats = tmp_path / "repeats.bed"
+    repeats.write_text("chr1\t10\t20\nchr2\t5\t9\nchr2\t8\t12\n")
+    with pytest.raises(ValueError, match="repeats.bed: intervals on chr2 .*overlap"):
+        read_tandem_repeats(repeats)
+    repeats.write_text("chr2\t8\t12\nchr2\t5\t8\n")
+    assert read_tandem_repeats(repeats)["chr2"][0].tolist() == [5, 8]
 
 
 def test_a_record_spanning_several_repeats_chains_no_unsplittable_group_past_the_block_cap() -> None:

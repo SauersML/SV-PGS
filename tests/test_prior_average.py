@@ -66,6 +66,19 @@ def test_a_learned_law_expects_the_heritability_that_its_effects_have() -> None:
         assert share == pytest.approx(np.mean(drawn / (1.0 + drawn)), abs=5.0 * np.std(drawn / (1.0 + drawn)) / np.sqrt(drawn.size) + 0.002), log_factor
 
 
+def test_a_law_s_heritability_and_its_size_s_density_only_move_with_its_variances() -> None:
+    """Variances e^300 times as large are the same law at another size. Learning can end at one so far out that nothing is left to the noise in doubles, and its trait lost its fit."""
+    generator, records = np.random.default_rng(12), 300
+    columns, offsets = generator.normal(size=(records, 1)), generator.normal(scale=0.5, size=records)
+    for sure in (-2.5, 60.0):  # the log odds of acting
+        near, far = (law_heritability(nodes_of(np.array([sure, -4.0, 0.2, -10.0, 1.5, 0.8]), columns, offsets + moved), np.ones(records, dtype=bool)) for moved in (0.0, 300.0))
+        for place in (-6.0, 0.0, 5.0):
+            assert far(place - 300.0) == pytest.approx(near(place), abs=1e-8), (sure, place)
+        assert np.isfinite(far(0.0)) and far(0.0) > near(5.0)
+        densities = [np.array([density(place - moved) for place in (-6.5, -1.0, 0.3, 4.0)]) for density, moved in ((size_prior(near), 0.0), (size_prior(far), 300.0))]
+        np.testing.assert_allclose(np.diff(densities[1]), np.diff(densities[0]), atol=1e-6)
+
+
 def test_a_size_has_a_density_also_where_the_heritability_it_expects_hardly_moves() -> None:
     """Under a law of effects far above the noise beside others far below it, the heritability is the chance that any acts, over many sizes. Two of them were the same to the last digit, the log of their
     difference was no density, and a chain that stood there cost its trait the fit."""

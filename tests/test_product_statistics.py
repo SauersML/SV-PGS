@@ -232,3 +232,13 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
     np.testing.assert_array_equal(sign, [1, 1, 1, -1, 1, 1])
     # records that only look alike to the random column are compared and stay apart
     np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6), np.ones(300, dtype=bool))[0], representative)
+
+
+def test_borders_are_at_most_the_width_apart_and_never_inside_a_group() -> None:
+    groups = np.repeat(np.arange(1000), np.random.default_rng(3).integers(1, 5, 1000))[:1000]
+    groups[500:560] = groups[500]
+    borders = store_block_source._borders(groups, 40)
+    assert borders[0] == 0 and borders[-1] == 1000 and np.all(np.diff(borders) > 0)
+    assert np.all(groups[borders[1:-1]] != groups[borders[1:-1] - 1])
+    wide = np.diff(borders) > 40
+    assert wide.sum() == 1 and set(groups[borders[:-1][wide][0] : borders[1:][wide][0]]) == {groups[500]}
