@@ -37,7 +37,7 @@ from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Prior, squares, two_layouts
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
-from sv_pgs.piece_chains import SUMS
+from sv_pgs.visits import SUMS
 
 PARTS = 4
 

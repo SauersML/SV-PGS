@@ -32,11 +32,12 @@ from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each
-from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of, one_read
+from sv_pgs.piece_chains import PieceChains, chains_of, one_read
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.progress import log
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
+from sv_pgs.visits import NO_EFFECT, SUMS, Law
 from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(effect_law.TRAIT)

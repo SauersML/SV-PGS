@@ -24,12 +24,13 @@ from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import SUMS, PieceChains, averaging_bytes, chains_of
+from sv_pgs.piece_chains import PieceChains, averaging_bytes, chains_of
 from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
 from sv_pgs.progress import log
 from sv_pgs.saved_values import Settled
 from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 from sv_pgs.trait_data import Trait
+from sv_pgs.visits import SUMS
 
 CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""

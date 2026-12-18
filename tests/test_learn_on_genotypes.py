@@ -16,9 +16,9 @@ from benchmarks.judge import beyond
 from sv_pgs import effect_law, law_learning
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.law_learning import PASSES, Starts, averaged, learn, one_read
-from sv_pgs.piece_chains import SUMS
 from sv_pgs.posterior_chains import CHAINS
 from sv_pgs.side_by_side import side_by_side
+from sv_pgs.visits import SUMS
 from tests.stores import SAMPLES, TRAINING, trait_store
 from tests.test_fit_journal import _bits, stopped_at_every_save
 

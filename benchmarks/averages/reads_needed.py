@@ -41,9 +41,8 @@ from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
-from sv_pgs.piece_chains import SUMS, _draw, _Laws, all_measured, laid, links
-from sv_pgs.piece_chains import Law as EffectLaw
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
+from sv_pgs.visits import SUMS, Law as EffectLaw, _Laws, _draw, all_measured, laid, links
 
 NEAR_COPY = 0.9
 WAYS = ("fitted", "nothing", "moving", "shifted", "long", "nothing_moving")
