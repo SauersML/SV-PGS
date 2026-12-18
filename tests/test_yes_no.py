@@ -9,7 +9,7 @@ from scipy.optimize import minimize_scalar
 from scipy.special import expit
 
 from benchmarks import law_test
-from benchmarks.averages import learn_law, yes_no
+from benchmarks.averages import law_by_size, learn_law, yes_no
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 
@@ -75,14 +75,31 @@ def _cohort(folder, people):
     return codes.astype(float), values, np.stack([np.ones(people), first.astype(float)])
 
 
-def compared(folder, people=1200, sweeps=60_000):
+def _one_by_one(products, law, pool):
+    return learn_law.means_of(products, [law], 1500, 5, pool)
+
+
+def _side_by_side(products, law, pool):
+    """``law_by_size``'s way: four chains of one draw, whose likelihood is read again twice about all their means."""
+    count, stretches, of_draw = len(products.gram), len(products.stretches), [products]
+    laws, reads, effects, explained = law_by_size.Laws(4, products), law_by_size.Reads([0] * 4, 1, count), np.zeros((4, count)), np.zeros((4, stretches))
+    laws.put(range(4), range(stretches), law, slice(0, count))
+    for part, rounds in enumerate((50, 100, 400)):
+        of_draw = reads.again(of_draw, effects) if part else of_draw
+        for turn in range(rounds):
+            _slopes, means = law_by_size.swept(of_draw * 4, [of_draw[0].per_deviation()] * 4, laws, effects, explained, 0, 10, 1_000_000 * (1000 * part + turn), pool)
+            reads.add(of_draw, means, effects, explained)
+    return reads.total[0] / reads.rounds
+
+
+def compared(folder, people=1200, sweeps=60_000, way=_one_by_one):
     """The effects' means on the log odds per standard error, from the products and from the people, and the latter's two halves."""
     codes, values, design = _cohort(folder, people)
     gram, count = np.load(folder / "gram.npy"), len(codes)
     law = np.full(count, 0.5), np.full(count, -9.0), 0.7, np.full(count, -12.0)
     with ThreadPoolExecutor(1) as pool:
         products = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram, 1, pool)
-        found = learn_law.means_of(products, [law], 1500, 5, pool) / products.noise(np.zeros(1))
+        found = way(products, law, pool) / products.noise(np.zeros(1))
     own = np.exp(np.column_stack([law[3], law[1][:, None] + law[2] * effect_law.SPREAD]) + products.per_deviation()[:, None]) / np.square(products.weight * products.noise(np.zeros(1)))[:, None]
     log_weight = np.log(np.concatenate([[0.5], 0.5 * effect_law.SHARES])) - 0.5 * np.log(own)
     error = 1.0 / (products.weight * np.sqrt(np.diag(gram).astype(float) * products.noise(np.zeros(1))))
@@ -90,8 +107,9 @@ def compared(folder, people=1200, sweeps=60_000):
     return found / error, halves.mean(axis=0) / error, halves / error
 
 
-def test_the_means_are_those_of_a_chain_over_the_people(tmp_path):
-    found, exact, halves = compared(tmp_path)
+@pytest.mark.parametrize("way", [_one_by_one, _side_by_side])
+def test_the_means_are_those_of_a_chain_over_the_people(tmp_path, way):
+    found, exact, halves = compared(tmp_path, way=way)
     assert np.abs(halves[0] - halves[1]).max() < 0.1
     np.testing.assert_allclose(found, exact, atol=0.12)
 
