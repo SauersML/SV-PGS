@@ -586,13 +586,13 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
 
     chains, fresh = begun(first), begun(now)
     read(chains, problem, np.ones(count))
-    old = chains._by_trait[0].tables.table(0)
+    old = chains.weighed[0].tables.table(0)
     assert abs(old[0, 1]) > 0.95 * old[0, 0]
     chains.write_about(0, now)
     for _turn in range(20):
         read(chains, problem, np.ones(count))
     read(fresh, problem, np.ones(count))
-    (own,), (wanted,) = chains._by_trait, fresh._by_trait
+    (own,), (wanted,) = chains.weighed, fresh.weighed
     now_there = wanted.tables.table(0)
     np.testing.assert_array_equal(own.tables.table(0), now_there)
     np.testing.assert_array_equal(own.links[0][1], wanted.links[0][1])
@@ -708,7 +708,7 @@ def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
         for _turn in range(40 + reads):
             read(ran, problem, np.ones(count))
             found.append(ran.states() / (scales / CODES_PER_DOSAGE))
-        assert ran._by_trait[0].links[0][0].tolist() == [0, 1]
+        assert ran.weighed[0].links[0][0].tolist() == [0, 1]
         return np.array(found[40:])
 
     every, none = np.arange(count), np.zeros(count, dtype=np.int64)

@@ -26,6 +26,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPORT_PEOPLE, effect_report
 from sv_pgs.finished import stated_build
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, require_memory, save_fit, work_folder
+from sv_pgs.gene_records import GENE_EFFECTS, gene_effects
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, found_nothing
@@ -35,7 +36,7 @@ from sv_pgs.score_files import PublishedScore, read_score
 from sv_pgs.tables import People, Reading, missing_by_name, read_table, write_table
 
 MODEL, FIRST_MODEL, LOG, PEOPLE, COLUMNS = "model", "first_model", "log.txt", "people.tsv", "columns.tsv"
-SCORES, ACCURACY, TYPES, SUMMARY = "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "summary.txt"
+SCORES, ACCURACY, TYPES, GENES, SUMMARY = "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "gene_effects.tsv", "summary.txt"
 TRAINING, HELD_OUT, HELD_OUT_FIRST, NEW, NOT_TOLD = "training", "held out", "held out first", "new", "not told"
 """What somebody was to a model. ``HELD_OUT_FIRST``: held out from the first one, and trained the one that is handed out. ``NOT_TOLD``: a version to give away (``share``) doesn't say who
 trained it."""
@@ -358,6 +359,8 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
         tell("what each type of variant contributes")
         types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), common, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
+        if any(scoring.posterior_draws.through_genes is not None for scoring in model.scoring):
+            write_table(folder / GENES, GENE_EFFECTS, gene_effects(model.model_names, model.scoring, store))
     good = _said_of_accuracy(measured, model, first=True) if measured else ["Nobody was measured, so nothing here says how good the score is.", ""]
     doubts = _doubts(model, silent | failed, {trait: reason for trait, reason in unmeasured.items() if trait not in failed}, first=bool(measured))
     unknown = [trait for trait, kind in zip(model.model_names, model.trait_types) if kind == TraitType.BINARY and trait not in common]
@@ -507,7 +510,7 @@ def _doubts(model: FittedModel, failed: dict[str, str], unmeasured: Mapping[str,
 def _files(folder: Path) -> list[str]:
     said = {
         MODEL: "the model, for `sv-pgs score`", ACCURACY: "how good the first model is in the people held out from it", SCORES: "their scores under it, for a study on these same people",
-        TYPES: "what each type of variant contributes", PEOPLE: "who trained the model, and who was held out first",
+        TYPES: "what each type of variant contributes", GENES: "the effects of variants that break or add genes, their own and the genes'", PEOPLE: "who trained the model, and who was held out first",
         COLUMNS: "how your table of people was read", FIRST_MODEL: "the first model, which `sv-pgs share` needs", SITES_FILE: "the variants it knows, without genotypes", LOG: "everything the run said",
     }
     return [f"In {folder} ({PAGE} explains every column):"] + [f"  {name}: {what}" for name, what in said.items() if (folder / name).exists()]

@@ -272,7 +272,8 @@ class ProductMixtureDraws:
 @dataclass(frozen=True)
 class SampledDraws:
     """K draws of a posterior: ``effects`` [members, K], each draw all members together, and over the whole posterior each member's ``mean``, ``variance`` and how often it is
-    ``positive``. ``prior_variance`` is what the learned prior expects of its square. ``key`` makes the weights of ``random_weights``."""
+    ``positive``. ``prior_variance`` is what the learned prior expects of its square. ``key`` makes the weights of ``random_weights``. ``through_genes`` is what of the ``mean`` a member shares with
+    all that change the same genes (``gene_records``), None in a fit without genes."""
 
     effects: F32Array
     mean: F64Array
@@ -282,11 +283,12 @@ class SampledDraws:
     key: tuple[int, int]
     # Each row's member number for its weights (None: row j is member j), so a subset of the rows has the weights they have among all (``subset``).
     row_ids: I64Array | None = None
+    through_genes: F64Array | None = None
 
     def __post_init__(self) -> None:
         if np.ndim(self.effects) != 2 or not np.all(np.isfinite(self.effects)):
             raise ValueError("the effects drawn must be finite [members, draws].")
-        if any(np.shape(getattr(self, name)) != (self.shape[0],) for name in _BY_MEMBER[1:]):
+        if any(np.shape(values) != (self.shape[0],) for name, values in self._by_member().items() if name != "effects"):
             raise ValueError(f"{', '.join(_BY_MEMBER[1:])} need one entry per member.")
 
     @property
@@ -309,9 +311,12 @@ class SampledDraws:
         ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
         return -np.log1p(-_uniforms(ids, np.arange(self.draw_count, dtype=np.uint64), WEIGHT_STREAM, self.key)[0])
 
+    def _by_member(self) -> dict[str, np.ndarray]:
+        return {name: np.asarray(values) for name in _BY_MEMBER if (values := getattr(self, name)) is not None}
+
     def arrays(self) -> dict[str, np.ndarray]:
         """All of it by name (``artifact``)."""
-        return {name: np.asarray(getattr(self, name)) for name in _BY_MEMBER} | {
+        return self._by_member() | {
             "key": np.asarray(self.key, dtype=np.uint64), "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
         }
 
@@ -325,11 +330,11 @@ class SampledDraws:
         """The draws of ``rows`` (indices or a mask), each with the weights it has among all."""
         selected = np.arange(self.shape[0], dtype=np.int64)[rows]
         return replace(
-            self, **{name: np.asarray(getattr(self, name))[selected] for name in _BY_MEMBER}, row_ids=selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected],
+            self, **{name: values[selected] for name, values in self._by_member().items()}, row_ids=selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected],
         )
 
 
-_BY_MEMBER = ("effects", "mean", "variance", "positive", "prior_variance")
+_BY_MEMBER = ("effects", "mean", "variance", "positive", "prior_variance", "through_genes")
 """What ``SampledDraws`` has an entry of for each member."""
 
 

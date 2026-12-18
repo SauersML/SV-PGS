@@ -467,6 +467,8 @@ class DosageStore:
             2 * sum(array.shard_count for arrays in self._arrays for array in arrays) + len(os.listdir("/proc/self/fd"))
         )
         self.variant_table = _read_variant_table(self.root, manifest, selected)
+        self.gene_copies: list[tuple[int, str, int]] | None = None
+        """Which record takes away (-1) or adds (1) a working copy of which gene, where that is known (``known_genes.add_gene_columns``)."""
         self.reader_threads = len(os.sched_getaffinity(0))
         self._pool = ThreadPoolExecutor(max_workers=self.reader_threads, thread_name_prefix="dosage-store")
 

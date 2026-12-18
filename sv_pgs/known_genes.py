@@ -30,7 +30,7 @@ from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
 from sv_pgs.finished import NOT_STATED, stated_build
 from sv_pgs.function_annotations import ENDS_ONLY, LEGENDS, SV_KINDS, TABLES, Reference, around, changed_spans, touched
-from sv_pgs.gene_changes import GeneChange, Transcript, Variant, gene_table
+from sv_pgs.gene_changes import CODING_BASE, GeneChange, Transcript, Variant, gene_table
 from sv_pgs.progress import log, tell
 from sv_pgs.variant_typing import BASES, COMMUNITY_SV_MINIMUM_LENGTH, REPLACED_BASE
 
@@ -208,15 +208,21 @@ def gene_columns(table: VariantTable, rows: slice, lengths: F64Array, known: Kno
 
 def add_gene_columns(store: DosageStore, file: Path | None = None) -> None:
     """Give the opened ``store``'s table of records the columns that say what each does to genes and regulatory elements. The store on the disk stays as it is. A column
-    that it has already stays, and one that ``sv-pgs annotate`` made has all of them. ``file`` is the package's table unless it is given."""
+    that it has already stays, and one that ``sv-pgs annotate`` made has all of them. The store also gets the genes whose working copies each record changes (``gene_copies``): where its own columns say
+    that a replaced base costs a copy, which takes the sequence, that counts. ``file`` is the package's table unless it is given."""
     table, file = store.variant_table, file or FILE
-    if "gene_change" in table.annotations:
-        return
+    stated = np.asarray(table.annotations["gene_change"]) if "gene_change" in table.annotations else None
+    store.gene_copies = []
     lengths, parts, counts = record_lengths(table), [], np.zeros(len(LEGENDS["gene_change"]), dtype=np.int64)
     for chrom, start, stop in zip(store.chromosomes, store.chromosome_starts[:-1].tolist(), store.chromosome_starts[1:].tolist()):
-        found, _changes = gene_columns(table, slice(start, stop), lengths, read_known_genes(file, chrom))
+        found, changes = gene_columns(table, slice(start, stop), lengths, read_known_genes(file, chrom))
+        lost = (found["gene_change"] if stated is None else stated[start:stop]) == LEGENDS["gene_change"].index("copy lost")
+        copies = (-1 if line.change == CODING_BASE and lost[line.variant] else line.copies for line in changes)
+        store.gene_copies += [(start + line.variant, line.gene, own) for line, own in zip(changes, copies) if own]
         parts.append(found)
         counts += np.bincount(found["gene_change"], minlength=counts.size)
+    if stated is not None:
+        return
     columns = {name: np.concatenate([part[name] for part in parts]) for name in parts[0] if name not in table.annotations}
     store.variant_table = dataclasses.replace(table, annotations=table.annotations | columns, annotation_legends=table.annotation_legends | LEGENDS)
     log(f"what the records do to genes, by the package's table for {BUILD}: " + ", ".join(f"{count:,} {name}" for name, count in zip(LEGENDS["gene_change"], counts.tolist()) if count))

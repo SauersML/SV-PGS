@@ -174,6 +174,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with, or its numbers if it has no more than two |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
+| `gene_effects.tsv` | for each trait and each variant that breaks or adds a whole gene: which `genes`, with a minus before one that it takes a copy from; its `effect` per allele and the standard `error` of that; and what of the effect is its `own` and what comes `through_genes`, so is shared by all that change the same genes. Only where the fit knows the genes ([what each variant does](formats.md#what-each-variant-does)) |
 
 ## New people: `sv-pgs score RESULT NEW_STORE PEOPLE SCORES`
 
