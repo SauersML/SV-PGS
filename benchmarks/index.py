@@ -42,10 +42,10 @@ FAULTS = (
     Fault("8e8ae72e", "b08edabc", "the learned law of a measured trait ran away, so its r2, intervals and laws don't count", "measured|quantitative"),
     Fault("5ab2e913", "7bc9897f", "a measured trait's learned law had too much variance where covariates explain a record", "measured|quantitative"),
     Fault("5ab2e913", "20647f7d", "a law learned outside the package took its scale from everybody, not from the people of the fit", "learn_law|learn_on_genotypes|law_by_size"),
-    Fault("e2464d1d", "190c860a", "the yes/no sampler went on past the end of an effect's likelihood", r"averages[./]yes_no|yes/no.*sampl|sampl.*yes/no"),
+    Fault("e2464d1d", "", "the benchmarks' own yes/no chain shifts linked records wrongly, not repaired yet, so what was learned with it doesn't count", r"averages[./]yes_no|yes/no.*sampl|sampl.*yes/no"),
     Fault("d5dec3e5", "86eab340", "the penalty weights were judged by another evidence, so compare these fits only with each other", "penalty weight|evidence"),
     Fault("2c1194be", "9657e357", "structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357", r"(?:correctness|rare_disease|harmless)\.py|one of \[`correctness`\]"),
-    Fault("07be93f8", "", "yes/no fits on processors have wrong tables for people with weights of their own, not repaired yet, so those numbers don't count", "yes/no|disease|with .{0,20}cases"),
+    Fault("8397cc59", "", "a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count", "yes/no|disease|with .{0,20}cases"),
     Fault("42cd095f 8974abaf", "967ab1c5", "fits on processors took the tables of the wrong pieces, so their numbers don't count", r"\bfits?\b"),
     Fault("bff366a7", "92fcca73", "fits with more than about 16,000 records began from a wrong guess of the genetic variance", r"\b(?:1[6-9]|[2-9]\d|\d{3}),\d{3} records|million"),
 )
