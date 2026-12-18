@@ -196,7 +196,8 @@ The full model holds rare variants, so make this version before you pass it on. 
 - **`OUTPUT` holds** `model/`, `columns.tsv` and `sites.vcf.gz` with what stays, `accuracy.tsv` and `summary.txt`, which says how many variants went and what that costs: the accuracy of the first model
   without the same variants, in the people held out from it, beside that with all. No table there counts fewer than `N` people, none lists anybody, and the model has no fingerprints of the data.
 
-`sv-pgs score OUTPUT ...` takes it like the result of a fit. What the rare variants would add is missing for everybody, so the range is wider.
+`sv-pgs score OUTPUT ...` takes it like the result of a fit. What the rare variants would add is missing for everybody, so the range is wider. Who was in the fit it can't tell, and in those people a score
+looks better than it is. So where the table has the trait too, the accuracy is measured only with `--new`, by which you say that nobody in it was in the fit.
 
 ## When a fit did not settle
 
