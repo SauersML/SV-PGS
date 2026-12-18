@@ -235,26 +235,55 @@ def test_the_covariates_covariance_covers_every_direction_of_their_coefficients(
     np.testing.assert_allclose((fit.spread @ fit.spread.T)[1:, 1:], (inverse @ inverse.T)[1:, 1:], rtol=1e-4)
 
 
-@pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
-@pytest.mark.parametrize("unit", [1e-3, 1.0, 1e3])
-def test_a_covariate_that_hardly_varies_is_worth_what_it_is_in_another_unit(tmp_path: Path, one_fixed_point: None, trait_type: TraitType, unit: float) -> None:
-    """7 + 1e-9 x made C'C and its inverse lose every digit of the target's own square, so the start's variance came out below zero and the fit ended."""
+def _with_a_covariate(root: Path, trait_type: TraitType, unit: float = 1.0):
+    """A trait that a covariate x moves as much as its noise does: its genotypes in codes, its values, x, and a function that fits it with other values in place of x (fit, covariates)."""
     generator = np.random.default_rng(31)
     people, binary = 88, trait_type == TraitType.BINARY
     milli = (generator.binomial(2, 0.3, size=(60, people)) * 1000).astype(np.int64)
-    write_store(tmp_path / "store", [{"chr22": milli}])
+    write_store(root / "store", [{"chr22": milli}])
     covariate, values = generator.standard_normal(people), generator.normal(size=people)
     values += milli[3] / 1000 + covariate
     targets = (values > np.median(values)).astype(float) if binary else unit * values
+
+    def fit_with(name: str, given: np.ndarray):
+        fitted = _fit(DosageStore.open(root / "store"), given, targets[:, None], np.ones((people, 1), dtype=bool), root / name, 1, trait_types=(trait_type,))
+        assert fitted.scoring[0].store_rows.size
+        return fitted, np.column_stack([np.ones(people), given])
+
+    return milli * CODES_PER_DOSAGE / 1000, targets, covariate, fit_with
+
+
+def test_a_yes_no_trait_s_covariate_that_hardly_varies_is_worth_what_it_is_in_another_unit(tmp_path: Path, one_fixed_point: None) -> None:
+    """7 + 1e-9 x made C'C and its inverse lose every digit of the target's own square, so the start's variance came out below zero and the fit ended."""
+    _codes, _targets, covariate, fit_with = _with_a_covariate(tmp_path, TraitType.BINARY)
     found = []
     for name, given in (("plain", covariate), ("narrow", 7.0 + 1e-9 * covariate)):
-        work = tmp_path / name
-        fitted = _fit(DosageStore.open(tmp_path / "store"), given, targets[:, None], np.ones((people, 1), dtype=bool), work, 1, trait_types=(trait_type,))
-        (scoring,), design = fitted.scoring, np.column_stack([np.ones(people), given])
-        assert scoring.store_rows.size
+        fitted, design = fit_with(name, given)
+        (scoring,) = fitted.scoring
         found.append((scoring.coefficients, design @ scoring.alpha, np.sum(np.square(design @ scoring.covariate_spread), axis=1), fitted.noise_variance))
     for plain, narrow in zip(*found, strict=True):
         np.testing.assert_allclose(narrow, plain, rtol=0, atol=1e-4 * np.max(np.abs(plain)))
+
+
+@pytest.mark.parametrize("unit", [1e-3, 1.0, 1e3])
+def test_a_measured_trait_s_covariate_that_hardly_varies_is_worth_what_it_is_in_another_unit(tmp_path: Path, unit: float) -> None:
+    """The two covariates span the same (``test_column_space``), but one rounding that decides a step otherwise shifts all later random numbers: the fits are two draws of one posterior. What
+    they predict lies apart by the error that their chains state, and a fit that has lost the covariate lies further away."""
+    codes, targets, covariate, fit_with = _with_a_covariate(tmp_path, TraitType.QUANTITATIVE, unit)
+    plain_design = np.column_stack([np.ones(covariate.size), covariate])
+    of_covariates = plain_design @ np.linalg.lstsq(plain_design, targets, rcond=None)[0]
+    found = []
+    for name, given in (("plain", covariate), ("narrow", 7.0 + 1e-9 * covariate), ("lost", np.ones(covariate.size))):
+        fitted, design = fit_with(name, given)
+        (scoring,), (noise,), (error,) = fitted.scoring, fitted.noise_variance, fitted.certificate.chains_error
+        own = codes[scoring.store_rows]
+        predicted = scoring.coefficients @ ((own - own.mean(axis=1, keepdims=True)) / scoring.signed_scales[:, None]) + design @ scoring.alpha
+        # What is left of the score beside the covariates is the prediction less theirs, and the chains' error is a share of its square.
+        found.append((predicted, error * np.sum(np.square(predicted - of_covariates)), noise))
+    (plain, error, noise), (narrow, other_error, other_noise), (lost, _error, more_noise) = found
+    assert np.sum(np.square(narrow - plain)) < 9.0 * (error + other_error) < np.sum(np.square(lost - plain))
+    # The 32 chains know the noise to about a fifth each. Without the covariate it is twice as large.
+    assert other_noise == pytest.approx(noise, rel=0.2) and more_noise > 1.2 * noise
 
 
 def _made(path: Path) -> Path:
