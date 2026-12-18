@@ -22,11 +22,11 @@ import tempfile
 
 try:
     from launcher.workspace import budget_guard, spend
-    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, begun_with, left_in, steps_of
+    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, begun_with, left_in, steps_of, unreleased
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
-    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, begun_with, left_in, steps_of
+    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, begun_with, left_in, steps_of, unreleased
 
 HERE = Path(__file__).resolve().parent
 LOCAL_SSD_GB = 375
@@ -288,6 +288,8 @@ def agreed(settings: dict, most_usd: float, config: dict) -> bool:
         print(left)
     print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}." if "fit" in steps and config else ""))
     if any(why[name] for name in shown if name == "phenotypes"):
+        if no := unreleased(config):
+            raise RoundError(no)
         print(f"Its database queries come on top, at most ${settings['QUERY_CAP_USD']} (QUERY_CAP_USD) in each attempt that still lacks tables. all-of-us queries says beforehand what they cost, free of charge.")
     # A step made again before the fit also ends the fit that read it, in a job that goes no further than that step.
     fits = [name for name in again if name.rpartition("/")[2] == "fit"] + lost
