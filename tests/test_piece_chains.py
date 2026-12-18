@@ -532,7 +532,7 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
 
     def launch(kernel, first, *arguments):
         if kernel is piece_chains.draw:
-            drawn.append(np.count_nonzero(first >= 0))  # the chains
+            drawn.append(first.shape[1])  # the chains
         return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
@@ -778,7 +778,7 @@ def _terms(density: np.ndarray, grid: np.ndarray, middle: float) -> tuple[np.nda
     laws[1, 0, : len(grid)] = grid
     terms, least = np.empty((1, len(visits._TERMS), nodes), dtype=np.float32), np.empty(1, dtype=np.float32)
     ones, nothing = np.ones(nodes, dtype=np.float32), np.zeros(1, dtype=np.float32)
-    visits._lay_out(np.array([middle], dtype=np.float32), np.zeros(1, dtype=np.uint8), laws[0], laws[1], ones, nothing, nothing, terms, least)
+    visits._lay_out(np.array([middle], dtype=np.float32), np.zeros(1, dtype=np.uint8), laws[0], laws[1], ones, nothing, nothing, None, terms, least, None)
     return terms, least
 
 
@@ -794,7 +794,7 @@ def _visited(terms: np.ndarray, pull: float, of_lane: np.ndarray, of_node: np.nd
     for first in range(0, members, visits.BLOCK):
         here = min(visits.BLOCK, members - first)
         visits._visit(
-            first, np.zeros((here, visits.BLOCK), dtype=single), laid, start, nothing, np.ones(members, dtype=single), lots, True, found.effect, found.node, nothing,
+            first, np.zeros((here, visits.BLOCK), dtype=single), laid, None, None, start, nothing, np.ones(members, dtype=single), lots, True, found.effect, found.node, nothing,
             np.zeros((members, 0), dtype=single), np.zeros(0, dtype=single), np.empty(nodes, dtype=single), np.empty(nodes, dtype=single), np.zeros(visits.BLOCK, dtype=single), np.empty(here, dtype=single),
             found.tally, found.seen,
         )
@@ -837,7 +837,7 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     effect, sums = np.zeros(1, dtype=np.float32), np.empty((len(SUMS) + 1, 1))
     visits._passes(
         np.zeros((1, 1), dtype=np.int16), np.zeros((1, visits.BLOCK), dtype=np.float32), np.zeros((1, 0), dtype=np.float32), 0, none[:0], none, np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
-        np.zeros(1), 1.0, one, none, one, np.full((1, 1), product, dtype=np.float32), 0, 1, passes, 5, effect, sums,
+        None, np.zeros(1), 1.0, one, none, one, np.full((1, 1), product, dtype=np.float32), 0, 1, passes, 5, effect, sums,
     )
     np.testing.assert_allclose(sums[SUMS.index("variance"), 0] / passes, density @ np.exp(grid), rtol=1e-5)
     np.testing.assert_allclose(sums[-1, 0] / passes, density @ rates, rtol=1e-5, atol=1e-5)
