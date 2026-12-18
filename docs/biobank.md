@@ -113,7 +113,7 @@ The values are taken as they are, so prepare them first:
 
     uv run all-of-us table my_ldl.tsv
 
-checks a table. It names the wrong lines, never a person or a value. A run checks its tables too, before it does anything else, and stops at a wrong one.
+checks a table. It names the wrong lines, never a person or a value, and says how many people count as people without a recorded sex. A run checks its tables too, before it does anything else, and stops at a wrong one.
 Its log says how many people with genotypes have a value: far fewer than you expect means that the IDs are written in another way. Nothing asks the
 health records for such a trait.
 

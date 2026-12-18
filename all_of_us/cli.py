@@ -10,11 +10,10 @@ import sys
 from all_of_us import mirror
 from all_of_us.across_runs import RunsApart, main_number
 from all_of_us.config import ARMS, workspace_bindings
-from all_of_us.phenotypes import read_own_table
+from all_of_us.phenotypes import own_table_in_words
 from all_of_us.pipeline import PART, memory_report, run_pipeline
 from all_of_us.query_cost import LimitedClient, cost_lines, sizes_of
 from all_of_us.run import STEP_NAMES, read_config
-from all_of_us.small_counts import reportable_count
 from all_of_us.traits import definitions_of
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
@@ -144,7 +143,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     if args.command == "table":
         try:
-            print(f"{args.table} is right: {reportable_count(len(read_own_table(args.table)))} people")
+            print(f"{args.table} is right: {own_table_in_words(args.table)}")
         except ValueError as error:
             raise SystemExit(f"table: {error}") from None
         return 0

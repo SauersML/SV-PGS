@@ -553,11 +553,11 @@ def test_a_table_of_ones_own_that_is_wrong_is_told_by_its_line_alone(workspace, 
 
 
 def test_a_table_of_ones_own_keeps_people_whose_sex_is_not_recorded(tmp_path, capsys) -> None:
-    rows = [("1", 2.5, 40, "male"), ("2", 1.5, 50, "female"), ("3", 0.5, 60, ""), ("4", 0.25, 70, "Prefer not to say")]
+    rows = [("1", 2.5, 40, "male"), ("2", 1.5, 50, "Female"), ("3", 0.5, 60, ""), ("4", 0.25, 70, "Prefer not to say")]
     write_own_table(Path(_own_table(tmp_path / "own.tsv", rows)["table"]), tmp_path / "made.tsv")
     made = read_table(tmp_path / "made.tsv")
     assert [(row["sex_at_birth_concept_id"], float(row["age_at_measurement_x_female"])) for row in made] == [("male", 0), ("female", 50), ("", 0), ("", 0)]
-    assert cli.main(["table", str(tmp_path / "own.tsv")]) == 0 and capsys.readouterr().out.endswith("own.tsv is right: 1-20 (suppressed) people\n")
+    assert cli.main(["table", str(tmp_path / "own.tsv")]) == 0 and capsys.readouterr().out.endswith("own.tsv is right: 1-20 (suppressed) people, 1-20 (suppressed) of them without a recorded sex\n")
 
 
 def test_a_run_with_only_tables_of_ones_own_asks_the_database_nothing(workspace, tmp_path, capsys) -> None:

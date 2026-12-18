@@ -215,7 +215,7 @@ def read_own_table(source: Path) -> list[tuple[Any, ...]]:
             if missing := [name for name in OWN_TABLE if name not in (rows.fieldnames or ())]:
                 raise ValueError(f"{source} lacks the columns {missing}; it needs {', '.join(OWN_TABLE)}, with tabs between them.")
             for row in rows:
-                person, sex = ((row[name] or "").strip() for name in ("research_id", "sex"))
+                person, sex = (row["research_id"] or "").strip(), (row["sex"] or "").strip().casefold()
                 value, age = (_number(row[name]) for name in ("value", "age"))
                 found = [what for what, so in (
                     ("no research ID", not person), ("a person who has a line above", person != "" and person in people), ("a value that is no number", not np.isfinite(value)),
@@ -239,6 +239,12 @@ def _number(text: str | None) -> float:
         return float(text or "")
     except ValueError:
         return np.nan
+
+
+def own_table_in_words(source: Path) -> str:
+    """How many people a user's own table has, and how many of them count as people without a recorded sex: all, if it writes sex in other words."""
+    people = read_own_table(source)
+    return f"{reportable_count(len(people))} people, {reportable_count(sum(not person[-1] for person in people))} of them without a recorded sex"
 
 
 def write_own_table(source: Path, table: Path) -> None:
