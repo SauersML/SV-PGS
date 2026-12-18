@@ -108,17 +108,17 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
 
 
 def rescaled(
-    moving: PieceChains, targets: Sequence[Any], noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float, float], float]], random: np.random.Generator,
+    moving: PieceChains, targets: Sequence[Any], noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
 ) -> None:
     """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it. ``beside``: the variances that the heritability is held against.
-    ``priors``: each chain's of its size beside such a variance (``size_prior``)."""
+    ``priors``: each chain's of its size (``size_prior``)."""
     _left, scores, products = moving.measured(targets)
 
     def density(chain: int) -> Callable[[float], float]:
         def at(log_factor: float) -> float:
             # The likelihood less that of the size as it is: with little noise both are so high that their difference would be lost in their last digits.
             grown = np.expm1(log_factor)
-            return grown * (products[chain] - (1.0 + 0.5 * grown) * scores[chain]) / noise[chain] + priors[chain](moving.sizes[chain] + 2.0 * log_factor, beside[chain])
+            return grown * (products[chain] - (1.0 + 0.5 * grown) * scores[chain]) / noise[chain] + priors[chain](moving.sizes[chain] + 2.0 * log_factor - np.log(beside[chain]))
 
         return at
 
@@ -182,7 +182,7 @@ def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = 0, stood
 
     def begun() -> _Beginning:
         trait, laws, of_law = starts.trait, starts.laws, np.repeat(np.arange(starts.count), CHAINS // starts.count)
-        priors = [size_prior(law_heritability(law, trait.own), trait.known) for law in laws]
+        priors = [size_prior(law_heritability(law, trait.own)) for law in laws]
         return _Beginning(
             chains=(lambda: starts.copied(CHAINS, PASSES)) if stood is None else (lambda: _moved_to(stood.effects, starts.copied(CHAINS, PASSES), trait)),
             noise=starts.noise[of_law] if stood is None else np.full(CHAINS, stood.noise), priors=[priors[law] for law in of_law],
@@ -204,7 +204,7 @@ class _Beginning(NamedTuple):
 
     chains: Callable[[], PieceChains]
     noise: F64Array
-    priors: Sequence[Callable[[float, float], float]]
+    priors: Sequence[Callable[[float], float]]
     expected: F64Array
 
 
@@ -255,7 +255,7 @@ class _Sampling:
             averages, self._moving = self._moving.last_averages(), None
             return _ended(trait, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes), explained), beginning.expected, draws)
 
-    def _walk(self, moving: PieceChains, targets: Sequence[Any], priors: Sequence[Callable[[float, float], float]], laws: int) -> None:
+    def _walk(self, moving: PieceChains, targets: Sequence[Any], priors: Sequence[Callable[[float], float]], laws: int) -> None:
         """All reads of the ``moving`` chains. ``targets``: the trait's target as they take it. ``priors``: each chain's prior of its size. As many chains have each of the ``laws``, one's after the other's."""
         trait, draws, random, burn, reads = self._trait, self._draws, self._random, self._burn, self._reads
         draw_count, chains, degrees = draws.shape[1], moving.model_count, float(trait.degrees)
@@ -272,7 +272,7 @@ class _Sampling:
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
                 drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=chains)
-                gain = [prior(size, new) - prior(size, old) for prior, size, new, old in zip(priors, moving.sizes, drawn, self._noise)]
+                gain = [prior(size - np.log(new)) - prior(size - np.log(old)) for prior, size, new, old in zip(priors, moving.sizes, drawn, self._noise)]
                 self._noise = np.where(np.log(random.random(chains)) < gain, drawn, self._noise)
             if read >= 0:
                 self._noises.append(self._noise)

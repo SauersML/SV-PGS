@@ -148,8 +148,8 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
     noise, random = np.repeat(problem["noise"], count), np.random.default_rng(3)
     chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=2, seed=5)
 
-    def prior(size: float, beside: float) -> float:
-        return -0.5 * ((size - np.log(beside) - 1.0) / 1.2) ** 2
+    def prior(size: float) -> float:
+        return -0.5 * ((size - 1.0) / 1.2) ** 2
 
     sizes = []
     for turn in range(3_100):
@@ -161,7 +161,7 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
             sizes.append(chains.sizes.copy())
     places = np.linspace(-6.0, 8.0, 57)
     exactly = [exact(problem | {"log_scale": problem["log_scale"] + place}) for place in places]
-    weight = np.array([evidence + prior(place, problem["noise"][0]) for place, (evidence, _moments) in zip(places, exactly)])
+    weight = np.array([evidence + prior(place - np.log(problem["noise"][0])) for place, (evidence, _moments) in zip(places, exactly)])
     weight = np.exp(weight - np.logaddexp.reduce(weight))
     of, own = dict(zip(SUMS, np.moveaxis(chains.averages(), 1, 0))), np.mean(sizes, axis=0)
     found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"], "size": own[:, None]}
@@ -189,10 +189,10 @@ def test_the_overall_size_is_drawn_where_the_effects_are_next_to_nothing() -> No
     # What they explain is then a share of 1e-18 of the trait, or less.
     chains.resize(np.full(count, 1e-9), target)
 
-    def prior(size: float, beside: float) -> float:
+    def prior(size: float) -> float:
         asked.append(size)
         assert len(asked) < 10_000, "it doesn't end"
-        return -0.5 * ((size - np.log(beside)) / 40.0) ** 2
+        return -0.5 * (size / 40.0) ** 2
 
     rescaled(chains, target, noise, noise, [prior] * count, np.random.default_rng(3))
     assert np.isfinite(chains.sizes).all() and np.isfinite(chains.effect).all()
@@ -213,7 +213,7 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
     chains, target, taken = 4_000, np.array([0.6, 0.8]), []
     # The effects explain the whole trait, so the best factor is 1.
     moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.ones(chains), np.ones(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
-    rescaled(moving, [target], np.full(chains, 1e-24), np.ones(chains), [lambda _size, _beside: 0.0] * chains, np.random.default_rng(3))
+    rescaled(moving, [target], np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
     # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
     moves = (taken[0] - 1.0) / 1e-12
     assert abs(moves.mean()) < 0.06 and abs(np.mean(np.square(moves)) - 2.0 / 3.0) < 0.06

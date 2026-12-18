@@ -14,10 +14,9 @@ from pathlib import Path
 
 import numpy as np
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
-from sv_pgs.covariates import covariate_basis
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel, ScoringPlan, score_genetic
@@ -69,20 +68,6 @@ def parts_of(scores: Sequence[PublishedScore], store: DosageStore, people: I64Ar
             raise InputError(f"the published score {name} is the same for everybody here, so it says nothing about anybody")
         parts.append(PublishedPart(name=name, rows=rows, effects=effects / unit, means=means, scales=scales, above=above / unit, values=(own - above) / unit))
     return parts
-
-
-def explained(count: int, covariates: F64Array, columns: BoolArray, targets: F64Array, training: BoolArray) -> F64Array:
-    """The variance of each trait [models] that ``count`` scores explain beyond its other covariates among the people it is fitted on. They are the last of the ``covariates`` [people, 1 + k], the
-    intercept first, of which each model has its ``columns`` [models, k]. A measured trait's heritability counts it (``Trait.known``). A yes/no trait's is that of its zeros and ones, not the one on the
-    log odds that its heritability would count."""
-    found = np.empty(len(columns))
-    for model, own in enumerate(columns):
-        people = training[:, model]
-        values, beside = targets[people, model].astype(np.float64), covariates[people][:, np.concatenate([[True], own])]
-        values -= values.mean()
-        whole, others = (float(np.sum(np.square(covariate_basis(some).columns.T @ values / values.size))) for some in (beside, beside[:, :-count]))
-        found[model] = max(whole - others, 0.0)
-    return found
 
 
 def with_published(scoring: Sequence[ScoringModel], parts: Sequence[PublishedPart], terms: Mapping[str, np.ndarray], folder: Path) -> tuple[tuple[ScoringModel, ...], Mapping[str, np.ndarray]]:
