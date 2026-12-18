@@ -32,7 +32,11 @@ records without genotypes, in it. Such a store names its people as the files do.
 The annotation `quality` is special: it states how well the record is imputed, as the squared correlation r² of its dosage
 with the true genotype (Beagle's DR2, GLIMPSE2's INFO). Without it every record counts as measured exactly.
 
-## What each variant does: `sv-pgs annotate`
+## What each variant does
+
+A fit adds the columns `gene_change`, `coding_share`, `gene_tolerance`, `log_tss_distance`, `promoters` and `enhancers` below by itself where the store's files are of
+genome build GRCh38, from a table that comes with the package (`sv_pgs.known_genes`). They are in memory only, and one that the store has already stays. The store keeps no bases,
+so one replaced base of a coding sequence is a `coding base` there, whether or not it changes the protein.
 
 ```
 sv-pgs annotate store tables
@@ -48,7 +52,7 @@ those that it changes, an insertion by the two bases that it comes between, and 
 
 | | |
 |---|---|
-| `gene_change` | what happens to a gene, the last that applies: `outside exons`, `untranslated`, `synonymous`, `amino acids`, `part doubled`, `copy added`, `copy lost` |
+| `gene_change` | what happens to a gene, the last that applies: `outside exons`, `untranslated`, `synonymous`, `coding base`, `amino acids`, `part doubled`, `copy added`, `copy lost` |
 | `coding_share` | log(1 + the share of a gene's coding sequence that is removed, doubled, changed or no longer read, summed over genes) |
 | `gene_tolerance` | how well the gene tolerates losing a copy (gnomAD's LOEUF; low means badly): the least tolerant gene changed, or else the gene with the nearest start |
 | `log_tss_distance` | log(1 + bases to the nearest start of a protein-coding gene), 0 for an SV that contains one |

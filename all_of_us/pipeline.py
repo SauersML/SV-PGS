@@ -60,6 +60,7 @@ from all_of_us.samples import samples_inputs, samples_step
 from all_of_us.score import score_step
 from all_of_us.store import NO_CALL_FILL, store_inputs, store_step
 from all_of_us.traits import phenotype_inputs, phenotypes_step
+from sv_pgs import known_genes
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.finished import RECORD, bytes_digest, sync
 from sv_pgs.progress import timing
@@ -237,6 +238,7 @@ _STEPS = (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
         *(() if config.mode_orders is None else (("mode_search", config.mode_orders),)),
+        bytes_digest(known_genes.FILE),  # the package's table of genes, which the fit reads and no config names
     ), fit_step, if_finished=_refit_cost, ready=fit_ready),
     Step("score", ("cohort", "fit"), lambda config: None, score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
