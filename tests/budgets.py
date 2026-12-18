@@ -1,4 +1,5 @@
 """Compute budgets of a stated size, as detection would return them for a machine that has it."""
+import sys
 from dataclasses import replace
 
 from sv_pgs.compute_budget import ComputeBudget
@@ -22,3 +23,10 @@ def detected_cards(device_count: int):
         budget, device_ids=budget.device_ids[:device_count], device_names=budget.device_names[:device_count],
         device_bytes=budget.device_bytes[:device_count],
     )
+
+
+def cards_pay_at_any_size(monkeypatch) -> None:
+    """Measured traits go to the cards that a budget has, however little there is to fit."""
+    from sv_pgs import stage2_wiring
+
+    monkeypatch.setattr(stage2_wiring, "CARD_PAYS", stage2_wiring.Amount(traits=1, people=1, records=1, processors=sys.maxsize))
