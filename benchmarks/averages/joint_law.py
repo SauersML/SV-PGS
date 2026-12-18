@@ -1,6 +1,6 @@
 """A trait's effects and the numbers of their law drawn in turn in one chain, so that the effects' means are over all laws that the data allow, each as often as they allow it.
 
-    python -m benchmarks.averages.joint_law COHORT OUT TRAIT... [--rounds 300] [--chains 16] [--acting 0.0013]
+    python -m benchmarks.averages.joint_law COHORT OUT TRAIT... [--rounds 300] [--chains 16] [--acting 0.0013] [--one LAWS]
 
 ``learn_law`` finds one law, and takes how far others are allowed from a quadratic of the log evidence. In a small study that is no quadratic: more variance than the data have is soon ruled out, and less
 of it hardly ever. Here nothing is taken from it. The law and its prior are ``sv_pgs.effect_law``'s, the draws of the effects ``learn_law.sampled``'s, and the target is the exact posterior of both
@@ -8,12 +8,15 @@ together but for the noise, which is what the effects leave of the trait.
 
 A round draws all effects a few times with the law held, and then the law with the effects held:
 
-- the numbers, along the axes of what the effects say of them on the way (fixed before anything is kept),
-- each column's prior width given its two numbers, and once more together with them, which takes a column in one step to where it doesn't matter,
+- all numbers at once, along their slope and scattered as the effects and the columns' prior widths let them (what the effects say is measured on the way and fixed before anything is kept),
+- each column's prior width given its two numbers, and one column's together with them, which takes it in one step to where it doesn't matter,
 - the share of the columns that matter,
 - in a measured trait the overall size of all effects together with both of the law's variances.
 
-The first third of the rounds counts for nothing. Every second chain starts from ``wide``, the others from ``few``, and the r2 of each half stands beside that of both."""
+The first third of the rounds counts for nothing. Every second chain starts from ``wide``, the others from ``few``, and the r2 of each half stands beside that of both.
+
+``inside``: the share of the people outside the fit whose genetic value lies in the 95 % interval of their score, from whole states of the chains. ``--one`` holds each trait's law at the one that
+``learn_law`` left in the folder LAWS from ``few``: what one law gives with the same draws of the effects."""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from scipy.stats import t as student
 
 from benchmarks.averages.learn_law import Products, columns_of, each, swept
 from benchmarks.averages.same_people import noiseless
@@ -34,8 +38,12 @@ from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors
 
 SWEEPS = 5
-STEP = 2.4
-"""Of a random walk along one axis, in the axis' own standard deviations."""
+STEPS = (1.2, 0.4)
+"""The scatter of a step of all numbers, over what the effects and the prior leave them: about the best where that is all there is to know, and a small one for where it isn't."""
+STATES = 8
+"""How many whole states each chain leaves for the intervals, evenly over the rounds that count."""
+FADES = 0.95
+"""What a round's information counts of what it did one round later: the first rounds of a far start say nothing about where the chain ends."""
 SIZES = (0.02, 0.1, 0.5)
 """The scatter of the steps in the log of the effects' overall size, small and large in turn."""
 
@@ -86,53 +94,66 @@ class LawChain:
         self.count = columns.shape[1]
         self.width, self.share = np.full(self.count, WIDTHS.size // 2), 0.5
         """Each column's place in ``WIDTHS``, and the share of the columns that matter."""
-        self.seen, self.times = np.zeros((first.size, first.size)), 0
-        self.axes: np.ndarray | None = None
+        self.seen, self.times = np.zeros((first.size, first.size)), 0.0
+        """The sum of the information that the effects had about the numbers, and of how many rounds, older ones for less."""
         self.taken, self.tried = 0, 0
 
-    def density(self, numbers: np.ndarray, square: np.ndarray, slopes: np.ndarray | None = None) -> float:
-        slopes = np.empty((4, square.size)) if slopes is None else slopes
-        return said_of(square, numbers[0] + self.columns @ numbers[4 : 4 + self.count], self.base + self.columns @ numbers[4 + self.count :], numbers[1], np.exp(numbers[2]), numbers[3], slopes)
+    def density(self, numbers: np.ndarray, square: np.ndarray) -> tuple[float, np.ndarray]:
+        """The log density of the effects, and each record's slope of it [4, records]."""
+        slopes = np.empty((4, square.size))
+        return said_of(square, numbers[0] + self.columns @ numbers[4 : 4 + self.count], self.base + self.columns @ numbers[4 + self.count :], numbers[1], np.exp(numbers[2]), numbers[3], slopes), slopes
 
     def prior(self, numbers: np.ndarray, width: np.ndarray) -> float:
         """Of the numbers at the columns' ``width``, up to what changes with neither."""
         pairs = np.square(numbers[4:].reshape(2, -1)).sum(axis=0)
         return float(-0.5 * np.square((numbers[:4] - self.centre[:4]) / PRIOR_SPREAD).sum() - (0.5 * pairs / np.square(WIDTHS[width]) + 2.0 * np.log(WIDTHS[width])).sum())
 
+    def precision(self) -> np.ndarray:
+        """Of the numbers' prior at the columns' widths."""
+        return np.concatenate([PRIOR_SPREAD, np.tile(WIDTHS[self.width], 2)]) ** -2.0
+
+    def pull(self, numbers: np.ndarray, slopes: np.ndarray) -> np.ndarray:
+        """The slope of the log posterior given the effects."""
+        data = np.concatenate([slopes.sum(axis=1), slopes[0] @ self.columns, (slopes[1] + slopes[3]) @ self.columns])
+        return data - self.precision() * (numbers - self.centre)
+
     def chances(self) -> np.ndarray:
         """The log prior chance of each width."""
         return np.log(np.concatenate([[1.0 - self.share], self.share * MATTERS]))
 
-    def learn_axes(self, square: np.ndarray) -> None:
-        """The axes of the numbers given the effects, from the records' slopes at the laws so far. Not called any more once something is kept."""
-        slopes = np.empty((4, square.size))
-        self.density(self.numbers, square, slopes)
+    def look(self, square: np.ndarray) -> None:
+        """Takes the effects' information about the numbers from the records' slopes at this law. Not called any more once something is kept."""
+        _density, slopes = self.density(self.numbers, square)
         every = np.column_stack([slopes.T, slopes[0][:, None] * self.columns, (slopes[1] + slopes[3])[:, None] * self.columns])
-        self.seen, self.times = self.seen + every.T @ every, self.times + 1
-        spread = np.concatenate([PRIOR_SPREAD, np.full(2 * self.count, 1.0)])
-        values, vectors = np.linalg.eigh(self.seen / self.times + np.diag(spread**-2.0))
-        self.axes = vectors / np.sqrt(values)
+        self.seen, self.times = FADES * self.seen + every.T @ every, FADES * self.times + 1.0
 
     def move(self, square: np.ndarray) -> None:
-        rng, here = self.rng, self.density(self.numbers, square)
-        before = self.prior(self.numbers, self.width)
-        for axis in rng.permutation(self.axes.shape[1]):
-            there = self.numbers + STEP * rng.standard_normal() * self.axes[:, axis]
-            found, prior = self.density(there, square), self.prior(there, self.width)
+        rng, whole = self.rng, self.seen / self.times + np.diag(self.precision())
+        root = np.linalg.cholesky(whole)
+        here, slopes = self.density(self.numbers, square)
+        pull = self.pull(self.numbers, slopes)
+        for scatter in STEPS:
+            along = 0.5 * scatter**2 * np.linalg.solve(whole, pull)
+            step = along + scatter * np.linalg.solve(root.T, rng.standard_normal(pull.size))
+            there = self.numbers + step
+            found, slopes = self.density(there, square)
+            its_pull = self.pull(there, slopes)
+            back = -step - 0.5 * scatter**2 * np.linalg.solve(whole, its_pull)
+            gain = found - here + self.prior(there, self.width) - self.prior(self.numbers, self.width)
+            gain += 0.5 * float((step - along) @ whole @ (step - along) - back @ whole @ back) / scatter**2
             self.tried += 1
-            if np.log(rng.random()) < found + prior - here - before:
-                self.numbers, here, before, self.taken = there, found, prior, self.taken + 1
-        for column in rng.permutation(self.count):
-            pair, chances = [4 + column, 4 + self.count + column], self.chances()
-            log = chances - 0.5 * np.square(self.numbers[pair]).sum() / np.square(WIDTHS) - 2.0 * np.log(WIDTHS)
+            if np.log(rng.random()) < gain:
+                self.numbers, here, pull, self.taken = there, found, its_pull, self.taken + 1
+        chances = self.chances()
+        for column in range(self.count):
+            log = chances - 0.5 * np.square(self.numbers[[4 + column, 4 + self.count + column]]).sum() / np.square(WIDTHS) - 2.0 * np.log(WIDTHS)
             reach = np.cumsum(np.exp(log - log.max()))
             self.width[column] = min(int(np.searchsorted(reach, rng.random() * reach[-1])), WIDTHS.size - 1)
-            # The pair in units of its width stays, so that its own prior does: what counts are the effects and the width's chance.
-            to, there = int(rng.integers(WIDTHS.size)), self.numbers.copy()
-            there[pair] *= WIDTHS[to] / WIDTHS[self.width[column]]
-            found = self.density(there, square)
-            if np.log(rng.random()) < found - here + chances[to] - chances[self.width[column]]:
-                self.numbers, here, self.width[column] = there, found, to
+        # The pair in units of its width stays, so that its own prior does: what counts are the effects and the width's chance.
+        column, to, there = int(rng.integers(self.count)), int(rng.integers(WIDTHS.size)), self.numbers.copy()
+        there[[4 + column, 4 + self.count + column]] *= WIDTHS[to] / WIDTHS[self.width[column]]
+        if np.log(rng.random()) < self.density(there, square)[0] - here + chances[to] - chances[self.width[column]]:
+            self.numbers, self.width[column] = there, to
         mattering = int((self.width > 0).sum())
         self.share = float(np.clip(rng.beta(1.0 + mattering, 1.0 + self.count - mattering), 1e-9, 1.0 - 1e-9))
 
@@ -149,14 +170,16 @@ class LawChain:
         return float(whole)
 
 
-def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, seed: int, acting: float = ACTING) -> dict:
-    """The effects' means per code over the last two thirds of the rounds, and the laws there: ``draws`` [rounds, numbers] and ``matters`` [columns]."""
+def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, seed: int, acting: float = ACTING, one: np.ndarray | None = None) -> dict:
+    """The effects' means per code over the last two thirds of the rounds, ``STATES`` of their draws, and the laws there: ``draws`` [rounds, numbers] and ``matters`` [columns]. With the numbers of ``one``
+    law that one is held."""
     count, measured = len(products.gram), type(products) is Products
     update = Update(name, products.level(), columns.shape[1], len(products.stretches), seed, acting)
     varies = np.flatnonzero(np.diag(products.gram) > 0.0)
-    law = LawChain(update.numbers, update.centre, np.ascontiguousarray(columns[varies]), np.ascontiguousarray(base[varies]), np.random.default_rng(seed))
+    law = LawChain(update.numbers if one is None else one, update.centre, np.ascontiguousarray(columns[varies]), np.ascontiguousarray(base[varies]), np.random.default_rng(seed))
     effect, explained, borders, burn = np.zeros(count), np.zeros(len(products.stretches)), [rows[0] for rows in products.stretches], rounds // 3
-    total, early, draws, matters = np.zeros(count), np.zeros(count), [], np.zeros(columns.shape[1])
+    total, early, draws, matters, states = np.zeros(count), np.zeros(count), [], np.zeros(columns.shape[1]), []
+    chosen = set(np.linspace(rounds - 1, burn, STATES).astype(int).tolist())
     for turn in range(rounds):
         if turn in (burn // 5, burn) and not measured:
             products, effect = products.about(early / max(burn // 5 if turn < burn else burn - burn // 5, 1), effect)
@@ -165,13 +188,16 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
         if measured:
             shared = products.gram @ effect.astype(np.float32)
             noise = products.noise(np.array([effect @ (2.0 * products.scores - shared)]))
-            factor = law.size(float(effect @ products.scores) / noise, float(effect @ shared) / noise)
+            factor = law.size(float(effect @ products.scores) / noise, float(effect @ shared) / noise) if one is None else 1.0
             effect *= factor
             explained = np.add.reduceat(effect * (2.0 * products.scores - factor * shared), borders)
-        square = np.square(effect[varies]) * np.exp(-products.per_deviation()[varies])
-        if turn < burn:
-            law.learn_axes(square)
-        law.move(square)
+        if one is None:
+            square = np.square(effect[varies]) * np.exp(-products.per_deviation()[varies])
+            if turn < burn:
+                law.look(square)
+            law.move(square)
+        if turn in chosen:
+            states.append(products.per_code(effect).astype(np.float32))
         if turn >= burn:
             total += products.per_code(means)
             draws.append(law.numbers.copy())
@@ -179,25 +205,32 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
         else:
             early += products.per_code(means)
     kept = rounds - burn
-    return {"mean": total / kept, "draws": np.array(draws), "matters": matters / kept, "taken": law.taken / law.tried, "noise": products.noise(explained)}
+    return {"mean": total / kept, "states": np.array(states), "draws": np.array(draws), "matters": matters / kept, "taken": law.taken / max(law.tried, 1), "noise": products.noise(explained)}
 
 
 def apart(draws: np.ndarray) -> np.ndarray:
     """Of each number [chains, rounds, numbers]: how much wider all chains together are than each of them alone. 1 where they have been everywhere."""
     within = draws.var(axis=1).mean(axis=0)
-    return np.sqrt(1.0 + draws.mean(axis=1).var(axis=0, ddof=1) / within)
+    return np.sqrt(1.0 + draws.mean(axis=1).var(axis=0, ddof=1) / np.maximum(within, 1e-300))
+
+
+def inside(scores: np.ndarray, truth: np.ndarray) -> float:
+    """The share of the people whose ``truth`` lies in the 95 % interval of their score, from draws of it [draws, people]: Student's, for the scatter comes from as many draws."""
+    count = len(scores)
+    reach = student.ppf(0.975, count - 1) * np.sqrt(1.0 + 1.0 / count) * scores.std(axis=0, ddof=1)
+    return float((np.abs(truth - scores.mean(axis=0)) <= reach).mean())
 
 
 def together(found: Iterable[dict]) -> dict:
     found = list(found)
     draws = np.stack([own["draws"] for own in found])
-    return {"means": np.stack([own["mean"] for own in found]), "apart": apart(draws), "draws": draws.reshape(-1, draws.shape[2]), "matters": np.mean([own["matters"] for own in found], axis=0),
+    return {"means": np.stack([own["mean"] for own in found]), "states": np.concatenate([own["states"] for own in found]), "apart": apart(draws), "draws": draws.reshape(-1, draws.shape[2]), "matters": np.mean([own["matters"] for own in found], axis=0),
             "taken": float(np.mean([own["taken"] for own in found])), "noise": float(np.mean([own["noise"] for own in found]))}
 
 
-def joint(products: Products, columns: np.ndarray | OwnColumns, base: np.ndarray, rounds: int, chains: int, pool: ThreadPoolExecutor, acting: float = ACTING, seed: int = 11) -> dict:
+def joint(products: Products, columns: np.ndarray | OwnColumns, base: np.ndarray, rounds: int, chains: int, pool: ThreadPoolExecutor, acting: float = ACTING, seed: int = 11, one: np.ndarray | None = None) -> dict:
     whole = np.ascontiguousarray(columns[:])
-    return together(pool.map(lambda at: chain(products, whole, base, ("few", "wide")[at % 2], rounds, seed + 1_000_000 * (at + 1), acting), range(chains)))
+    return together(pool.map(lambda at: chain(products, whole, base, ("few", "wide")[at % 2], rounds, seed + 1_000_000 * (at + 1), acting, one), range(chains)))
 
 
 def main() -> None:
@@ -210,6 +243,7 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=300)
     parser.add_argument("--chains", type=int, default=16)
     parser.add_argument("--acting", type=float, default=ACTING, help="the prior's middle for the share of records that act")
+    parser.add_argument("--one", type=Path, help="a folder of learned laws, TRAIT.few.npz, each held")
     given = parser.parse_args()
     given.out.mkdir(parents=True, exist_ok=True)
     records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
@@ -221,17 +255,18 @@ def main() -> None:
             began, trait = time.perf_counter(), Trait(given.cohort, name)
             people = int(trait.training.sum())
             products = Products.of(gram, scores[name], trait.variance * people, people, 1) if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading)
-            found = joint(products, columns, base, given.rounds, given.chains, pool, given.acting)
+            found = joint(products, columns, base, given.rounds, given.chains, pool, given.acting, one=np.load(given.one / f"{name}.few.npz")["numbers"] if given.one else None)
             each_one = np.stack([score_beyond(trait.covariates, one) for one in found["means"].astype(np.float32) @ held])
+            drawn = np.stack([score_beyond(trait.covariates, one) for one in found["states"] @ held])
             shares = np.exp(-np.logaddexp(0.0, -found["draws"][:, 0]))
             numbers = {word: [round(float(value), 2) for value in (own.mean(), *np.quantile(own, [0.025, 0.975]))] for word, own in zip(TRAIT, found["draws"].T)}
             of_columns = {word: {"factor": np.round(interval + FREQUENCY_SLOPE[0], 3).tolist() if word == "frequency" else [float(f"{value:.3g}") for value in np.exp(interval)], "matters": round(float(chance), 2)}
                           for word, interval, chance in zip(design.names, factors(found).T, found["matters"])}
             np.savez(given.out / f"{name}.npz", mean=found["means"].mean(axis=0), means=found["means"].astype(np.float32), draws=found["draws"], matters=found["matters"], names=np.array(design.names), commit=commit())
-            print("JOINT", name, json.dumps({
+            print("ONE" if given.one else "JOINT", name, json.dumps({
                 "commit": commit(), "rounds": given.rounds, "chains": given.chains, "r2": round(trait.judged(found["means"].mean(axis=0).astype(np.float32) @ held)[0], 5),
                 "from few, from wide": [round(trait.judged(found["means"][first::2].mean(axis=0).astype(np.float32) @ held)[0], 5) for first in range(2)],
-                "endless": round(noiseless(each_one, trait.truth), 5) if trait.truth.any() else None, "varies": round(float(each_one.mean(axis=0).var()) / trait.variance, 6),
+                "endless": round(noiseless(each_one, trait.truth), 5) if trait.truth.any() else None, "inside": round(inside(drawn, trait.truth), 4), "varies": round(float(each_one.mean(axis=0).var()) / trait.variance, 6),
                 "acting": [float(f"{value * len(gram):.3g}") for value in (shares.mean(), *np.quantile(shares, [0.025, 0.975]))], **numbers, **of_columns,
                 "apart": np.round(found["apart"], 2).tolist(), "taken": round(found["taken"], 2), "noise": round(found["noise"], 5), "seconds": round(time.perf_counter() - began, 1),
             }), flush=True)
