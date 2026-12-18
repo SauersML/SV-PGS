@@ -525,7 +525,7 @@ class _LawRecords:
         """``members``: the store rows of the group's records."""
         rows = np.asarray(statistics.active_rows, dtype=np.int64)
         places = np.searchsorted(members, rows)
-        columns, scale = law.at(places, _dosage_variance(statistics, codes_per_unit))
+        columns, scale = law.at(places, _dosage_variance(statistics, codes_per_unit), statistics.sample_count)
         scale[places] += np.log(statistics.diagonal)[statistics.ties.group]
         return cls(statistics, places, columns, scale, named_digest({"rows": rows, "law": law.digest, "frequency": columns.frequency, "scale": scale}))
 
@@ -543,7 +543,7 @@ def _law_columns(store: DosageStore, group: GenotypeSufficientStatistics, log_re
     classes, class_index = np.unique(table.variant_class[rows], return_inverse=True)
     labels = [VARIANT_CLASSES[int(code)].value for code in classes]
     law = LawColumns.of(
-        _dosage_variance(group, table.codes_per_unit), log_reliability[rows], structural_records(labels, class_index, lengths), lengths, small_kinds(labels, class_index, lengths),
+        _dosage_variance(group, table.codes_per_unit), group.sample_count, log_reliability[rows], structural_records(labels, class_index, lengths), lengths, small_kinds(labels, class_index, lengths),
         annotations if annotated_prior else {}, table.annotation_legends,
     )
     log(f"stage2 wiring: the law of a trait's effects has {len(law.names)} columns: {', '.join(law.names)}")
