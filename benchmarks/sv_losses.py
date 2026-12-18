@@ -63,16 +63,26 @@ REACHED = {"measured": 0.19, "20% cases": 0.05, "5% cases": 0.024, "1% cases": 0
 """About the r2 of a whole genome's score under the true law, calculated for small effects everywhere, 1,200 effective records in 35 Mb."""
 
 
-def learning(signal: float, reached: float) -> float:
-    """The r2 that a trait loses by learning its law from its own data: d numbers cost d / signal, and no trait loses more than half of the r2 that the true law reaches. Provisional: 19.75 was fitted to
-    measured traits of 10,000 to 1,000,000 records before the learning step of 591f4350, with a guessed error for the largest. Two results after that step give nearly the same, 21, with large errors."""
-    return 1.0 / (2.0 / reached + signal / 19.75)
+OF_SVS = 0.4001 / 0.3466
+"""What the true law reaches in the SVs' part of the genetic value over what it reaches in all of it, in eight measured traits."""
+
+
+def learning(signal: float, reached: float, numbers: float) -> float:
+    """The r2 that a trait loses by learning its law from its own data: ``numbers`` learned from the data cost numbers / signal, and no trait loses more than half of the r2 that the true law reaches."""
+    return 1.0 / (2.0 / reached + signal / numbers)
 
 
 def learned_alone() -> dict[str, Gain]:
-    """Eight measured traits with a signal of 809 and an r2 of .347 under the true law lost .0501 (.0221) of the SVs' part of r2 when each learned its law alone. The SVs' part is taken to fall like the whole
-    score, as ``learning`` says. It did at least that when the eight learned one law together."""
-    return {kind: tuple(SHARE * found * learning(signal(kind), REACHED[kind]) / learning(809.0, 0.347) for found in (0.0501, 0.0221)) for kind in KINDS}
+    """Eight measured traits with a signal of 809 lost .0501 (.0221) of the .4001 that the true law reaches in the SVs' part, when each learned its law alone. That is ``learning`` with 54 numbers. With the signal
+    of all eight it says .008, and learning one law together lost .0022 (.0023), so the loss may fall faster than this."""
+    numbers = 809.0 / (1.0 / 0.0501 - 2.0 / 0.4001)
+    return {kind: (SHARE * learning(signal(kind), OF_SVS * REACHED[kind], numbers), 0.0) for kind in KINDS}
+
+
+def learned_alone_by_all() -> dict[str, Gain]:
+    """What the whole score loses, all variants. Provisional: 19.75 numbers were fitted to measured traits of 10,000 to 1,000,000 records before the learning step of 591f4350, with a guessed error for the
+    largest. Two results after that step give nearly the same, 21, with large errors."""
+    return {kind: (learning(signal(kind), REACHED[kind], 19.75), 0.0) for kind in KINDS}
 
 
 FAMILY = 0.2, 0.11, 0.062, 0.034, 0.019, 0.011, 0.0058, 0.0032, 0.0018, 0.001
@@ -212,7 +222,7 @@ def x_chromosome() -> dict[str, Gain]:
 
 
 CALCULATED: dict[str, Callable[[], dict[str, Gain]]] = {
-    function.__name__: function for function in (same_gene, related_traits, related_a_tenth, learned_alone, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
+    function.__name__: function for function in (same_gene, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
 }
 MAIN = "yes", "in part", "no", "nothing to do"
 
@@ -257,6 +267,7 @@ def tables(folder: Path) -> dict[str, str]:
     """``losses.tsv`` and the page with its table."""
     found = ranked(folder)
     lines = ["| | Place | What is lost | Measured trait | 20% cases | 5% cases | 1% cases | On main | Next |", "|---|---|---|---|---|---|---|---|---|"]
+    lines.append(f"| | *What SVs bring under the true law, each trait by itself* | | {' | '.join(cell(SHARE * OF_SVS * REACHED[kind], None) for kind in KINDS)} | | |")
     lines += [f"| {row['rank']} | {row['place']} | {row['what is lost']} | {' | '.join(cell(row[kind], row[f'{kind} se']) for kind in KINDS)} | {row['on main']} | {row['next']} |" for row in found]
     page = (folder / "README.md").read_text(encoding="utf-8")
     return {
