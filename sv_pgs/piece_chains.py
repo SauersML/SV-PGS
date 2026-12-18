@@ -28,7 +28,7 @@ from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
 from sv_pgs.host_kernels import all_workers, launch, whole_team
 from sv_pgs.memory_broker import HOST, begin, current_broker
-from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _seen, _tables, genotypes_at, shares_of
+from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _seen, _tables, genotypes_at, make_ready, shares_of
 from sv_pgs.progress import timing
 from sv_pgs.shared_rows import PEOPLE, SharedRows, handed_over
 from sv_pgs.side_by_side import BlockWork, looking
@@ -178,6 +178,7 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
     sets = [own[0]._set_of(own) for own in _alike([chains for chains, *_rest in wanted])]
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
+        make_ready([asked for own in sets for asked in own.coming(start, tile)])
         # All sets are at a piece before the next one comes, so what is kept of a piece is needed in one go.
         for _numbers in zip_longest(*(own.through(start, tile) for own in sets)):
             pass
@@ -345,9 +346,16 @@ class _OneSet:
         self._helper = ThreadPoolExecutor(1, thread_name_prefix="next-piece")
         begin(self._helper, int).result()  # so that it is there before a piece moves: a machine may have no room for one more thread
 
+    def coming(self, start: int, tile: Any) -> list[tuple[_Tables, int]]:
+        """The next block, whose first column is ``start``, is the one to go ``through`` now. What has to be ready before: some tables and a piece."""
+        self._block, = {fit._of_block() for fit in self._fits}
+        for number in self._block:
+            self._fits[0]._there(number, start, tile)
+        return [(own.tables, number) for fit in self._fits for own in fit.weighed for whole in [own.tables.coming(self._block)] for number in self._block if whole or number in fit._moving]
+
     def through(self, start: int, tile: Any) -> Iterator[int]:
-        """The next block, whose first column is ``start``, piece by piece: the number of each, moved or not, when it is done."""
-        for number, *_same in zip(*(fit._of_block() for fit in self._fits), strict=True):
+        """The block that is ``coming``, piece by piece: the number of each, moved or not, when it is done."""
+        for number in self._block:
             if number in self._movers:
                 self._sweep_those(self._movers[number], number, start, tile)
             yield number
@@ -627,11 +635,12 @@ class PieceChains:
         self._under_way, self._midway = carried, None
 
     def looks_at(self, number: int) -> np.ndarray | None:
-        """The columns of block ``number`` that this read's pieces have, None where all of them move (``BlockWork``)."""
-        if len(self._moving) == len(self._pieces.bounds) - 1:
-            return None
+        """The columns of block ``number`` that this read's pieces have, None where all of them move or get their tables (``BlockWork``)."""
         first = sum(self._pieces.of_block[:number])
-        here = [piece for piece in range(first, first + self._pieces.of_block[number]) if piece in self._moving]
+        block = range(first, first + self._pieces.of_block[number])
+        if len(self._moving) == len(self._pieces.bounds) - 1 or any(own.tables.coming(block) for own in self.weighed):
+            return None
+        here = [piece for piece in block if piece in self._moving]
         rows = [self._group[self._pieces.members[slice(*self._pieces.bounds[piece : piece + 2])]] for piece in here]
         return np.concatenate([np.zeros(0, dtype=np.int64), *rows]) - self._source.block_bounds[number][0]
 

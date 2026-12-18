@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from functools import cache
 from pathlib import Path
@@ -66,11 +67,29 @@ def _blas() -> ThreadpoolController:
     return ThreadpoolController().select(user_api="blas")
 
 
-def _launch_blas(kernel, *arguments):
-    """``launch`` for a kernel whose workers call BLAS, on one thread each."""
+@contextmanager
+def _blas_alone() -> Iterator[None]:
+    """No other parallel kernel runs meanwhile, and every BLAS call takes one thread."""
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
     with LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
+        yield
+
+
+def _launch_blas(kernel, *arguments):
+    """``launch`` for a kernel whose workers call BLAS, on one thread each."""
+    with _blas_alone():
         return kernel(*arguments)
+
+
+@contextmanager
+def each_alone() -> Iterator[ThreadPoolExecutor]:
+    """As many threads as loops have workers, for work that runs on one each, BLAS calls and all. It may start no parallel loop: that would wait for this to end."""
+    with _blas_alone():
+        threads = ThreadPoolExecutor(all_workers(), thread_name_prefix="alone")
+        try:
+            yield threads
+        finally:  # after an error nobody wants the rest
+            threads.shutdown(cancel_futures=True)
 
 
 @contextmanager

@@ -36,7 +36,7 @@ from sv_pgs import fit_journal, law_learning, piece_chains, piece_sweeps, poster
 DRAWS = 128
 """The states of its posterior that a trait keeps."""
 PARTS = {
-    "tables": (piece_sweeps._Tables, "_made"), "tables laid out": (piece_sweeps._Tables, "lay"),
+    "tables": (piece_sweeps, "_made"), "tables laid out": (piece_sweeps._Tables, "lay"),
     "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (yes_no_chains.YesNoChains, "_tell"), "products and residuals": (piece_chains, "handed_over"), "draws": (piece_chains._OneSet, "_drawn"),
     "the likelihood anew": (law_learning.Starts, "turn"), "laws at each record": (law_learning.Starts, "hold_at"), "steps of the laws": (law_learning, "each"),
     "log odds that it explains": (law_learning.Starts, "explained"), "chains made": (law_learning.Starts, "_chains"), "sizes of the effects": (posterior_chains, "rescaled"),
