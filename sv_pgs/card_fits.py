@@ -425,11 +425,12 @@ class _Shared:
         found = self._on_each(lambda card, _share: card.sampling.measured(card.targets))[0]
         return [found[:, self._samples(own).columns] for own in places]
 
-    def resize(self, places: Sequence[int], factors: Sequence[np.ndarray]) -> list[None]:
+    def resize(self, places: Sequence[int], asked: Sequence[tuple[np.ndarray, np.ndarray]]) -> list[None]:
         every = np.ones(len(self._asked) * CHAINS)
-        for own, values in zip(places, factors, strict=True):
-            every[self._samples(own).columns] = values
-        self._on_each(lambda card, _share: card.sampling.resize(every, card.targets))
+        all_kept = np.ones(every.size, dtype=bool)
+        for own, (factors, kept) in zip(places, asked, strict=True):
+            every[self._samples(own).columns], all_kept[self._samples(own).columns] = factors, kept
+        self._on_each(lambda card, _share: card.sampling.resize(every, all_kept, card.targets))
         return [None] * len(places)
 
     def restart(self, places: Sequence[int], _nothing: Sequence[None]) -> list[None]:
@@ -597,8 +598,8 @@ class CardChains(_Fit):
     def measured(self, _targets: Sequence[np.ndarray]) -> np.ndarray:
         return self._call("measured")
 
-    def resize(self, factors: np.ndarray, _targets: Sequence[np.ndarray]) -> None:
-        self._call("resize", factors)
+    def resize(self, factors: np.ndarray, kept: np.ndarray, _targets: Sequence[np.ndarray]) -> None:
+        self._call("resize", (factors, kept))
 
     def restart(self) -> None:
         self._call("restart")

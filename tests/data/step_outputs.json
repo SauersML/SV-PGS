@@ -309,7 +309,7 @@
 "store/variants/chr22/tr_locus": ["054597f13694"],
 "store/variants/chr22/value_origin": ["592491f6f038"],
 "store/variants/chr22/variant_class": ["0d286caa9204"]}},
-"versions": {"cohort": 2, "direct_sv": 5, "effects": 10, "export": 2, "fit": 173, "measurement": 3, "phenotypes of diseases": 3, "phenotypes of trait_tables": 1, "phenotypes of traits": 15, "report": 17, "samples": 2, "score": 2, "store": 3, "store of called_genotypes": 1, "store of truth_calls": 2}},
+"versions": {"cohort": 2, "direct_sv": 5, "effects": 10, "export": 2, "fit": 174, "measurement": 3, "phenotypes of diseases": 3, "phenotypes of trait_tables": 1, "phenotypes of traits": 15, "report": 17, "samples": 2, "score": 2, "store": 3, "store of called_genotypes": 1, "store of truth_calls": 2}},
 "units": {"held": {"covariates of a binary trait": {"df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/_COMPLETE.json": ["a51cddebd308"],
 "df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/basis.npz:coefficients": ["2b1ef1ee7828", 2.04354859, 0.171086539],
 "df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/basis.npz:columns": ["0a048aedcf10", 713.650542, 3.00993466]},

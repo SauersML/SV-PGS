@@ -521,12 +521,12 @@ class PieceChains:
                 own /= each * self.visits
         return sums
 
-    def resize(self, factors: np.ndarray, targets: np.ndarray) -> None:
-        """Every chain's effects times its factor c, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising order: W^1/2 (z - C g),
-        what the residuals are without any effect. They follow without a read, for their distance from the target goes as the effects do."""
+    def resize(self, factors: np.ndarray, kept: np.ndarray, targets: np.ndarray) -> None:
+        """Every chain's effects times its factor c, or 0 where they aren't ``kept``, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising
+        order: W^1/2 (z - C g), what the residuals are without any effect. They follow without a read, for their distance from the target goes as the effects do."""
         factors = np.asarray(factors, dtype=np.float64)
         self.sizes += 2.0 * np.log(factors)
-        for effect, residual, factor, trait in zip(self.effect, self._residuals, factors, self._owner, strict=True):
+        for effect, residual, factor, trait in zip(self.effect, self._residuals, factors * kept, self._owner, strict=True):
             effect[:] = effect * factor
             residual *= factor
             residual += (1.0 - factor) * targets[trait]
