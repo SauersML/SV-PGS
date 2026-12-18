@@ -137,10 +137,10 @@ class PackedGenotypes:
         cupy, records = self._cupy, piece.stop - piece.start
         if not self._staged:
             longest, most = max(other.size for other in self._pieces), int(np.diff(self.starts).max())
-            self._broker.reserve(HOST, len(self._berths) * (longest + 8 * most), "the genotypes on their way to the card").release_with(self)
-            self._staged = [np.frombuffer(cupy.cuda.alloc_pinned_memory(longest), dtype=np.uint8, count=longest) for _ in self._berths]
-            self._sums = [np.frombuffer(cupy.cuda.alloc_pinned_memory(8 * most), dtype=np.int64, count=most) for _ in self._berths]
             self._added = cupy.empty((len(self._berths), most), dtype=np.int64)
+            self._broker.reserve(HOST, len(self._berths) * longest + self._added.nbytes, "the genotypes on their way to the card").release_with(self)
+            self._staged = [np.frombuffer(cupy.cuda.alloc_pinned_memory(longest), dtype=np.uint8, count=longest) for _ in self._berths]
+            self._sums = [np.frombuffer(cupy.cuda.alloc_pinned_memory(added.nbytes), dtype=np.int64, count=most) for added in self._added]
             self._sender, self._sent = cupy.cuda.Stream(non_blocking=True), [cupy.cuda.Event() for _ in self._berths]
         slot = self._last = next(slot for slot in (1 - self._last, self._last) if beside is None or self._guests[slot] is not beside)
         self._look(slot)
@@ -161,12 +161,12 @@ class PackedGenotypes:
         # What is started already may read what was there before.
         self._sender.wait_event(cupy.cuda.get_current_stream().record())
         piece.room.data.copy_from_host_async(self._staged[slot].ctypes.data, piece.size, self._sender)
-        there, added = piece.within(piece.room), self._added[slot]
+        there, added = piece.within(piece.room), self._added[slot, :records]
         with self._sender:
             kernel("codes", "sums")((records,), (_THREADS,), (
                 there.words, there.first, there.others, added, np.int64(math.prod(there.words.shape[1:])), np.int64(len(self._people)),
             ))
-        added.data.copy_to_host_async(self._sums[slot].ctypes.data, 8 * records, self._sender)
+        added.data.copy_to_host_async(self._sums[slot].ctypes.data, added.nbytes, self._sender)
         piece.arrived = self._sent[slot] = self._sender.record()
         self._unseen[slot], self.sent = piece, self.sent + 1
 
