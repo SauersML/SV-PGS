@@ -58,13 +58,12 @@ def main() -> None:
 
     def work(engine: Engine) -> None:
         ready, (design, columns, base) = time.perf_counter() - began, columns_of(problem, engine, given.columns)
-        source, learnt = engine.main.gaussian.source, dict[int, tuple[law_learning.Learned, np.ndarray]]()
+        source, learnt = engine.trait.gaussian.source, dict[int, tuple[law_learning.Learned, np.ndarray]]()
         cupy, (rounds, share) = source.array_module, given.rounds
 
         def fit(trait: int, seat: Any) -> None:
             found = law_learning.learn(
-                engine.main_of(trait, seat), engine.moments[trait], columns, base, labels=engine.values[trait] if given.yes_no else None, starts=given.starts, seed=given.seed, rounds=rounds,
-                share=share, chains=given.chains, passes=given.inner,
+                engine.trait_of(trait, seat), columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner,
             )
             found.chains.hold_at([one["numbers"] for one in found.laws])
             learnt[trait] = found, law_learning.averaged(found.chains, given.burn, given.kept)

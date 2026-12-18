@@ -8,7 +8,7 @@ import pytest
 from scipy.special import expit
 from scipy.stats import t as student
 
-from sv_pgs.law_learning import CHAINS, PASSES, STARTS, Starts, Trait
+from sv_pgs.law_learning import CHAINS, PASSES, STARTS, Starts
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.published_scores import WIDE, WORTH, said, spread_of, weights_of
 from sv_pgs.yes_no_terms import about
@@ -79,12 +79,11 @@ def test_the_chains_begin_at_what_is_known(tmp_path: Path) -> None:
     """The likelihood of a yes/no trait stands at the given log odds with the covariates' best part beside them, and there its chains have no effects."""
     with memory_scope(cpu_budget()):
         made = Made(tmp_path / "store", "among the others")
-        labels, outside = np.where(made.training, made.target > 0.0, np.nan), np.linspace(-1.0, 1.0, made.training.size)
-        main = made.main(np.nan_to_num(labels))
-        trait = Trait.of(main, 1.0, np.flatnonzero(~made.foreign), labels, outside)
+        outside = np.linspace(-1.0, 1.0, made.training.size)
+        trait = made.trait(yes_no=True, outside=outside)
         starts = Starts(trait, made.columns, made.base, len(STARTS), CHAINS, PASSES, 3)
-        there = about(labels, main.gaussian.adjusted.own, outside, made.training)
+        there = about(trait.labels, trait.gaussian.adjusted.own, outside, made.training)
         for chain in starts.explained():
             np.testing.assert_allclose(chain[made.training], there.predictor[made.training], atol=1e-6)
         with pytest.raises(ValueError, match="comes off its values"):
-            Trait.of(main, 1.0, outside=outside)
+            made.trait(outside=outside)
