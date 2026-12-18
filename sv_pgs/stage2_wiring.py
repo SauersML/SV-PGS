@@ -705,7 +705,7 @@ def _fit_group(
         least = learned_bytes(size, learning)
         log(
             f"stage2 wiring: these fits take up to {least / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free, {seats} at a time; "
-            f"with {(least + kept_bytes(size, learning)) / GB:.1f} GB no products are made twice"
+            f"with {(least + kept_bytes(size, learning)) / GB:.1f} GB no tables are made twice"
         )
     elif budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]

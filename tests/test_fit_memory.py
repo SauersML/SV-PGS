@@ -13,7 +13,7 @@ from sv_pgs.annotation_design import annotation_design, frequency_annotation, mo
 from sv_pgs.cli import main
 from sv_pgs.fit_memory import GB, FitSize, Learning, kept_bytes, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.piece_sweeps import PIECE, table_bytes
+from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.shared_rows import sums_bytes
 from tests.stores import trait_store
 
@@ -68,7 +68,7 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
     assert learned_bytes(SIZE, LEARNING._replace(chains=8)) == least
 
 
-def test_a_trait_has_no_products_of_its_own_and_one_piece_s_table_at_a_time() -> None:
+def test_a_trait_has_no_tables_of_its_own_and_one_piece_s_at_a_time() -> None:
     beside_card = SIZE._replace(tables=False)  # one card has all tables
     for traits in (1, 3):
         less = learned_bytes(SIZE, LEARNING.of(traits)) - learned_bytes(beside_card, LEARNING.of(traits))
@@ -92,8 +92,9 @@ def test_as_many_traits_learn_side_by_side_as_fit() -> None:
     assert learned_within(SIZE, 0, fifteen) == LEARNING
 
 
-def test_traits_side_by_side_have_room_for_their_products_and_one_by_itself_makes_them_again() -> None:
-    fifteen, table = LEARNING.of(15), table_bytes(SIZE.records, SIZE.people)
+def test_traits_side_by_side_have_room_for_their_tables_and_one_by_itself_makes_them_again() -> None:
+    fifteen, table = LEARNING.of(15), own_table_bytes(SIZE.records)
+    assert table == SIZE.records * (PIECE + 1)
     assert [kept_bytes(SIZE, fifteen._replace(own=own)) for own in (0, 2, 15)] == [0, 2 * table, 15 * table]
     own = fifteen._replace(own=15)
     roomy = learned_bytes(SIZE, fifteen) + 15 * table

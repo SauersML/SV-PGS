@@ -25,7 +25,7 @@ from sv_pgs.law_learning import NUMBERS, laws_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import chains_bytes, explained_bytes
-from sv_pgs.piece_sweeps import PIECE, table_bytes
+from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.posterior_chains import summing_bytes
 from sv_pgs.shared_rows import sums_bytes
 
@@ -199,12 +199,12 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
 
 
 def kept_bytes(size: FitSize, learning: Learning) -> int:
-    """What the products within pieces among the traits' own people take beside ``learned_bytes`` where all of them stay. No fit needs that: without it they are made again at every read (``piece_sweeps._Tables``)."""
-    return min(learning.own, learning.traits) * table_bytes(size.records, size.people) if size.tables else 0
+    """What the tables among the traits' own people take beside ``learned_bytes`` where all of them stay. No fit needs that: without it they are made again at every read (``piece_sweeps._Tables``)."""
+    return min(learning.own, learning.traits) * own_table_bytes(size.records) if size.tables else 0
 
 
 def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:
-    """``learning`` with as many traits in the same reads, or as many fewer as it takes for the peak to stay below ``limit`` with all products kept. To make a trait's again at every read takes far longer than
+    """``learning`` with as many traits in the same reads, or as many fewer as it takes for the peak to stay below ``limit`` with all tables kept. To make a trait's again at every read takes far longer than
     a read of its own for another one, so only a trait by itself does that."""
     while learning.traits > 1 and learned_bytes(size, learning) + kept_bytes(size, learning) > limit:
         learning = learning.of(learning.traits - 1)
