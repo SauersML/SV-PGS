@@ -104,11 +104,8 @@ def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the
     varies = codes[members[records.places]][:, own]
     left = np.mean(np.square(varies.T - covariates[own] @ np.linalg.lstsq(covariates[own], varies.T, rcond=None)[0]), axis=0)
     assert np.min(left / varies.var(axis=1)) < 0.05
-    # None counts as rarer than with one allele among these people; the stored dosages of some vary less than that.
-    alleles, people = varies.var(axis=1) / np.square(units[members[records.places]]), np.count_nonzero(own)
-    rarer = alleles < (1.0 - 1.0 / people) / people
-    assert 0 < np.count_nonzero(rarer) < rarer.size // 2
-    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(np.where(rarer, (1.0 - 1.0 / people) / people, alleles))
+    alleles = varies.var(axis=1) / np.square(units[members[records.places]])
+    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(alleles)
     np.testing.assert_allclose(per_code, per_code[0], atol=1e-6)
 
 
