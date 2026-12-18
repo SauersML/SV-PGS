@@ -27,6 +27,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, VariantTable
 from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
+from sv_pgs.effect_law import FREQUENCY_SLOPE
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
@@ -367,6 +368,12 @@ LOW = "usually too small in simulated traits, and the part of SVs the most (docs
 FARTHEST = 100.0
 """A ratio whose interval's ends are more than this many times apart is given no number."""
 UNDETERMINED = "not determined by these data (variance_beyond_small says by how much the variance differs)"
+STARTS = {
+    "slope_with_frequency": f"every fit starts from a published slope of {FREQUENCY_SLOPE[0]:g}: a value near it may not come from this trait",
+    "slope_with_length": "every fit starts from 0: a value near it can mean that this trait didn't show a slope",
+    "ratio_to_small": "every fit starts from 1: a value near it can mean that this trait didn't show a difference, not that there is none",
+}
+"""What is said beside a quantity that the learned prior shapes where the data are weak. The draws of the effects come from that prior."""
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
 
@@ -419,6 +426,7 @@ def effect_report(
                 continue
             found = finding(quantity, draws)
             open_ratio = quantity == "ratio_to_small" and undetermined(found)
-            notes = [UNDETERMINED] * open_ratio + [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
+            notes = [UNDETERMINED] if open_ratio else [STARTS[quantity]] if quantity in STARTS else []
+            notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
             lines.append((name, STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, "; ".join(notes)))
     return lines
