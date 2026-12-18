@@ -288,7 +288,8 @@ class WorkspaceConfig:
     fit_minimum_sv_minor_allele_frequency: float = 0.0
     fit_minimum_sv_r2: float = 0.0
     """The fit leaves out records below these floors, the first two for small variants and the others for structural ones: the minor allele
-    frequency over the store's samples (of a copy number the variance, ``fit_filtered``) and the measurement model's r^2."""
+    frequency over the store's samples (of a copy number the variance, ``fit_filtered``) and the measurement model's r^2. A small variant
+    that costs a gene a copy is read from the lower of the two frequencies on (``fit.kind_floors``)."""
     fit_variant_sites: str | None = None
     """A site list (``listed_sites``), such as HapMap3's: of the records above the floors, the fit keeps the single-base
     substitutions at its sites and every structural record. None keeps them all."""

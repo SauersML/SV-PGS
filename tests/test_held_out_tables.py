@@ -247,7 +247,7 @@ def test_the_first_table_says_how_many_variants_there_were_and_how_many_the_fit_
     families, folds, ancestry, data = _held_out_traits(np.random.default_rng(33), 3000)
     made = data["target"], data["covariates"], data["scores"], data["structural"], families, folds, ancestry
     _summary, tables = _report(tmp_path, monkeypatch, {"ldl": (0,)}, *made)
-    assert [tuple(row.values()) for row in tables["variants.tsv"]] == [("small", "30", "20", "0.01", "0.3"), ("structural", "3", "2", "0.0001", "0.1")]
+    assert [tuple(row.values()) for row in tables["variants.tsv"]] == [("small", "30", "20", "0.01", "0.3"), ("gene_breaking", "5", "4", "0.0001", "0.3"), ("structural", "3", "2", "0.0001", "0.1")]
 
 
 def test_an_arm_that_finds_nothing_takes_its_trait_out_of_the_comparison_of_the_arms_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
