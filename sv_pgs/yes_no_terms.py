@@ -29,7 +29,7 @@ from scipy.special import expit
 
 from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, logistic_expectations, normal_expectation, training_prevalence
-from sv_pgs.carriers import GROUPS, KEPT, RAREST, ROOM, StandIns, cells_of, curve_of, stand_ins, steepest
+from sv_pgs.carriers import GROUPS, KEPT, RAREST, ROOM, People, cells_of, curve_of, spread_people, steepest
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.dual_solve import covariate_whitener
@@ -256,7 +256,7 @@ def _curve_of(pull, lean, peak, usual, falls, rises, powers, own):
 
 class Asked(NamedTuple):
     """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], the weights, the slopes and the weighed covariates, with the sums ``whole``; the reference's ``factor``; and in single precision,
-    0 for people who don't count, the reference's ``powers`` and ``design`` [covariates, people], the covariates, orthonormal in the weights. For the carriers one by one what stands for each person there (``stood``),
+    0 for people who don't count, the reference's ``powers`` and ``design`` [covariates, people], the covariates, orthonormal in the weights. For the carriers one by one their chances and how these spread (``carriers``),
     ``beside``, the design by person, and the sums ``threes`` [covariates, covariates, covariates] of w (1 - 2 p) times three of a person's covariates."""
 
     linear: F64Array
@@ -264,7 +264,7 @@ class Asked(NamedTuple):
     factor: F64Array
     powers: F32Array
     design: F32Array
-    stood: StandIns
+    carriers: People
     beside: F32Array
     threes: F64Array
 
@@ -275,11 +275,11 @@ class Asked(NamedTuple):
         slant = first - 3.0 * second + 2.0 * third  # the mean of w (1 - 2 p)
         threes = np.stack([(beside * (slant * column)[:, None]).T @ beside for column in beside.T])
         design = np.ascontiguousarray(beside.T, dtype=np.float32)
-        return cls(linear, linear.sum(axis=0), reference.factor, reference.powers.astype(np.float32), design, stand_ins(reference.predictor, weights > 0.0, float(reference.variance)), beside.astype(np.float32), threes)
+        return cls(linear, linear.sum(axis=0), reference.factor, reference.powers.astype(np.float32), design, spread_people(reference.predictor, weights > 0.0, float(reference.variance)), beside.astype(np.float32), threes)
 
 
 @compiled(nogil=True, error_model="numpy")
-def _by_carriers(code, without, unit, mean, pull, slopes, stood, beside, ones, threes, cases, controls, own):
+def _by_carriers(code, without, unit, mean, pull, slopes, spread, beside, ones, threes, cases, controls, own):
     """``own`` of a record from its carriers. ``unit``: the codes in a standard error. ``slopes``: those of the codes less their ``mean`` on the design. ``cases`` and ``controls``: ``carriers.steepest``'s, in codes."""
     wide = slopes.shape[0]
     along, square, cube = np.empty(wide), 0.0, 0.0
@@ -291,12 +291,12 @@ def _by_carriers(code, without, unit, mean, pull, slopes, stood, beside, ones, t
             for third in range(wide):
                 cube += threes[first, second, third] * along[first] * along[second] * along[third]
     room, seat, cells = np.zeros((ROOM, len(KEPT))), np.empty(ROOM, np.int64), np.empty((len(KEPT), ROOM), np.float32)
-    count = cells_of(code, without, 1.0 / unit, stood, beside, along, room, seat, cells)
+    count = cells_of(code, without, 1.0 / unit, spread, beside, along, room, seat, cells)
     curve_of(pull, cells[:, :count].copy(), square, cube, cases / unit, controls / unit, own)
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy", fastmath={"contract", "reassoc", "nsz"})
-def _curves(codes, means, scales, square, pull, slopes, powers, design, stood, beside, ones, threes, cases, controls, own):
+def _curves(codes, means, scales, square, pull, slopes, powers, design, spread, beside, ones, threes, cases, controls, own):
     """``own`` (``Terms``) of each record of the signed ``codes`` [records, people], whose genotypes have the ``slopes`` [records, covariates] on the ``design``.
 
     With y the genotype beside the covariates, d a person's of the design, the third derivative of K is the sum of w (1 - 2 p) y^3, and the fourth that of w (1 - 6 w) y^4 less 3 times the square of the sums of
@@ -314,7 +314,7 @@ def _curves(codes, means, scales, square, pull, slopes, powers, design, stood, b
         for i in range(people):
             carriers += codes[record, i] != np.int8(without)
         if carriers <= _FEW:
-            _by_carriers(codes[record], np.int64(without), scales[record] * np.sqrt(square[record]), means[record], pull[record], slopes[record] * scales[record], stood, beside, ones, threes, cases, controls, own[:, record])
+            _by_carriers(codes[record], np.int64(without), scales[record] * np.sqrt(square[record]), means[record], pull[record], slopes[record] * scales[record], spread, beside, ones, threes, cases, controls, own[:, record])
             continue
         for first in range(0, people, _PEOPLE):
             here = slice(first, min(first + _PEOPLE, people))
@@ -365,7 +365,7 @@ def _curves(codes, means, scales, square, pull, slopes, powers, design, stood, b
 def terms_of(codes: Any, asked: Asked) -> Terms:
     """The terms of the records of ``codes`` (``SharedRows``). A record that doesn't vary beside the covariates among a trait's people has none at all: what rounding leaves of its products must not be
     divided by a standard error."""
-    linear, whole, factor, powers, design, stood, beside, threes = asked
+    linear, whole, factor, powers, design, spread, beside, threes = asked
     first, shift = codes.back_powers(linear, 1), codes.shift
     products = (first[:, 1:] + shift[:, None] * whole[1:]) / codes.scales[:, None]
     plain = (codes.back_powers(linear[:, :1], 2)[:, 0] + shift * (2.0 * first[:, 0] + shift * whole[0])) / np.square(codes.scales)
@@ -379,7 +379,7 @@ def terms_of(codes: Any, asked: Asked) -> Terms:
     cases, controls = most * expected, most * (np.count_nonzero(powers[0]) - expected)
     for start in range(0, square.size, _TOGETHER):
         here = slice(start, start + _TOGETHER)
-        launch(_curves, codes.packed.signed(codes.place[here]), codes.means[here], codes.scales[here], square[here], pull[here], slopes[here], powers, design, stood, beside, whole[2:] @ factor, threes, cases, controls, own[:, here])
+        launch(_curves, codes.packed.signed(codes.place[here]), codes.means[here], codes.scales[here], square[here], pull[here], slopes[here], powers, design, spread, beside, whole[2:] @ factor, threes, cases, controls, own[:, here])
     return Terms(square, own)
 
 

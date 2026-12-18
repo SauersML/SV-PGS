@@ -7,10 +7,10 @@ With p a person's chance at the reference, x the genotype, d the covariates, ort
 The covariates follow an effect along h, for that is where the carriers push them; at t = u each genotype has its covariates' part taken off. Everybody without the allele pays r(t) = s (e^(a t) - 1 - a t) / a^2, which
 has the second and the third derivative of their own sum, and is that sum where they are rare cases with one covariate, the constant. In all, K is right up to the third derivative, and for few carriers far beyond.
 
-Where a person's log odds are still spread, K is the mean over them: each person counts in parts, at some points of these log odds (``stand_ins``), which are of the reference and not of the record.
-
 Carriers of about one genotype and about one chance are taken together (``cells_of``). Three groups with one chance each and one genotype c are then fitted to K where the likelihood counts (``curve_of``): these are the numbers
 that the chains' visits take.
+
+Where a person's log odds are still spread, K is the mean over them. The spread is the same for everybody, so the cells are spread and not the people: each goes in parts to some points of the log odds.
 
 At the best t the covariates' slopes are zero, the constant's too, so K's own is the sum of (x - z) (p' - p) over everybody for any z, p' their chances at u. However far other effects move a record, it is at most what
 it would be if all became cases, or controls, who have more than z: counted from no allele the carriers bound it, and from two the cases (``steepest``)."""
@@ -102,51 +102,74 @@ def steepest(falls, rises, cases, controls):
     return min(falls, controls - rises), min(rises, cases - falls)
 
 
-class StandIns(NamedTuple):
-    """What stands for the people where their log odds are spread: each one's ``chances`` at some points [people, points], 0 for who doesn't count, the cells of these log odds, the ``layers`` [people, points], and which
-    ``part`` of a person each point is."""
+class People(NamedTuple):
+    """Each one's ``chances`` [people] at the middle of their log odds, 0 for who doesn't count, and the cells of these, the ``layers`` [people]. Everybody's log odds are spread alike, over some points: by what the odds are
+    multiplied there, ``risen`` [points], and which ``part`` of a person each is."""
 
     chances: F32Array
     layers: U8Array
+    risen: F64Array
     part: F64Array
 
 
-def stand_ins(odds: F64Array, counts: BoolArray, variance: float) -> StandIns:
-    """Those of people with these log ``odds``, of whom some have ``counts``, that spread normally with this ``variance``."""
-    part = np.exp(-0.5 * np.square(_POINTS)) if variance > 0.0 else np.ones(1)
-    at = odds[:, None] + (np.sqrt(variance) * _POINTS if variance > 0.0 else 0.0)
-    layers = np.clip(np.floor(at / _WIDTH) + _SPAN // 2, 0, _SPAN - 1).astype(np.uint8)
-    return StandIns(np.where(counts[:, None], np.clip(expit(at), RAREST, 1.0 - RAREST), 0.0).astype(np.float32), layers, part / part.sum())
+def spread_people(odds: F64Array, counts: BoolArray, variance: float) -> People:
+    """People with these log ``odds``, of whom some have ``counts``, that spread normally with this ``variance``."""
+    points = _POINTS if variance > 0.0 else np.zeros(1)
+    part = np.exp(-0.5 * np.square(points))
+    chances = np.where(counts, np.clip(expit(odds), RAREST, 1.0 - RAREST), 0.0).astype(np.float32)
+    return People(chances, np.clip(np.floor(odds / _WIDTH) + _SPAN // 2, 0, _SPAN - 1).astype(np.uint8), np.exp(np.sqrt(variance) * points), part / part.sum())
 
 
 @compiled(nogil=True)
-def cells_of(code, without, scale, stood, beside, slopes, room, seat, cells):
-    """The carriers in a row ``code`` of codes, those that aren't the code ``without`` the allele, by genotype and log odds: ``cells`` [``KEPT``, ``ROOM``], and how many there are.
-    A code is worth ``scale``. ``stood``: the people's ``StandIns``. g is a person's row of ``beside`` [people, covariates] times the ``slopes``. ``room`` [``ROOM``, ``KEPT``] has zeros, before and after, and ``seat`` [``ROOM``] is filled here."""
-    count = 0
-    for i in range(code.shape[0]):
-        risen = np.int64(code[i]) - without
-        if risen == 0 or stood.chances[i, 0] == 0.0:
-            continue
-        along = 0.0
-        for column in range(slopes.shape[0]):
-            along += np.float64(beside[i, column]) * slopes[column]
-        row = min((abs(risen) - 1) * _PARTS // np.int64(2 * CODES_PER_DOSAGE), _PARTS - 1) * _SPAN
-        for point in range(stood.part.shape[0]):
-            part, at = stood.part[point], row + stood.layers[i, point]
-            if room[at, 0] == 0.0:
-                seat[count] = at
-                count += 1
-            room[at, 0] += part
-            room[at, 1] += part * risen * scale
-            room[at, 2] += part * along
-            room[at, 3] += part * stood.chances[i, point]
+def _gathered(count, room, seat, cells):
+    """The first ``count`` cells in use, from their sums in the ``room``, which has zeros afterwards."""
     for cell in range(count):
         at = seat[cell]
         cells[0, cell] = room[at, 0]
         for number in range(1, len(KEPT)):
             cells[number, cell] = room[at, number] / room[at, 0]
         room[at] = 0.0
+
+
+@compiled(nogil=True)
+def cells_of(code, without, scale, people, beside, slopes, room, seat, cells):
+    """The carriers in a row ``code`` of codes, those that aren't the code ``without`` the allele, by genotype and log odds: ``cells`` [``KEPT``, ``ROOM``], and how many there are.
+    A code is worth ``scale``. g is a person's row of ``beside`` [people, covariates] times the ``slopes``. ``room`` [``ROOM``, ``KEPT``] has zeros, before and after, and ``seat`` [``ROOM``] is filled here.
+    Where log odds are spread, the people of a cell go to all points together, each point from their mean chance."""
+    count = 0
+    for i in range(code.shape[0]):
+        risen = np.int64(code[i]) - without
+        if risen == 0 or people.chances[i] == 0.0:
+            continue
+        along = 0.0
+        for column in range(slopes.shape[0]):
+            along += np.float64(beside[i, column]) * slopes[column]
+        at = min((abs(risen) - 1) * _PARTS // np.int64(2 * CODES_PER_DOSAGE), _PARTS - 1) * _SPAN + np.int64(people.layers[i])
+        if room[at, 0] == 0.0:
+            seat[count] = at
+            count += 1
+        room[at, 0] += 1.0
+        room[at, 1] += risen * scale
+        room[at, 2] += along
+        room[at, 3] += people.chances[i]
+    _gathered(count, room, seat, cells)
+    if people.part.shape[0] == 1:
+        return count
+    middle, rows, count = cells[:, :count].copy(), seat[:count] // _SPAN, 0
+    for cell in range(rows.shape[0]):
+        for point in range(people.part.shape[0]):
+            chance = np.float64(middle[3, cell]) * people.risen[point]
+            chance = min(max(chance / (1.0 - np.float64(middle[3, cell]) + chance), RAREST), 1.0 - RAREST)
+            at = rows[cell] * _SPAN + min(max(np.int64(np.floor((np.log(chance) - np.log1p(-chance)) / _WIDTH)) + _SPAN // 2, 0), _SPAN - 1)
+            if room[at, 0] == 0.0:
+                seat[count] = at
+                count += 1
+            share = people.part[point] * middle[0, cell]
+            room[at, 0] += share
+            for number in range(1, len(KEPT) - 1):
+                room[at, number] += share * middle[number, cell]
+            room[at, len(KEPT) - 1] += share * chance
+    _gathered(count, room, seat, cells)
     return count
 
 
