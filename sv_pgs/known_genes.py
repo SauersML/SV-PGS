@@ -75,16 +75,16 @@ def _arrays(reference: Reference) -> dict[str, NDArray]:
 
 
 def write_known_genes(folder: Path, out: Path, chromosomes: Sequence[str] = _AUTOSOMES, processes: int = 1) -> None:
-    """Make the table ``out`` from the public files in ``folder``. The same files give the same bytes."""
+    """Make the table ``out`` from the public files in ``folder``, with their addresses, versions, terms and digests in it. The same files give the same bytes."""
     references = [Reference(folder, chrom) for chrom in chromosomes]
     with ProcessPoolExecutor(processes) as pool:
         found = list(pool.map(_arrays, references))
     sources = {}
     for name in SOURCES:
         with references[0].path(name).open("rb") as handle:
-            sources[name] = {"address": TABLES[name].address, "version": TABLES[name].version, "sha256": hashlib.file_digest(handle, "sha256").hexdigest()}
+            sources[name] = TABLES[name]._asdict() | {"sha256": hashlib.file_digest(handle, "sha256").hexdigest()}
     with out.open("wb") as handle:
-        np.savez_compressed(handle, sources=np.array(json.dumps(sources)), **{f"{chrom}.{name}": values for chrom, arrays in zip(chromosomes, found) for name, values in arrays.items()})
+        np.savez_compressed(handle, build=np.array(BUILD), sources=np.array(json.dumps(sources)), **{f"{chrom}.{name}": values for chrom, arrays in zip(chromosomes, found) for name, values in arrays.items()})
 
 
 def read_known_genes(path: Path, chrom: str) -> KnownGenes:
@@ -157,7 +157,10 @@ def add_gene_columns(store: DosageStore, file: Path = FILE) -> None:
         counts += np.bincount(found["gene_change"], minlength=counts.size)
     columns = {name: np.concatenate([part[name] for part in parts]) for name in parts[0] if name not in table.annotations}
     store.variant_table = dataclasses.replace(table, annotations=table.annotations | columns, annotation_legends=table.annotation_legends | LEGENDS)
-    log("what the records do to genes: " + ", ".join(f"{count:,} {name}" for name, count in zip(LEGENDS["gene_change"], counts.tolist()) if count))
+    log(f"what the records do to genes, by the package's table for {BUILD}: " + ", ".join(f"{count:,} {name}" for name, count in zip(LEGENDS["gene_change"], counts.tolist()) if count))
+
+
+_HOW_TO_STATE = f". If it is {BUILD} (hg38), import the files again with --build {BUILD}"
 
 
 def add_where_known(store: DosageStore) -> None:
@@ -167,7 +170,7 @@ def add_where_known(store: DosageStore) -> None:
     if build == BUILD:
         add_gene_columns(store)
     else:
-        tell(f"the genome build of the genotypes is {build}, not {BUILD}, so the fit isn't told which genes each variant changes")
+        tell(f"the genome build of the genotypes is {build}, not {BUILD}, so the fit isn't told which genes each variant changes" + _HOW_TO_STATE * (build == "not stated"))
 
 
 if __name__ == "__main__":
