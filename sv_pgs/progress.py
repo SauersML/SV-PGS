@@ -1,21 +1,33 @@
-"""Timestamped progress lines on stderr, with wall time since import and the process's memory."""
+"""What a run says of itself: ``tell`` to the person who runs it, ``log`` to whoever looks into it later. Both go to stderr, with wall time since import and the process's
+memory, until ``kept_in`` names a file: from then on the file has every line, and the screen only what is told.
+
+Each major phase ends with one line in a fixed form, which benchmarks/profile_log.py reads into a run's timeline,
+
+    timing: <phase> <seconds> s [<name>=<value> ...]
+
+the phase one word, and each extra a duration, a size, a rate, a share or a count of the run's own work (sweeps, rounds,
+blocks, models), never a count of people and never a value of the data. The phase began ``seconds`` before its line."""
 
 from __future__ import annotations
 
-import contextlib
 import faulthandler
+import os
 import re
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 _QUIET_SECONDS = 60.0
 """A step that runs longer than this without a progress line is named in one (``_name_long_steps``)."""
 _PACKAGE = Path(__file__).resolve().parent
 _FRAME = re.compile(r'^  File "(.*)", line (\S+) in (.*)$', re.MULTILINE)
+_FILE = "SV_PGS_LOG"
+"""The environment variable with the log's file, which the processes that a run starts have too."""
 _start_time: float = time.monotonic()
 _last_line: float = _start_time
 _watch: threading.Thread | None = None
@@ -49,7 +61,7 @@ def process_bytes() -> int:
     kernel can drop a mapped file's pages, so they are left out."""
     held = sum(_sizes("RssAnon", "RssShmem"))
     for helper, alone in list(helpers.items()):
-        with contextlib.suppress(FileNotFoundError, ProcessLookupError, KeyError):  # it has just ended
+        with suppress(FileNotFoundError, ProcessLookupError, KeyError):  # it has just ended
             held += _sizes("RssAnon", process=helper)[0] + alone()
     return held
 
@@ -77,13 +89,39 @@ def spelled(seconds: float) -> str:
     return f"{hours}h{minutes}m{seconds:.0f}s"
 
 
+@contextmanager
+def kept_in(file: Path) -> Iterator[None]:
+    """Every line is added to ``file`` meanwhile, and the screen shows only what is told."""
+    before = os.environ.get(_FILE)
+    os.environ[_FILE] = str(file.absolute())
+    try:
+        yield
+    finally:
+        os.environ.pop(_FILE)
+        if before is not None:
+            os.environ[_FILE] = before
+
+
+def tell(message: str) -> None:
+    """Say something to the person who runs this, and note it in the log."""
+    if _FILE in os.environ:
+        sys.stderr.write(f"[{elapsed()}] {message}\n")
+        sys.stderr.flush()
+    log(message)
+
+
 def log(message: str) -> None:
-    """Print a timestamped progress line to stderr. The first one starts the watch over long steps (``_name_long_steps``)."""
+    """Write a timestamped line. The first one starts the watch over long steps (``_name_long_steps``)."""
     global _last_line, _watch
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     # In one write, so that lines of several threads don't run into each other.
-    sys.stderr.write(f"[{timestamp} | {elapsed()} | {mem()}] {message}\n")
-    sys.stderr.flush()
+    line = f"[{timestamp} | {elapsed()} | {mem()}] {message}\n"
+    if _FILE in os.environ:
+        with open(os.environ[_FILE], "a", encoding="utf-8") as file:
+            file.write(line)
+    else:
+        sys.stderr.write(line)
+        sys.stderr.flush()
     _last_line = time.monotonic()
     if _watch is None or not _watch.is_alive():
         _watch = threading.Thread(target=_name_long_steps, name="long-steps", daemon=True)
@@ -122,3 +160,100 @@ def _name_long_steps() -> None:
         _last_line = time.monotonic()
         for place in _places_at_work():
             log(f"still at {place}")
+
+
+GB = 1e9
+"""Bytes per GB, the unit of the lines' sizes."""
+
+
+def _shown(value: object) -> str:
+    """An extra's value in one token: a float to four significant digits, anything else as written."""
+    if isinstance(value, float):
+        return f"{value:.4g}"
+    return str(value).replace(" ", "_")
+
+
+def timing(phase: str, seconds: float, **extra: object) -> None:
+    """Log the line ``timing: <phase> <seconds> s`` with each extra as ``name=value``, in its keyword order."""
+    log(f"timing: {phase} {seconds:.1f} s" + "".join(f" {name}={_shown(value)}" for name, value in extra.items()))
+
+
+class _Parts(threading.local):
+    """A thread's seconds in each ``part`` of the present round, and in the parts within the open one."""
+
+    def __init__(self) -> None:
+        self.seconds, self.within = dict[str, float](), 0.0
+
+
+_PARTS = _Parts()
+
+
+@contextmanager
+def part(name: str) -> Iterator[None]:
+    """The time inside, or in each call of a function it decorates, counts as ``name`` in the round's line, but for that of the parts within it."""
+    began, outside = time.perf_counter(), _PARTS.within
+    _PARTS.within = 0.0
+    try:
+        yield
+    finally:
+        seconds = time.perf_counter() - began
+        _PARTS.seconds[name] = _PARTS.seconds.get(name, 0.0) + seconds - _PARTS.within
+        _PARTS.within = outside + seconds
+
+
+@contextmanager
+def parts_apart() -> Iterator[dict[str, float]]:
+    """The parts within, for the round of another process that waits for this one (``take_in``), and none of this thread's own round."""
+    seconds, within = _PARTS.seconds, _PARTS.within
+    _PARTS.seconds = own = dict[str, float]()
+    try:
+        yield own
+    finally:
+        _PARTS.seconds, _PARTS.within = seconds, within
+
+
+def take_in(parts: dict[str, float]) -> None:
+    """Counts what another process spent in ``parts`` while this thread waited for it as this thread's."""
+    for name, seconds in parts.items():
+        _PARTS.seconds[name] = _PARTS.seconds.get(name, 0.0) + seconds
+    _PARTS.within += sum(parts.values())
+
+
+class TimedOracle:
+    """The empirical Bayes oracle that ``prior_search.fit_hyperparameters`` calls once per round, timed: a round lasts from one
+    call's start to the next, its ``solve`` is the call itself, and ``other`` is the rest, its curvature and steps. Both are divided once more
+    into every ``part`` that ran and what is ``unnamed``. A round's line is written at the next call; ``close`` writes the last one's and the whole
+    loop's. The answers pass through unchanged."""
+
+    def __init__(self, oracle: Callable[[Sequence[Any]], Sequence[Any]]) -> None:
+        self._oracle = oracle
+        self._opened = time.perf_counter()
+        self._round_start: float | None = None
+        self._solve = 0.0
+        self._solves = 0.0
+        self.rounds = 0
+
+    def __call__(self, hyperparameters: Sequence[Any]) -> Sequence[Any]:
+        called = time.perf_counter()
+        self._close_round(called)
+        self._round_start, _PARTS.seconds = called, {}
+        try:
+            return self._oracle(hyperparameters)
+        finally:
+            self._solve = time.perf_counter() - called
+            self._solves += self._solve
+
+    def _close_round(self, now: float) -> None:
+        if self._round_start is None:
+            return
+        self.rounds += 1
+        seconds = now - self._round_start
+        parts = _PARTS.seconds
+        timing("eb_iteration", seconds, round=self.rounds, solve=self._solve, other=seconds - self._solve, **parts, unnamed=seconds - sum(parts.values()))
+        self._round_start = None
+
+    def close(self) -> None:
+        """The last round's line and the loop's: its wall time from this wrapper's making, its rounds and their solves."""
+        now = time.perf_counter()
+        self._close_round(now)
+        timing("eb", now - self._opened, rounds=self.rounds, solve=self._solves)

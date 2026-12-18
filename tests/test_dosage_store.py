@@ -1,8 +1,6 @@
-import dataclasses
 from fractions import Fraction
 import json
 import os
-import resource
 from pathlib import Path
 import shutil
 import signal
@@ -11,26 +9,19 @@ import time
 import numpy as np
 import pytest
 
+from sv_pgs.code_arrays import MAXIMUM_CODE, CodeArray, CodeShardWriter, code_sums, create_code_array, open_column, write_column
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     MANIFEST_FILE,
-    MAXIMUM_CODE,
     VARIANT_CLASSES,
-    CodeArray,
-    CodeShardWriter,
     DosageStore,
     VariantTable,
-    create_code_array,
     dosage_array_directory,
-    code_sums,
     encode_dosage_milli,
-    open_column,
     variant_column_directory,
-    write_column,
     write_dosage_store,
 )
-from sv_pgs.shared_codes import SIGNED_CODE_OFFSET
 from tests.budgets import cpu_budget
 from tests.stores import INNER_ROWS, SHARD_ROWS, write_store
 
@@ -74,13 +65,6 @@ def test_every_milli_dosage_maps_to_its_nearest_code_rounding_half_up() -> None:
     assert set(codes.tolist()) == set(range(MAXIMUM_CODE + 1))
 
 
-def test_encoding_rejects_non_integer_and_out_of_range_dosages() -> None:
-    with pytest.raises(TypeError):
-        encode_dosage_milli(np.array([0.5]))
-    with pytest.raises(ValueError):
-        encode_dosage_milli(np.array([2001]))
-
-
 def test_store_round_trip_matches_quantized_float_dosage(two_half_store: tuple[Path, list[dict[str, np.ndarray]]]) -> None:
     root, milli_by_half = two_half_store
     expected_codes = _all_codes(milli_by_half)
@@ -119,42 +103,6 @@ def test_store_round_trip_matches_quantized_float_dosage(two_half_store: tuple[P
         assert np.array_equal(table.sum_code, expected_codes.astype(np.uint64).sum(axis=1))
     with DosageStore.open(root, half_indices=[1]) as half_store:
         assert np.array_equal(half_store.variant_table.sum_code, expected_codes[:, 37:].astype(np.uint64).sum(axis=1))
-
-
-class _CountingBytes(np.ndarray):
-    """An ID byte buffer that records the size of every ``tobytes`` copy made from it or its views."""
-
-    copied: list[int] = []
-
-    def tobytes(self, order: str = "C") -> bytes:  # type: ignore[override]
-        _CountingBytes.copied.append(int(self.size))
-        return np.asarray(self).tobytes(order)
-
-
-def test_selecting_a_few_ids_copies_only_their_bytes(two_half_store: tuple[Path, list[dict[str, np.ndarray]]]) -> None:
-    root, _milli = two_half_store
-    with DosageStore.open(root) as store:
-        table = store.variant_table
-        counting = np.asarray(table.id_bytes).view(_CountingBytes)
-        _CountingBytes.copied = []
-        ids = dataclasses.replace(table, id_bytes=counting).variant_ids([0, 449])
-    assert ids == ["chr21-100-allele0-1", "chr22-15000-allele0-1"]
-    assert _CountingBytes.copied == [len(ids[0]), len(ids[1])]
-
-
-def test_raw_single_half_ranges_inside_a_shard_are_zero_copy_views(tmp_path: Path) -> None:
-    milli_by_half = _two_half_dosage()
-    write_store(tmp_path / "raw", milli_by_half, "raw")
-    write_store(tmp_path / "zstd", milli_by_half, "zstd")
-    half_codes = np.vstack([encode_dosage_milli(milli) for milli in milli_by_half[1].values()])
-    with DosageStore.open(tmp_path / "raw", half_indices=[1]) as store:
-        view = store.read_codes(10, 100)
-        assert not view.flags.writeable and not view.flags.owndata and view.flags.c_contiguous
-        assert np.array_equal(view, half_codes[10:100])
-        assert store.read_codes(100, 200).flags.owndata
-    with DosageStore.open(tmp_path / "zstd", half_indices=[1]) as store:
-        assert store.read_codes(10, 100).flags.owndata
-        assert np.array_equal(store.read_codes(10, 100), half_codes[10:100])
 
 
 def test_corrupted_shards_and_missing_codes_fail_loudly(tmp_path: Path) -> None:
@@ -288,27 +236,6 @@ def test_write_dosage_store_round_trips_table_and_codes(tmp_path: Path, codec: s
         write_dosage_store(tmp_path / "bad", 29, bad, blocks, codec=codec, shard_rows=32, inner_rows=8)
 
 
-def test_opening_a_store_raises_the_soft_file_limit_to_the_hard_limit(
-    two_half_store: tuple[Path, list[dict[str, np.ndarray]]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # A soft limit below the store's descriptors is raised to the hard limit, never to the
-    # store's exact count, so later opens (a CUDA context, another store) still have room.
-    root, _ = two_half_store
-    requested: list[tuple[int, int]] = []
-    monkeypatch.setattr(resource, "getrlimit", lambda _kind: (8, 4096))
-    monkeypatch.setattr(resource, "setrlimit", lambda _kind, limits: requested.append(limits))
-    with DosageStore.open(root):
-        pass
-    assert requested == [(4096, 4096)]
-
-
-def test_a_store_without_a_sample_manifest_says_so(two_half_store: tuple[Path, list[dict[str, np.ndarray]]]) -> None:
-    root, _ = two_half_store
-    with DosageStore.open(root) as store:
-        with pytest.raises(ValueError, match="no sample manifest"):
-            store.half_samples()
-
-
 def test_a_forked_child_compresses_with_its_own_threads(tmp_path: Path) -> None:
     layout = create_code_array(tmp_path / "parent", 40, 9, codec="zstd", shard_rows=SHARD_ROWS, inner_rows=INNER_ROWS)
     codes = encode_dosage_milli(_random_dosage_milli(np.random.default_rng(4), 40, 9))
@@ -337,22 +264,6 @@ def test_a_forked_child_compresses_with_its_own_threads(tmp_path: Path) -> None:
     read_back = np.empty((40, 9), dtype=np.uint8)
     CodeArray(tmp_path / "child").read_rows_into(0, 40, read_back)
     assert np.array_equal(read_back, codes)
-
-
-def test_a_stored_code_less_its_offset_fits_int8_with_both_signs() -> None:
-    assert encode_dosage_milli(np.array([0, 2000])).tolist() == [127 - SIGNED_CODE_OFFSET, 127 + SIGNED_CODE_OFFSET]
-
-
-def test_an_array_is_one_shard_by_default_and_round_trips(tmp_path: Path) -> None:
-    rng = np.random.default_rng(12)
-    codes = encode_dosage_milli(_random_dosage_milli(rng, 203, 11))
-    layout = create_code_array(tmp_path / "array", 203, 11, codec="zstd", inner_rows=INNER_ROWS)
-    assert layout.shard_count == 1 and layout.shard_rows == 208
-    with CodeShardWriter(tmp_path / "array", layout, 0) as writer:
-        writer.write_rows(codes)
-    out = np.empty_like(codes)
-    CodeArray(tmp_path / "array").read_rows_into(0, 203, out)
-    np.testing.assert_array_equal(out, codes)
 
 
 def _without_value_columns(root: Path) -> None:

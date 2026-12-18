@@ -22,11 +22,17 @@ from typing import NamedTuple
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array, NDArray
-from sv_pgs.config import VariantClass
-from sv_pgs.data import InputError
-from sv_pgs.dosage_store import DosageStore, variant_column_directory, write_column
+from sv_pgs.code_arrays import write_column
+from sv_pgs.config import InputError, VariantClass
+from sv_pgs.dosage_store import DosageStore, variant_column_directory
 from sv_pgs.gene_changes import OTHER_PROTEIN, SAME_PROTEIN, GeneChange, Transcript, Variant, gene_table, transcripts
-from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, trimmed_allele_cores, variant_class_and_length
+from sv_pgs.tables import write_packed
+from sv_pgs.variant_typing import (
+    COMMUNITY_SV_MINIMUM_LENGTH,
+    alt_is_symbolic_or_breakend,
+    trimmed_allele_cores,
+    variant_class_and_length,
+)
 
 
 class Table(NamedTuple):
@@ -273,7 +279,7 @@ def annotate_store(root: Path, sites: Path, folder: Path, genes: Path) -> None:
             found, changes = annotate(variants, Reference(folder, chrom))
             columns.append(found if "sv_length" in table.annotations else found | {"sv_length": lengths})
             lines += [(int(start) + line.variant, chrom, int(places[line.variant, 0]), line.gene, line.change, "" if line.copies is None else line.copies, f"{line.share:.4g}") for line in changes]
-    with gzip.open(genes, "wt") as handle:
+    with write_packed(genes) as handle:
         handle.write("record\tchromosome\tposition\tgene\tchange\tworking_copies\tcoding_share\n")
         handle.writelines("\t".join(map(str, line)) + "\n" for line in lines)
     for chrom, found in zip(labels, columns):

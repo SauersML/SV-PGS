@@ -1,6 +1,7 @@
-// Packed genotypes (packed.h) as signed codes [record][person], four to a word; places past the end of a record mean nothing.
+// Packed genotypes (packed.h) as signed codes [record][person], four to a word; places past the end of a record mean nothing. And the sum of each
+// record's signed codes.
 //
-// Bytes for B records of N people with F others: ``unpack`` reads N B / 4 + F and writes N B.
+// Bytes for B records of N people with F others: ``unpack`` reads N B / 4 + F and writes N B, ``sums`` reads the same and writes 8 B.
 
 #include "packed.h"
 
@@ -28,4 +29,24 @@ extern "C" __global__ void unpack(
         }
         if (4 * place + k < row_fours) codes[record * row_fours + 4 * place + k] = four;
     }
+}
+
+// A block a record. Every code is added as its distance from no copy, which the places past the last person have.
+extern "C" __global__ void sums(
+    const unsigned* const words, const long long* const first, const signed char* const others, long long* const sums, const long long row_words,
+    const long long people)
+{
+    __shared__ unsigned long long whole;
+    const long long record = blockIdx.x;
+    unsigned long long own = 0;
+    for (long long at = threadIdx.x; at < row_words; at += blockDim.x) {
+        const unsigned word = words[record * row_words + at], copies = word & ~(others_in(word) * 3u);
+        own += 127 * __popc(copies & 0x55555555u) + 254 * __popc(copies & 0xAAAAAAAAu);
+    }
+    for (long long at = first[record] + threadIdx.x; at < first[record + 1]; at += blockDim.x) own += others[at] + 127;
+    if (threadIdx.x == 0) whole = 0;
+    __syncthreads();
+    atomicAdd(&whole, own);
+    __syncthreads();
+    if (threadIdx.x == 0) sums[record] = (long long)whole - 127 * people;
 }

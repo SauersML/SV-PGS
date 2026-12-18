@@ -11,17 +11,31 @@ A group of records needs no other group. So a store is read a few groups at a ti
 a disk, from which the groups that a product needs next are read ``ahead``; what says where they are stays in memory."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+import errno
+import mmap
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import cached_property
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from sv_pgs._typing import I64Array
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE
 from sv_pgs.compiled import compiled, launch
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE, MISSING_CODE
-from sv_pgs.filed_arrays import Disk, Filed, Growing
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader
+from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker
+from sv_pgs.progress import GB, timing
 
 SIGNED_CODE_OFFSET = 127
 """``s = code - SIGNED_CODE_OFFSET`` lies in [-127, 127] for every stored code."""
@@ -166,6 +180,12 @@ def _count_between(codes, records, start, stop, counts):
         for i in range(stop - start):
             between += _differs(np.int64(line[i]) + SIGNED_CODE_OFFSET, True, 0)
         counts[k] = between
+
+
+@compiled(parallel=True, nogil=True)
+def _add_up(codes, records, start, stop, sums):
+    for k in numba.prange(records.shape[0]):
+        sums[k] = stretch(codes, records[k], start, stop, np.empty(stop - start, np.int8)).sum()
 
 
 @compiled(nogil=True)
@@ -359,6 +379,114 @@ def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
                 length //= 2
 
 
+_AT_ONCE = 1 << 20
+"""The bytes that a thread reads at a time."""
+
+
+def _nearest(folder: Path) -> Path:
+    """``folder``, or the nearest one above it that is there."""
+    return next(place for place in (folder.absolute(), *folder.absolute().parents) if place.exists())
+
+
+def free_bytes(folder: Path) -> int:
+    """What the disk of ``folder`` has room for, which needn't be there yet."""
+    return shutil.disk_usage(_nearest(folder)).free
+
+
+def on_memory(folder: Path, mounts: Path = Path("/proc/self/mountinfo")) -> bool:
+    """Whether the files of ``folder``, which needn't be there yet, lie in memory and on no disk (Linux's tmpfs and ramfs)."""
+    if not mounts.exists():
+        return False
+    device = os.stat(_nearest(folder)).st_dev
+    for line in mounts.read_text(encoding="utf-8").splitlines():
+        mount, _, kind = line.partition(" - ")
+        if mount.split()[2] == f"{os.major(device)}:{os.minor(device)}":
+            return kind.split()[0] in ("tmpfs", "ramfs")
+    return False
+
+
+class Growing:
+    """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
+
+    def __init__(self, dtype: Any) -> None:
+        self.array = np.empty(0, dtype=dtype)
+        self._memory: mmap.mmap | None = None
+
+    def takes(self, count: int) -> int:
+        """The bytes of memory that nobody can take away again, of ``count`` entries."""
+        return count * self.array.itemsize
+
+    def extend(self, count: int) -> None:
+        dtype, size = self.array.dtype, self.array.size + count
+        if not count:
+            return
+        if self._memory is not None and sys.platform == "linux":
+            self.array = np.empty(0, dtype=dtype)  # a view of the old size would forbid the new one
+            self._memory.resize(size * dtype.itemsize)
+            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
+        else:
+            held, self._memory = self.array, mmap.mmap(-1, size * dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
+            self.array[: held.size] = held
+
+
+class Filed(Growing):
+    """One in a nameless file on ``disk``, which goes with it."""
+
+    def __init__(self, dtype: Any, disk: Disk) -> None:
+        super().__init__(dtype)
+        self._disk, self._file = disk, tempfile.TemporaryFile(dir=disk.folder)
+
+    def takes(self, count: int) -> int:
+        return super().takes(count) if self._disk.is_memory else 0
+
+    def extend(self, count: int) -> None:
+        dtype, before = self.array.dtype, self.array.size
+        if count:
+            self._disk.make_room(self._file.fileno(), before * dtype.itemsize, count * dtype.itemsize)
+            self._memory = mmap.mmap(self._file.fileno(), (before + count) * dtype.itemsize)
+            self.array = np.frombuffer(self._memory, dtype=dtype, count=before + count)
+
+    def read(self, start: int, count: int) -> None:
+        """``count`` bytes from ``start`` on are in the system's memory afterwards, where ``array`` finds them."""
+        os.pread(self._file.fileno(), count, start)
+
+
+class Disk:
+    """Where a run's ``folder`` lies (None: the system's for such files), and ``threads`` that read what comes next.
+
+    Of a file the system keeps in memory what there is room for, and gives it up before anybody goes without. So what a fit reads may be
+    larger than the machine's memory. It costs no time as long as what comes next is there before it is asked for: threads of their own wait
+    for the disk while the processors work (``ahead``)."""
+
+    def __init__(self, folder: Path | None, threads: int) -> None:
+        self.folder = Path(tempfile.gettempdir() if folder is None else folder)
+        self.is_memory = on_memory(self.folder)
+        self._pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
+        self._one_at_a_time = threading.Lock()
+
+    def make_room(self, file: int, start: int, count: int) -> None:
+        """``file`` has ``count`` bytes more from ``start`` on. The disk gives them now: a mapped page that it had no room for later would end the process without a word."""
+        if sys.platform != "linux":
+            os.ftruncate(file, start + count)
+            return
+        try:
+            os.posix_fallocate(file, start, count)
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            raise TooLittleMemory(f"the disk of {self.folder} is full: the genotypes need {count / GB:.1f} GB more there") from error
+
+    def ahead(self, parts: Iterable[tuple[Filed, int, int]]) -> None:
+        """Of each of ``parts`` the entries from the first number to the second come to memory now, beside whatever else runs. A disk that couldn't read what was asked for before is an error here."""
+        with self._one_at_a_time:  # each card of several asks from a thread of its own
+            while self._asked and self._asked[0].done():
+                self._asked.popleft().result()
+        for part, first, last in parts:
+            start, stop = first * part.array.itemsize, last * part.array.itemsize
+            self._asked.extend(self._pool.submit(part.read, at, min(_AT_ONCE, stop - at)) for at in range(start, stop, _AT_ONCE))
+
+
 class Held(NamedTuple):
     """The bytes that some records' codes take."""
 
@@ -544,6 +672,13 @@ class SharedCodes:
             found[some] = counts
         return found
 
+    def sums_among(self, records: NDArray[np.int64], people: range) -> NDArray[np.int64]:
+        """The sum of the signed codes of each of ``records`` among ``people``."""
+        found = self.sums[records]
+        if len(people) < self.people:
+            launch(_add_up, self.arrays, records, people.start, people.stop, found)
+        return found
+
     def places(self, records: NDArray[np.int64], out: Places, people: range) -> None:
         """``records`` as a card takes them for these ``people``, into ``out``, where ``first`` stands already, by their ``fractions_among`` them."""
         launch(_places, self.arrays, records, people.start, people.stop, out)
@@ -560,3 +695,59 @@ class HeldRecords(NamedTuple):
     scales: NDArray[np.float64]
     devices: tuple[int, ...]
     packed: Any
+
+
+def read_together(store: DosageStore, records: int) -> int:
+    """How many of ``records`` are read at a time: whole groups, with a chunk of the store or more for each of its threads."""
+    return min(records, -(-int(store.reader_threads) * DEFAULT_INNER_CHUNK_ROWS // GROUP) * GROUP)
+
+
+def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I64Array) -> None:
+    piece, broker, reader = read_together(store, records.shape[0]), current_broker(), StoreRowReader(store)
+    reading = None if broker is None else broker.reserve(HOST, piece * store.n_samples, "the genotypes being read")
+    for start in range(0, records.shape[0], piece):
+        codes.put(start, reader.read(records[start : start + piece]), columns)
+    if reading is not None:
+        reading.release()
+
+
+def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array) -> Held:
+    """What the codes of all ``candidates`` take once they are held, judged by some of their groups: evenly spread, as many as a chunk has
+    records, or all where there are no more."""
+    groups = -(-candidates.shape[0] // GROUP)
+    chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
+    sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in chosen])
+    codes = SharedCodes(sample.shape[0], columns.shape[0])
+    _fill(codes, store, sample, columns)
+    return Held(*(part * candidates.shape[0] // sample.shape[0] for part in codes.held))
+
+
+class TrainingCodes(SharedCodes):
+    """A fit's genotypes: the codes of the ascending store rows ``candidates`` for the people in the ascending store ``columns``, read once.
+
+    Every step of a fit takes its genotypes from here, Stage 0 as well as each product of Stage 2, and none reads the store again. They stay
+    for the whole fit in a nameless file in ``folder`` (None: the system's for such files). So a fit doesn't start where the folder has no
+    room for them (``held_bytes``), and one that is taken up again reads the store again. The host's ledger is charged what they take of the
+    memory, as they grow and for as long as they live."""
+
+    def __init__(self, store: DosageStore, candidates: I64Array, columns: I64Array, folder: Path | None = None) -> None:
+        self.candidates, self.columns = np.asarray(candidates, dtype=np.int64), np.asarray(columns, dtype=np.int64)
+        for name, chosen, most in (("candidates", self.candidates, store.n_variants), ("columns", self.columns, store.n_samples)):
+            if chosen.ndim != 1 or not chosen.size or np.any(np.diff(chosen) <= 0) or np.any((chosen < 0) | (chosen >= most)):
+                raise ValueError(f"{name} must be ascending, distinct and in the store")
+        started, broker, disk = time.perf_counter(), current_broker(), Disk(folder, int(store.reader_threads))
+        if broker is None:
+            super().__init__(self.candidates.shape[0], self.columns.shape[0], disk=disk)
+        else:
+            lease = broker.reserve(HOST, 0, "the fit's genotypes")
+            super().__init__(self.candidates.shape[0], self.columns.shape[0], lease.resize, disk)
+            lease.release_with(self)
+        _fill(self, store, self.candidates, self.columns)
+        timing("genotype_read", time.perf_counter() - started, gb=self.nbytes / GB)
+
+    def positions(self, rows: I64Array) -> I64Array:
+        """Where the store rows ``rows`` lie among the candidates."""
+        found = np.searchsorted(self.candidates, rows)
+        if np.any(self.candidates[np.minimum(found, self.candidates.shape[0] - 1)] != rows):
+            raise ValueError("a record of a block is none of the fit's candidates")
+        return found

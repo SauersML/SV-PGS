@@ -49,5 +49,5 @@ jobs:
       # alone, and a new process takes the rest.
       - name: Run the tests
         run: >
-          uv run pytest -v -rfEsx -m "not slow" -n 4 --dist loadfile --durations=25
+          uv run pytest -v -rfEsx -m "not slow" -n 4 --dist worksteal --durations=25
           -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true

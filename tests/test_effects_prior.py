@@ -20,7 +20,7 @@ from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fittin
 
 
 def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """The real fitter (``fit_model.fit``: ``fit_full_data``'s empirical Bayes at its default, mean-field inference),
+    """The real fitter (``fit_model.fit``: ``fit_empirical_bayes`` at its default, mean-field inference),
     saved and read back by ``artifact``: what a yes/no model's prior expects of a record goes with what the fit's own prior expects at
     its fitted hyperparameters, a measured trait's law expects something of every record, and the effects step has rows from every model. A single split, as the All of Us
     runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value shows."""

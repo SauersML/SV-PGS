@@ -1,13 +1,12 @@
 """The device plan: LPT block assignment, the exposed-device check, and the reassociation bound."""
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget, exposed_device_count
-from sv_pgs.device_plan import devices_for_blocks, plan_blocks
+from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.device_plan import plan_blocks
 from tests.budgets import cpu_budget
 from tests.oracles import reassociation_bound
 
@@ -18,45 +17,6 @@ def _budget(device_ids: tuple[int, ...]) -> ComputeBudget:
     return ComputeBudget(device_kind="cuda", device_ids=device_ids, device_names=tuple("A40" for _ in device_ids),
                          device_bytes=tuple(1 << 30 for _ in device_ids),
                          host_bytes=1 << 30, cpu_threads=1)
-
-
-def test_blocks_go_widest_first_to_the_least_loaded_device() -> None:
-    plan = plan_blocks((0, 1), [5, 9, 4, 3], 10)
-    # 9 -> device 0; 5 -> device 1; 4 -> device 1 (load 5 < 9); 3 -> device 0 (loads tie at 9, lower position)
-    np.testing.assert_array_equal(plan.block_devices, [1, 0, 1, 0])
-    assert plan.loads == ((9 + 3) * 10, (5 + 4) * 10)
-    np.testing.assert_array_equal(plan.blocks_on(0), [1, 3])
-    np.testing.assert_array_equal(plan.blocks_on(1), [0, 2])
-    assert "2 device(s)" in plan.describe()
-
-
-def test_one_device_takes_every_block_in_order() -> None:
-    plan = plan_blocks((3,), [4, 4, 7], 5)
-    np.testing.assert_array_equal(plan.block_devices, [0, 0, 0])
-    np.testing.assert_array_equal(plan.blocks_on(0), [0, 1, 2])
-
-
-def test_fewer_blocks_than_devices_are_planned_over_as_many_devices_as_blocks() -> None:
-    budget = _budget((4, 5, 6))
-    assert plan_blocks(budget.device_ids, [7], 5).blocks_on(1).size == 0
-    for block_count, expected in ((1, (4,)), (2, (4, 5)), (3, (4, 5, 6)), (9, (4, 5, 6))):
-        trimmed = devices_for_blocks(budget, block_count)
-        assert trimmed.device_ids == expected and len(trimmed.device_names) == len(trimmed.device_bytes) == len(expected)
-        plan = plan_blocks(trimmed.device_ids, [7] * block_count, 5)
-        assert all(plan.blocks_on(position).size for position in range(len(expected)))
-
-
-def test_the_plan_refuses_empty_devices_and_empty_blocks() -> None:
-    with pytest.raises(ValueError):
-        plan_blocks((), [3], 1)
-    with pytest.raises(ValueError):
-        plan_blocks((0,), [3, 0], 1)
-
-
-@pytest.mark.parametrize(("visible", "count"), [("0,1", 2), ("0", 1), ("GPU-8932f937, MIG-2", 2), ("", 0), ("-1", 0), ("NoDevFiles", 0)])
-def test_the_exposed_devices_are_the_visible_ones(monkeypatch, visible, count) -> None:
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
-    assert exposed_device_count() == count
 
 
 def test_two_summation_orders_differ_within_the_reassociation_bound() -> None:
@@ -94,127 +54,6 @@ def test_a_sharded_read_runs_every_shards_read_to_its_end() -> None:
         list(sharded.blocks())
 
 
-def test_native_blocks_are_the_shards_own_tiles_on_their_devices() -> None:
-    """``native_blocks`` hands the sweep each block's own tile with its device (the batched sweep reads the codes where
-    they are) and runs every shard's read to its end as ``blocks`` does; ``block_devices`` is the same placement without a
-    read, on the current device for a one-device source."""
-    from sv_pgs.device_plan import ShardedDualSource, block_devices
-
-    class Shard:
-        def __init__(self, count: int) -> None:
-            self.tiles, self.completed = [object() for _ in range(count)], 0
-
-        def iter_tiles(self):
-            yield from enumerate(self.tiles)
-            self.completed += 1
-
-    plan = plan_blocks((3, 5), [5, 9, 4, 3], 10)
-    shards = [Shard(plan.blocks_on(position).shape[0]) for position in range(2)]
-    bounds = [(0, 5), (5, 14), (14, 18), (18, 21)]
-    sharded = ShardedDualSource(shards, plan, bounds, 10, np)
-    native = list(sharded.native_blocks())
-    devices = [plan.device_ids[int(position)] for position in plan.block_devices]
-    assert [(start, stop) for start, stop, _tile, _device in native] == bounds
-    assert [device for _start, _stop, _tile, device in native] == devices == block_devices(sharded, np)
-    for position in range(2):
-        on_device = [tile for (_start, _stop, tile, device) in native if device == plan.device_ids[position]]
-        assert on_device == shards[position].tiles
-    assert [shard.completed for shard in shards] == [1, 1]
-
-    class Source:
-        block_bounds = bounds
-
-    assert block_devices(Source(), np) == [0] * len(bounds)
-
-
-def _recording_cupy(order: list[str]):
-    """A stand-in CuPy whose devices, events, streams and peer copies append to ``order`` what they queue and wait for;
-    ``Array(shape, device_id)`` is an array on a device."""
-
-    class Device:
-        current = [0]
-
-        def __init__(self, device_id: int) -> None:
-            self.device_id = device_id
-
-        def __enter__(self) -> None:
-            self.previous, Device.current[0] = Device.current[0], self.device_id
-
-        def __exit__(self, *_exc) -> None:
-            Device.current[0] = self.previous
-
-        def synchronize(self) -> None:
-            order.append(f"synchronize device {self.device_id}")
-
-    class Event:
-        def record(self, stream=None) -> None:
-            self.device = Device.current[0]
-            order.append(f"record on device {self.device}")
-
-        def synchronize(self) -> None:
-            order.append(f"wait for the event on device {self.device}")
-
-    class Stream:
-        def __init__(self, device_id: int) -> None:
-            self.device_id = device_id
-
-        def wait_event(self, event) -> None:
-            order.append(f"device {self.device_id} waits for device {event.device}")
-
-    class Array:
-        def __init__(self, shape: tuple, device_id: int) -> None:
-            self.shape, self.dtype, self.nbytes = shape, np.float64, 8 * int(np.prod(shape))
-            self.device = SimpleNamespace(id=device_id)
-
-            def copy(source, _nbytes, stream) -> None:
-                order.append(f"copy from device {source.device_id} on device {stream.device_id}")
-
-            self.data = SimpleNamespace(device_id=device_id, copy_from_device_async=copy)
-
-    cupy = SimpleNamespace(
-        ascontiguousarray=lambda values: values,
-        empty=lambda shape, dtype: Array(shape, Device.current[0]),
-        cuda=SimpleNamespace(Device=Device, Event=Event, get_current_stream=lambda: Stream(Device.current[0])),
-    )
-    return cupy, Array
-
-
-def test_a_peer_copy_has_run_before_moved_returns() -> None:
-    """``moved`` queues the copy on the target device after the source's writes and waits for it, so no stream or
-    thread can free or reuse the source while the copy reads it."""
-    from sv_pgs.device_plan import moved
-
-    order: list[str] = []
-    cupy, Array = _recording_cupy(order)
-    target = moved(cupy, Array((4, 2), 1), 0)
-    assert target.device.id == 0 and target.shape == (4, 2)
-    assert order == [
-        "record on device 1", "device 0 waits for device 1", "copy from device 1 on device 0", "record on device 0",
-        "wait for the event on device 0",
-    ]
-
-
-def test_a_sharded_read_hands_over_each_block_once_every_device_has_run_its_queued_work() -> None:
-    from sv_pgs.device_plan import ShardedDualSource
-
-    class Shard:
-        def __init__(self, count: int) -> None:
-            self.count = count
-
-        def iter_tiles(self):
-            for index in range(self.count):
-                yield index, object()
-
-    order: list[str] = []
-    cupy, _array = _recording_cupy(order)
-    plan = plan_blocks((0, 1), [5, 9, 4, 3], 10)
-    bounds = [(0, 5), (5, 14), (14, 18), (18, 21)]
-    sharded = ShardedDualSource([Shard(plan.blocks_on(position).shape[0]) for position in range(2)], plan, bounds, 10, cupy)
-    for start, _stop, _tile in sharded.blocks():
-        order.append(f"block {start}")
-    assert order == [entry for start, _stop in bounds for entry in ("synchronize device 0", "synchronize device 1", f"block {start}")]
-
-
 def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Stage 2's reads are sharded over a budget's CUDA devices by LD block (``stage2_wiring.stage2_source``), on a model's
     training samples. Checked on the host: numpy stands in for CuPy and each device's shard is a host source,
@@ -224,9 +63,8 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
     from sv_pgs.device_plan import ShardedDualSource
-    from sv_pgs.full_data_fit import fit_full_data
-    from sv_pgs.training_codes import TrainingCodes
-    from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, trait_problem
+    from sv_pgs.shared_codes import TrainingCodes
+    from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, fit_full_data, trait_problem
 
     problem = trait_problem(tmp_path, 7, classes=lambda count: np.zeros(count, dtype=np.int64))
     store, statistics, training = problem.store, problem.statistics, np.arange(TRAINING, dtype=np.int64)

@@ -31,7 +31,9 @@ import numba
 import numpy as np
 from scipy import linalg
 
-from benchmarks.prior_study.arms import Cohort, accuracy
+from benchmarks.judge import accuracy, accuracy_beyond
+from benchmarks.machine import processor
+from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.tagging import SV, all_counts, beyond, blocks, products
 from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
 
@@ -247,12 +249,6 @@ def read_trait(folder: Path) -> dict[str, np.ndarray]:
             "rest": truth["phenotype"] - truth["genetic_value"]}
 
 
-def processor() -> str:
-    info = Path("/proc/cpuinfo")
-    named = [line.split(":", 1)[1].strip() for line in info.read_text().splitlines() if line.startswith("model name")] if info.exists() else []
-    return named[0] if named else platform.machine()
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("cohort", "tagging", "out"):
@@ -358,12 +354,12 @@ def main() -> None:
                     shown += effects[rows].astype(np.float32) @ (held_guessed - held_values[rows])
                 predicted.append(shown.astype(np.float64))
             truth = genetic_part * genetic[index, held].astype(np.float64)
-            judged = [accuracy(truth, prediction, held_covariates) for prediction in predicted]
+            judged = [accuracy_beyond(held_covariates, truth, prediction) for prediction in predicted]
             row = {"trait": name, "seed": seed, "heritability": heritability, "people": int(training.size), "european": args.european, "arm": arm,
                    "r2": judged[-1][0], "slope": judged[-1][1], "chains_r2": [r2 for r2, _slope in judged[:-1]],
                    "genetic_variance": float(beyond(truth[None], held_covariates).var()),
                    "seconds": time.perf_counter() - started, "python": platform.python_version(), "processor": processor(),
-                   "groups": {names[g]: accuracy(truth[held_group == g], predicted[-1][held_group == g], np.ones((int((held_group == g).sum()), 1)))[0] for g in range(len(names))}}
+                   "groups": {names[g]: accuracy(truth[held_group == g], predicted[-1][held_group == g])[0] for g in range(len(names))}}
             error, effects = truth - predicted[-1], genetic_part * trait["effects"]
             carriers = np.flatnonzero(effects[rows])
             around = others[effects[others] != 0]

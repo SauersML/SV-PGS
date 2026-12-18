@@ -26,7 +26,7 @@ import numpy as np
 from scipy.special import expit
 
 from benchmarks.compare_commits import git
-from benchmarks.contest import processor
+from benchmarks.machine import processor
 from benchmarks.prior_study.known_ways import added_associations, of_the_sum, positive
 from benchmarks.prior_study.related_diseases import correlations
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
@@ -96,7 +96,7 @@ def cohort(work: Path, seed: int) -> None:
 
 def _scored(work: Path, name: str, first: int, targets: np.ndarray, binary: bool, scale: np.ndarray) -> None:
     """``work``/NAME_FIRST.npz: everybody's genetic score [people, traits] times ``scale``, and what the fits of ``targets`` say about themselves."""
-    from sv_pgs.artifact import model_subset, predict_models
+    from sv_pgs.artifact import predict_models
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
@@ -115,8 +115,7 @@ def _scored(work: Path, name: str, first: int, targets: np.ndarray, binary: bool
     seconds, fitted = time.perf_counter() - started, [name not in model.failed for name in model.model_names]
     scores = np.zeros((training.size, count))
     if any(fitted):
-        scorable = model_subset(model, [name for name in model.model_names if name not in model.failed])
-        scores[:, fitted] = predict_models([scorable], store, np.arange(training.size), covariates, budget).genetic
+        scores[:, fitted] = predict_models([model], store, np.arange(training.size), covariates, budget).genetic
     converged = ["failed" if not has else "yes" if met else "no" for has, met in zip(fitted, model.converged)]
     about = {"seconds": seconds, "cores": len(os.sched_getaffinity(0)), "commit": git("rev-parse", "HEAD"), "python": platform.python_version(), "processor": processor()}
     np.savez(work / f"{name}_{first}.npz", scores=scores * scale, converged=np.array(converged), about=json.dumps(about))

@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, NDArray
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError
 
 FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
 """The certificate's measured terms, one number a model: one that is not finite was not measured."""

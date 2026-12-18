@@ -33,9 +33,8 @@ from scipy.linalg import qr, solve_triangular
 from sv_pgs._typing import F64Array
 from sv_pgs.fit_journal import recorded
 from sv_pgs.line_integrals import _GAUSSIAN_INTEGRAL, _QUADPACK_RELATIVE_FLOOR, _data_value, _line_log_integrals, _lines
-from sv_pgs.phase_timer import timing
 from sv_pgs.prior_curvature import CurvatureCorrection, _anchor_value, _anchored, _curvature_trace_gradient
-from sv_pgs.progress import log
+from sv_pgs.progress import log, timing
 from sv_pgs.scale_mixture import _EPSILON, _HALF_PRECISION, ScaleMixturePrior, SmoothingBlock, _digest, _penalty_matrix, _penalty_value, class_log_density
 from sv_pgs.tilted_laws import _PASSES_LEFT, _STEP_CACHE, Cavity, _Objective, _data_objective
 

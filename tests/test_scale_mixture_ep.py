@@ -23,10 +23,11 @@ from sv_pgs.prior_evidence import _corrected, _evidence, _laplace_corrections, _
 from sv_pgs.prior_search import FixedPoint, _newton_b, _proposal, fit_hyperparameters, hyper_step
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, _penalty_matrix, _penalty_value, _sum_to_zero_rows, class_log_density,
-    derived_lattice, halved_lattice, initial_hyperparameters, kernel_floor, kernel_top, log_scale, moment_start,
+    derived_lattice, halved_lattice, initial_hyperparameters, kernel_floor, kernel_top, log_scale,
     relattice, scale_mixture_prior, spacing_bound,
 )
 from sv_pgs.tilted_laws import Cavity, _components, _data_objective, _kernel_terms, tilted_moments
+from sv_pgs.trait_data import moment_start
 from tests.engine_support import patch_engine
 from tests.oracles import (
     INDEPENDENT_EFFECTS, _line_log_integral, _total_curvature, dense_mean_field, dense_mean_field_curvature,

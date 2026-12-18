@@ -40,9 +40,3 @@ def mosaic_codes(
     codes = np.rint(noisy * 127.0).astype(np.uint8).T.copy()
     codes[rng.choice(variants, size=max(1, variants // 100), replace=False)] = 3
     return codes
-
-
-def bubble_groups(rng: np.random.Generator, variants: int, maximum_run: int = 4) -> NDArray[np.int64]:
-    """Unsplittable group ids: runs of 1..``maximum_run`` adjacent variants share an id."""
-    runs = rng.integers(1, maximum_run + 1, size=variants)
-    return np.repeat(np.arange(variants), runs)[:variants].astype(np.int64)

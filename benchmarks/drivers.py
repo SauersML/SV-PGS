@@ -22,7 +22,6 @@ import gzip
 import io
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -40,9 +39,10 @@ import numpy as np
 from scipy.special import ndtr, ndtri
 from scipy.stats import qmc
 
-from benchmarks import panel_people, profile_log
+from benchmarks import judge, panel_people, profile_log
 from benchmarks.drivers_map import APART
-from benchmarks.prior_study.arms import accuracy, laws_learned, learned_with, provenance, replaced
+from benchmarks.machine import peak_gb
+from benchmarks.prior_study.arms import laws_learned, learned_with, provenance, replaced
 from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
@@ -240,21 +240,15 @@ def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram
     return total / sweeps
 
 
-def beyond_covariates(study: Study, values: np.ndarray) -> np.ndarray:
-    """What the covariates leave of the held-out people's ``values`` [people, ...]."""
-    covariates = np.column_stack([np.ones(TEST), study.covariates[-TEST:]])
-    return values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
-
-
 def judged(study: Study, trait: int, score: np.ndarray) -> dict[str, float]:
     """The held-out people's ``score`` against their true genetic value, both beyond the covariates. ``expected_r2`` is the mean over
     all truths that the data leave possible (``Study.likely``): the same on average as ``r2``, with less luck in it."""
-    r2, slope = accuracy(study.genetic[-TEST:, trait], score, np.column_stack([np.ones(TEST), study.covariates[-TEST:]]))
-    found = {"r2": r2, "slope": slope}
+    covariates = study.covariates[-TEST:]
+    found = dict(zip(("r2", "slope"), judge.accuracy_beyond(covariates, study.genetic[-TEST:, trait], score)))
     if trait in study.likely:
-        score, truths = beyond_covariates(study, np.asarray(score, dtype=np.float64)), study.likely[trait]
-        size = (score @ score) * np.einsum("ij,ij->j", truths, truths)
-        found["expected_r2"] = float(np.mean(np.divide((score @ truths) ** 2, size, out=np.zeros_like(size), where=size > 0)))
+        score, truths = judge.beyond(covariates, np.asarray(score, dtype=np.float64)), study.likely[trait]
+        along, size = score @ truths, (score @ score) * np.einsum("ij,ij->j", truths, truths)
+        found["expected_r2"] = float(np.mean(np.divide(along * np.abs(along), size, out=np.zeros_like(size), where=size > 0)))
     return found
 
 
@@ -303,7 +297,7 @@ def references(study: Study, keep: Path | None = None) -> dict[str, list[dict[st
                 if apart <= APART:
                     break
             kept[f"trait{trait}_effects"] = np.concatenate([draws for _mean, draws in chains])
-            study.likely[trait] = beyond_covariates(study, (kept[f"trait{trait}_effects"] @ study.genotypes[:, -TEST:].astype(np.float32)).T.astype(np.float64))
+            study.likely[trait] = judge.beyond(study.covariates[-TEST:], (kept[f"trait{trait}_effects"] @ study.genotypes[:, -TEST:].astype(np.float32)).T.astype(np.float64))
             best.append(judged(study, trait, means.mean(axis=0) @ dosages[:, -TEST:]) | {"apart": apart, "sweeps": times * SWEEPS})
     if keep is not None:
         np.savez_compressed(keep, **kept)
@@ -340,13 +334,6 @@ def keep_posterior(path: Path, study: Study, scorings: Sequence, laws: Sequence[
         law = dict(learned) | scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")}
         arrays |= {f"trait{trait}_{name}": values for name, values in law.items()}
     np.savez_compressed(path, **{name: values.astype(np.float32) if values.dtype == np.float64 else values for name, values in arrays.items()})
-
-
-def peak_gb(start: bool = False) -> float:
-    """This process's peak memory since the last call with ``start``."""
-    if start:
-        Path("/proc/self/clear_refs").write_text("5")
-    return int(re.search(r"VmHWM:\s+(\d+)", Path("/proc/self/status").read_text())[1]) / 1e6
 
 
 @contextlib.contextmanager
@@ -389,8 +376,8 @@ def told_law(law: object) -> dict[str, list] | None:
 
 
 def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "learned") -> list[dict[str, object]]:
-    """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. Its seconds are those of
-    all traits together. The posterior goes to the file ``keep``, the log beside it. ``law``: one of ``LAWS``."""
+    """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. A trait without a fit has
+    an r2 of 0. Its seconds are those of all traits together. The posterior goes to the file ``keep``, the log beside it. ``law``: one of ``LAWS``."""
     from sv_pgs import fit_model
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
@@ -423,13 +410,19 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
             predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
         save_model(root / "model", model)
         verdicts = [profile_log.verdict(root / "model", trait) for trait in range(count)]
-    terms, means = model.certificate, predicted.genetic.means
+    terms, column = model.certificate, {name: place for place, name in enumerate(predicted.model_names)}
+
+    def score(trait: int) -> dict[str, float]:
+        if f"trait{trait}" in predicted.failed:
+            return {"r2": 0.0, "slope": np.nan}
+        means, expected = (values[:, column[f"trait{trait}"]] for values in (predicted.genetic.means, predicted.predictive_mean))
+        return judged(study, trait, means) | (risks(study, trait, means, expected) if binary else {})
+
     if keep is not None:
         laws = [learned_with(learned, np.asarray(scoring.coefficients))[1] or {} for scoring in model.scoring]
         keep_posterior(keep, study, model.scoring, [law | {"noise": np.array(noise)} for law, noise in zip(laws, model.noise_variance, strict=True)])
     return [{
-        **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
-        **verdicts[trait], "seconds": seconds, "peak_gb": peak,
+        **score(trait), **verdicts[trait], "seconds": seconds, "peak_gb": peak,
         "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
         "found_nothing": "yes" if found_nothing(terms)[trait] else "no", "settled": "yes" if terms["prior_settled"][trait] else "no",
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),

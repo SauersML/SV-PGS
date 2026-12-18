@@ -8,8 +8,8 @@ import numpy as np
 
 from sv_pgs._typing import F64Array
 from sv_pgs.binary_likelihood import fit_binary_covariates, predictive_intercept_shift
-from sv_pgs.column_space import column_space, covariance_root
 from sv_pgs.config import TraitType
+from sv_pgs.covariates import column_space, covariance_root
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate, state_digest

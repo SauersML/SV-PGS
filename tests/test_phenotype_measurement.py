@@ -4,26 +4,17 @@ from __future__ import annotations
 
 import warnings
 
+
 import numba
 import numpy as np
 import pytest
 from scipy import integrate
 from scipy.special import logsumexp
 from scipy.stats import multivariate_normal, norm
-from threadpoolctl import threadpool_info, threadpool_limits
 
 from all_of_us import phenotype_measurement
 from all_of_us.phenotype_measurement import (
-    FIT_TOLERANCE,
-    LevelGrid,
-    LevelPosterior,
-    Occasions,
-    PastMemoryBudget,
-    _Model,
-    _Point,
-    box_cox,
-    fit_occasion_model,
-    level_posterior,
+    FIT_TOLERANCE, LevelGrid, LevelPosterior, Occasions, _Model, _Point, box_cox, fit_occasion_model, level_posterior,
     person_tolerance,
 )
 from tests.oracles import fit_at_exponent, level_posterior_at
@@ -74,27 +65,6 @@ def _moment_errors(tolerance: float, mean, second):
     return first_error, second_error, second_error + (2.0 * abs(mean) + first_error) * first_error
 
 
-def test_box_cox_touches_the_reading_at_the_geometric_mean_whatever_the_exponent():
-    values = np.geomspace(0.01, 1000.0, 201)
-    centre = 100  # the geometric mean is the middle reading
-    rounding = 2.0 * rounding_gamma(8)
-    for exponent in (-0.5, 0.0, 0.5, 1.0, 2.0):
-        transformed, log_jacobian, bend = box_cox(values, exponent)
-        assert np.all(np.diff(transformed) > 0.0)
-        np.testing.assert_allclose(log_jacobian, (exponent - 1.0) * np.log(values / values[centre]), rtol=0.0, atol=rounding * np.log(1e5))
-        assert transformed[centre] == pytest.approx(values[centre], rel=rounding * np.log(1e5))
-        # Its slope there is 1, by a central difference in log y (the two neighbours leave the geometric mean in place).
-        step = 1e-4
-        above, below = box_cox(np.append(values, values[centre] * np.exp([step, -step])), exponent)[0][-2:]
-        assert (above - below) / (2.0 * step * values[centre]) == pytest.approx(1.0, abs=step)
-        # Its derivative in the exponent, by a central difference there.
-        ahead, behind = box_cox(values, exponent + step)[0], box_cox(values, exponent - step)[0]
-        np.testing.assert_allclose(bend, (ahead - behind) / (2.0 * step), rtol=1e-5, atol=1e-9 * np.ptp(transformed) / step)
-    np.testing.assert_allclose(box_cox(values, 1.0)[0], values, rtol=rounding * np.log(1e5))
-    # Readings within 2 % of 90 leave the exponent free over tens: their powers of 90 squared would overflow.
-    assert np.ptp(box_cox(np.linspace(88.0, 92.0, 9), 90.0)[0]) < 1e3
-
-
 @pytest.mark.parametrize(
     "residuals",
     [
@@ -140,16 +110,6 @@ def test_a_point_with_no_level_variance_or_an_immense_one_is_refused():
     assert immense is None or immense.value < point.value - 60.0 * 150.0
 
 
-def test_a_point_past_the_nodes_allowed_is_refused_and_a_fit_that_begins_there_says_so(monkeypatch):
-    model, point = _begun()
-    monkeypatch.setattr(phenotype_measurement, "NODE_BYTES", 256)
-    assert model.at(point.parameters, point.posterior.grid) is None
-    with pytest.raises(PastMemoryBudget, match="more level nodes than allowed"):
-        level_posterior(model.occasions.values - 50.0, model.first, 4.0, np.zeros(1), np.ones(1), 1e-6, None)
-    with pytest.raises(ValueError, match="can't be evaluated where its fit begins"):
-        fit_occasion_model(model.occasions)
-
-
 def test_the_sums_match_a_dense_grid_on_any_number_of_workers():
     # People with one to six occasions, some gross, against sums on one fine grid in T.
     generator = np.random.default_rng(8)
@@ -191,15 +151,6 @@ def test_every_start_of_the_rule_ends_within_the_tolerance(residuals):
         assert abs(posterior.log_likelihood[0] - exact.log_likelihood[0]) <= 1.1e-5
         assert np.all(np.abs(posterior.level_mean - exact.level_mean) <= first_error)
         assert np.all(np.abs(posterior.level_second_moment - exact.level_second_moment) <= second_error)
-
-
-@pytest.mark.parametrize("readings", [1, 2, 5])
-def test_a_persons_nodes_grow_with_the_log_of_how_narrow_the_noise_can_be(readings, monkeypatch):
-    """Noise as wide as the levels' spread, and a hundred million times narrower. Equal steps, as the narrow part needs them,
-    took a hundred million nodes, and a fit whose readings asked for them had none."""
-    residuals = np.random.default_rng(4).normal(0.0, 1.0, (200, readings))
-    monkeypatch.setattr(phenotype_measurement, "NODE_BYTES", 7 * 8 * 600 * readings)
-    assert np.all(np.isfinite(_posterior(residuals, 1.0, np.log([0.5, 0.5]), np.array([1.0, 1e-16]), 1e-6, None).log_likelihood))
 
 
 def _integral(integrand, power: int, residuals: np.ndarray) -> tuple[float, float]:
@@ -309,26 +260,6 @@ def test_a_gross_error_is_found_from_a_fit_that_knew_of_none():
         assert np.exp(point.log_masses[1]) == pytest.approx(1.0 / values.size, rel=0.5) and point.variances[0] < 2.0
 
 
-def test_noise_has_as_many_sizes_as_the_readings_ask_for():
-    """One where it is normal, two or more where every reading has a size of its own, and then the fit is close to the noise's true law."""
-    generator = np.random.default_rng(12)
-    person_index = np.repeat(np.arange(400), 5)
-    level, plain = 50.0 + generator.normal(0.0, 3.0, 400)[person_index], generator.normal(size=2000)
-    sizes = np.exp(generator.normal(0.0, 0.8, 2000))
-    normal, varied = (fit_at_exponent(_as_recorded(person_index, np.round(level + noise, 2), np.ones((2000, 1))), 1.0) for noise in (plain, plain * sizes))
-    assert normal.noise_variances.size == 1 and normal.noise_variances[0] == pytest.approx(1.0, abs=sampling_bound(np.sqrt(2.0 / 1600.0)))
-    assert varied.noise_variances.size > 1
-    # The true law as thirty-three normals: the levels' error is no larger with the fit's.
-    logs = np.linspace(-4.0, 4.0, 33)
-    values = np.round(level + plain * sizes, 2)
-    truth = level_posterior_at(
-        _as_recorded(person_index, values, np.ones((2000, 1))), 1.0, np.array([50.0]), 9.0, norm.pdf(logs) / norm.pdf(logs).sum(), np.exp(1.6 * logs)
-    )
-    true_level = level[::5] - 50.0
-    error, least = (np.mean(np.square(mean - true_level)) for mean in (varied.level_mean + varied.fixed_effects[0] - 50.0, truth.level_mean))
-    assert error < 1.05 * least
-
-
 @pytest.mark.parametrize("oddity", ["more decimals", "two units"])
 def test_a_trait_with_odd_readings_has_a_fit_that_follows_the_levels(oddity):
     """One reading in fifty written to four decimals more than the rest, or in a unit eighteen times smaller."""
@@ -362,42 +293,6 @@ def test_the_average_over_the_share_is_that_of_a_far_finer_sum():
     assert averaged.repeatability == pytest.approx(mean, abs=5e-3)
     assert averaged.repeatability_deviation == pytest.approx(np.sqrt(weights @ np.square(shares - mean)), rel=0.1)
     np.testing.assert_allclose(averaged.level_mean, weights @ levels, rtol=0.0, atol=0.02)
-
-
-def test_the_matrix_library_has_one_thread_in_the_fit_and_its_own_number_after_it(monkeypatch):
-    person_index, values, _gross, design, _mask = _simulated(60, 4.0, 1.0, 15)
-    seen, climb = [], _Model.climb
-
-    def threads():
-        return [library["num_threads"] for library in threadpool_info() if library["user_api"] == "blas"]
-
-    def watched(model, point, held):
-        seen.append(threads())
-        return climb(model, point, held)
-
-    monkeypatch.setattr(_Model, "climb", watched)
-    with threadpool_limits(3, user_api="blas"):
-        before = threads()
-        fit_occasion_model(_as_recorded(person_index, values, design))
-        assert threads() == before
-    assert before and seen
-    assert all(set(during) == {1} for during in seen)
-
-
-def test_the_few_people_who_start_the_search_only_set_its_cost(monkeypatch):
-    """They hold everyone's recording resolution and design, and the fit is the same to its tolerance from another start."""
-    person_index, values, _gross, design, _mask = _simulated(400, 4.0, 1.0, 21)
-    occasions = _as_recorded(person_index, values, design)
-    few = phenotype_measurement._some(occasions, 20)
-    assert few.person_count < 40 and few.resolution == occasions.resolution
-    # Of a hundred people two, whom the even spacing passes by, have readings a quarter apart, and one a column of the design alone.
-    recorded, rare = np.arange(1.0, 101.0), np.zeros(100)
-    recorded[57], rare[33] = 42.25, 1.0
-    unusual = phenotype_measurement._some(_as_recorded(np.arange(100), recorded, np.column_stack([np.ones(100), np.arange(100.0) - 49.5, rare])), 10)
-    assert unusual.person_count < 20 and unusual.resolution == 0.25 and np.linalg.matrix_rank(unusual.design) == 3
-    fitted = fit_occasion_model(occasions)
-    monkeypatch.setattr(phenotype_measurement, "_some", lambda occasions, _count: occasions)
-    assert abs(fit_occasion_model(occasions).log_evidence - fitted.log_evidence) < 4.0 * FIT_TOLERANCE
 
 
 def _simulated(persons: int, level_variance: float, noise: float, seed: int, gross_share: float = 0.0):

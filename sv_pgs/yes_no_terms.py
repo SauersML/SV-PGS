@@ -28,8 +28,8 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.host_kernels import WIDEST, _growths, _logarithms
 from sv_pgs.piece_sweeps import _exponentials, _largest
-from sv_pgs.single_precision import WIDEST, _growths, _logarithms
 
 NARROW = 0.2**2
 """The variance of a node, in squared units, up to which the likelihood is a parabola across it."""

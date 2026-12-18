@@ -35,7 +35,7 @@ import numpy as np
 
 from benchmarks.averages import learn_law
 from benchmarks.averages.same_people import noiseless, r2_of
-from benchmarks.compare_commits import score_beyond
+from benchmarks.judge import score_beyond
 from benchmarks.law_test import Law, Trait
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law

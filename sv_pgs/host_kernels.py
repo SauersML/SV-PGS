@@ -1,5 +1,5 @@
 """Numba kernels on the host: their scheduling, the products of dense blocks of sample-side columns (``cross``, ``product``,
-``complement``) and that of a stored float32 matrix (``promoted_product``)."""
+``complement``), and exponentials and logarithms in single precision."""
 from __future__ import annotations
 
 import math
@@ -191,33 +191,6 @@ def _complement(values, root, models, covariates, factors, before, after, rows, 
                     out[first + i, k] = weight * projected if after else projected
 
 
-@compiled(parallel=True, nogil=True)
-def _promoted(matrix, values, transposed, rows, span, out):
-    """``promoted_product``: each task's rows of the result, a cache-sized block of the matrix at a time."""
-    depth, columns = values.shape
-    for task in numba.prange(-(-out.shape[0] // rows)):
-        first = np.int64(task) * rows
-        last = min(out.shape[0], first + rows)
-        height = last - first
-        total, part, held = np.zeros((height, columns)), np.empty((height, columns)), np.empty(height * span)
-        for start in range(0, depth, span):
-            stop = min(depth, start + span)
-            if transposed:
-                across = held[: (stop - start) * height].reshape((stop - start, height))
-                for i in range(stop - start):
-                    for j in range(height):
-                        across[i, j] = matrix[start + i, first + j]
-                np.dot(across.T, values[start:stop], part)
-            else:
-                along = held[: height * (stop - start)].reshape((height, stop - start))
-                for i in range(height):
-                    for j in range(stop - start):
-                        along[i, j] = matrix[first + i, start + j]
-                np.dot(along, values[start:stop], part)
-            total += part
-        out[first:last] = total
-
-
 @compiled(nogil=True)
 def _by_place(place, count):
     """The rows by their places, those of one place in their own order, and where each place's begin."""
@@ -311,13 +284,80 @@ def complement(
     return out
 
 
-def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False) -> NDArray[np.float64]:
-    """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``."""
-    matrix, values = np.asarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
-    depth, height = matrix.shape if transposed else matrix.shape[::-1]
-    if values.ndim != 2 or values.shape[0] != depth:
-        raise ValueError(f"the operand must be [{depth}, K]")
-    out, side = np.empty((height, values.shape[1])), _block_side()
-    with workers_for(matrix.size * values.shape[1]):
-        _launch_blas(_promoted, matrix, values, transposed, _ROWS, side, out)
-    return out
+# Exponentials and logarithms of many numbers at once in single precision, right to the last digits. They have no branches, so a processor
+# takes as many at a time as it has lanes.
+_LOWEST = np.float32(np.ceil(np.log(np.finfo(np.float32).tiny)))
+"""Below this an exponential counts as this one's, for beside a law's largest weight, near 1, it is nothing."""
+
+_ROUNDS = np.float32(1.5 * 2.0**23)
+"""Added to a small number it leaves the nearest whole one in the lowest bits."""
+
+_PER_LN2, _LN2_HIGH, _LN2_LOW = np.float32(1.0 / np.log(2.0)), np.float32(0.693359375), np.float32(np.log(2.0) - 0.693359375)
+"""log 2 in two parts: the first has 9 bits, so its product with an exponent is exact."""
+
+_SERIES = tuple(np.float32(1.0 / factorial) for factorial in (2, 6, 24, 120, 720, 5040))
+"""The terms of the exponential series from x^2 to x^7: the next is below the last digit where |x| is at most log 2 / 2."""
+
+WIDEST = np.float32(80.0)
+"""e to this power, and its inverse, are numbers of single precision."""
+
+_ROOT_HALF = np.int32(0x3F3504F3)
+"""The bits of 1 / sqrt(2), rounded down."""
+
+_LOGARITHM = tuple(np.float32(value) for value in (
+    7.0376836292e-2, -1.1514610310e-1, 1.1676998740e-1, -1.2420140846e-1, 1.4249322787e-1, -1.6668057665e-1, 2.0000714765e-1, -2.4999993993e-1, 3.3333331174e-1,
+))
+"""P in log(1 + x) = x - x^2 / 2 + x^3 P(x) from 1 / sqrt(2) to sqrt(2)."""
+
+
+@compiled(nogil=True, fastmath={"contract"})
+def _exponentials(values, powers):
+    """values = e^values for values of at most 0, in single precision, as ``piece_sweeps._exponentials`` in double."""
+    second, third, fourth, fifth, sixth, seventh = _SERIES
+    one, bias = np.float32(1.0), np.int32(127)
+    bits = powers.view(np.int32)
+    for i in range(values.shape[0]):
+        value = _LOWEST if values[i] < _LOWEST else values[i]
+        powers[i] = value * _PER_LN2 + _ROUNDS
+        whole = powers[i] - _ROUNDS
+        x = (value - whole * _LN2_HIGH) - whole * _LN2_LOW
+        values[i] = one + x * (one + x * (second + x * (third + x * (fourth + x * (fifth + x * (sixth + x * seventh))))))
+    for i in range(values.shape[0]):
+        bits[i] = np.int32((bits[i] + bias) << 23)
+    for i in range(values.shape[0]):
+        values[i] *= powers[i]
+
+
+@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
+def _growths(values, powers):
+    """values = e^values - 1 for values of at most ``WIDEST``, also where that is far below 1."""
+    second, third, fourth, fifth, sixth, seventh = _SERIES
+    one, bias, bits = np.float32(1.0), np.int32(127), powers.view(np.int32)
+    for i in range(values.shape[0]):
+        value = -WIDEST if values[i] < -WIDEST else values[i]
+        powers[i] = value * _PER_LN2 + _ROUNDS
+        whole = powers[i] - _ROUNDS
+        x = (value - whole * _LN2_HIGH) - whole * _LN2_LOW
+        values[i] = x * (one + x * (second + x * (third + x * (fourth + x * (fifth + x * (sixth + x * seventh))))))
+    for i in range(values.shape[0]):
+        bits[i] = np.int32((bits[i] + bias) << 23)
+    for i in range(values.shape[0]):
+        values[i] = values[i] * powers[i] + (powers[i] - one)
+
+
+@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
+def _logarithms(values, powers, exponents):
+    """values = log(1 + values) for values of at least -1/2, also where that is far below 1."""
+    a, b, c, d, e, f, g, h, k = _LOGARITHM
+    one, half, bits = np.float32(1.0), np.float32(0.5), powers.view(np.int32)
+    for i in range(values.shape[0]):
+        powers[i] = one + values[i]
+        values[i] = (values[i] - (powers[i] - one)) / powers[i]  # what the sum has rounded away
+    for i in range(values.shape[0]):
+        exponents[i] = np.int32((bits[i] - _ROOT_HALF) >> 23)
+    for i in range(values.shape[0]):
+        bits[i] = np.int32(bits[i] - np.int32(exponents[i] << 23))
+    for i in range(values.shape[0]):
+        x, whole = (powers[i] - one) + values[i] * powers[i], np.float32(exponents[i])
+        series = (((((((a * x + b) * x + c) * x + d) * x + e) * x + f) * x + g) * x + h) * x + k
+        values[i] = (x + (x * x * (x * series) - half * x * x)) + whole * _LN2_LOW + whole * _LN2_HIGH

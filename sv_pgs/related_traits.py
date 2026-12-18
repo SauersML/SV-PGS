@@ -31,8 +31,8 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.binary_likelihood import logistic_expectations, predictive_intercept_shift, shared_genetic_variance
-from sv_pgs.column_space import covariate_basis
 from sv_pgs.compiled import compiled, launch
+from sv_pgs.covariates import covariate_basis
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.progress import log
 from sv_pgs.saved_fit import FittedPeople

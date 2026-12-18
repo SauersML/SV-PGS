@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import platform
 import statistics
 import sys
 import time
@@ -24,6 +23,7 @@ import numpy as np
 from numba.extending import get_cython_function_address
 from threadpoolctl import threadpool_limits
 
+from benchmarks.machine import processor
 from benchmarks.summarize import read_table, table_text
 
 SIZES = ((200, 100), (200, 2_000), (500, 100), (500, 2_000), (1_000, 100), (1_000, 500), (2_000, 100))
@@ -188,12 +188,6 @@ def _error(systems: list[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> float:
     return float(max(errors))
 
 
-def _processor() -> str:
-    known = Path("/proc/cpuinfo")
-    names = [line.split(":", 1)[1].strip() for line in known.read_text().splitlines() if line.startswith("model name")] if known.exists() else []
-    return names[0] if names else platform.processor()
-
-
 def _rows(side: Any, on: str, workers: int | str, size: int, matrices: int, repeat: int | None) -> Iterator[dict[str, object]]:
     """The steps' times once; nothing with ``repeat`` None, the round that compiles."""
     known = {"on": on, "workers": workers, "way": side.way, "precision": np.dtype(side.dtype).name, "size": size, "matrices": matrices, "records": RECORDS * size}
@@ -222,7 +216,7 @@ def measure(sizes: tuple[tuple[int, int], ...], workers: int) -> Iterator[dict[s
         roots = np.exp(0.5 * generator.standard_normal((matrices, records)))
         right = generator.standard_normal((matrices, max(COLUMNS), size))
         for dtype in (np.float64, np.float32):
-            sides: list[tuple[Any, str, int | str]] = [(_Host(dtype), _processor(), workers)]
+            sides: list[tuple[Any, str, int | str]] = [(_Host(dtype), processor(), workers)]
             if cupy is not None:
                 card = cupy.cuda.runtime.getDeviceProperties(0)["name"].decode()
                 sides += [(_Card(cupy, dtype, batched), card, "") for batched in (True, False)]

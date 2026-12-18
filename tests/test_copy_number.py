@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 from sv_pgs._typing import F64Array, NDArray, U8Array
+from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.copy_number import allele_count_decode, copy_number_codes_per_unit, modal_copy_numbers
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 
 def encode_copy_numbers(copy_numbers: NDArray, codes_per_unit: NDArray) -> U8Array:
@@ -75,8 +76,8 @@ def test_allele_count_records_decode_as_today() -> None:
 
 def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_path) -> None:
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.product_statistics import compute_product_statistics
-    from sv_pgs.training_codes import TrainingCodes
+    from sv_pgs.shared_codes import TrainingCodes
+    from sv_pgs.store_block_source import compute_product_statistics
     from tests.budgets import cpu_budget
     from tests.phenotype_bounds import rounding_gamma
     from tests.stage0_support import mosaic_codes

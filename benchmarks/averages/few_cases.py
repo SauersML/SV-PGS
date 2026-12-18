@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import accuracy, beyond, score_beyond
 
 KINDS = ("measured", "published", "sparse", "dense")
 DRAWS = 8
@@ -96,10 +96,9 @@ def fitted(cohort: Path, store_folder: Path, name: str, cases: float, heritabili
     for way, (mean, seconds) in ways.items():
         effects = np.zeros(len(held), dtype=np.float32)
         effects[np.asarray(laws[0].store_rows)] = mean / laws[0].signed_scales
-        score = score_beyond(covariates[~training], effects @ held)
-        both, own = float(score @ truth), float(score @ score)
+        r2, slope = accuracy(truth, score_beyond(covariates[~training], effects @ held))
         rows.append({
-            "trait": name, "cases": cases or round(float(ill.mean()), 4), "ill": int(ill[inside].sum()), "way": way, "r2": both**2 / own / float(truth @ truth) if own > 0.0 else 0.0, "slope": both / own if own > 0.0 else None,
+            "trait": name, "cases": cases or round(float(ill.mean()), 4), "ill": int(ill[inside].sum()), "way": way, "r2": r2, "slope": None if np.isnan(slope) else slope,
             "seconds": round(seconds, 1), "converged": bool(fit.certificate.outer_criterion_met[0]),
         })
     return rows

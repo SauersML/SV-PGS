@@ -7,14 +7,14 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import piece_chains, single_precision, yes_no_terms
+from sv_pgs import host_kernels, piece_chains, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
+from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import SUMS, Law, PieceChains, _Laws, chains_of, laid, shared_by_chains
 from sv_pgs.piece_sweeps import Pieces, entering
-from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
 from tests.test_piece_chains import in_one_read, read
 from tests.test_piece_sweeps import Source
@@ -283,11 +283,11 @@ def _lost_at(far, bend, share, square):
 def test_growths_and_logarithms_are_right_to_the_last_digits() -> None:
     values = np.concatenate([np.linspace(-80.0, 80.0, 4_001), np.geomspace(1e-12, 1.0, 400), -np.geomspace(1e-12, 1.0, 400)]).astype(np.float32)
     found = values.copy()
-    single_precision._growths(found, np.empty_like(found))
+    host_kernels._growths(found, np.empty_like(found))
     np.testing.assert_allclose(found, np.expm1(values.astype(np.float64)), rtol=1e-6)
     values = np.concatenate([np.linspace(-0.5, 3.0, 4_001), np.geomspace(1e-12, 1e34, 2_000)]).astype(np.float32)
     found = values.copy()
-    single_precision._logarithms(found, np.empty_like(found), np.empty(found.size, dtype=np.int32))
+    host_kernels._logarithms(found, np.empty_like(found), np.empty(found.size, dtype=np.int32))
     np.testing.assert_allclose(found, np.log1p(values.astype(np.float64)), rtol=5e-7, atol=1e-30)
 
 

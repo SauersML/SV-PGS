@@ -33,9 +33,10 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.stats import norm
 
-from benchmarks import compare_commits, simulate
-from benchmarks.contest import processor, put
+from benchmarks import compare_commits, judge, simulate
+from benchmarks.contest import put
 from benchmarks.drivers import BURN, LONGER, SWEEPS, probit_mean
+from benchmarks.machine import processor
 from benchmarks.prior_study import arms
 from benchmarks.prior_study import traits as study
 from benchmarks.prior_study.ceiling import linked
@@ -100,7 +101,7 @@ def best(cohort: Path, out: Path, workers: int) -> None:
     basis = np.linalg.qr(np.column_stack([np.ones(training), people["covariates"][:training]]))[0].astype(np.float32)
     design = dosages[:, :training] - (dosages[:, :training] @ basis) @ basis.T
     gram = design @ design.T
-    near, beside = linked(gram), np.column_stack([np.ones(held.shape[0]), held])
+    near = linked(gram)
 
     def one(name: str) -> None:
         started, target = time.perf_counter(), out / cohort.name / name / "best.json"
@@ -110,7 +111,7 @@ def best(cohort: Path, out: Path, workers: int) -> None:
             with ThreadPoolExecutor(2) as pair:
                 effects = [mean.astype(np.float32) for mean in pair.map(chain, (0, 1))]
             scores = [mean @ dosages[:, training:] for mean in effects]
-            alike = arms.accuracy(*scores, beside)[0]
+            alike = judge.accuracy_beyond(held, *scores)[0]
             if alike >= ALIKE:
                 break
         put(target.with_suffix(".npz"), lambda path: np.savez(path, genetic_mean=0.5 * (scores[0] + scores[1])))

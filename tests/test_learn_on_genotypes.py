@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +12,10 @@ import pytest
 from scipy.stats import norm
 
 from benchmarks.averages import learn_on_genotypes
-from benchmarks.compare_commits import beyond
+from benchmarks.judge import beyond
 from sv_pgs import effect_law, law_learning
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.law_learning import PASSES, Starts, Trait, averaged, learn, one_read
+from sv_pgs.law_learning import PASSES, Starts, averaged, learn, one_read
 from sv_pgs.piece_chains import SUMS
 from sv_pgs.posterior_chains import CHAINS
 from sv_pgs.side_by_side import side_by_side
@@ -96,12 +97,12 @@ def test_the_slopes_and_means_of_a_piece_are_those_of_sums_by_record(cohort: Pat
 
     def work(engine: learn_on_genotypes.Engine) -> None:
         _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
-        starts, beside = (Starts(Trait.of(engine.main, engine.noises[0]), columns, base, 2, 4, 10, 3) for _own in range(2))
+        starts, beside = (Starts(engine.trait, columns, base, 2, 4, 10, 3) for _own in range(2))
         moved, parts = range(0, len(engine.stretches), 2), effect_law.pieces_of(len(engine.stretches))
         for own in (starts, beside):
             own.hold_at([effect_law.start(name, engine.levels[0], columns.shape[1]) for name in ("few", "wide")])
         starts.read(moved, keep=True)
-        engine.main.gaussian.source.together(one_read, (beside.moving, np.repeat(beside.noise, 4), moved, None))
+        engine.trait.gaussian.source.together(one_read, (beside.moving, np.repeat(beside.noise, 4), moved, None))
         assert "sums" not in vars(starts.moving) and not starts.moving.visits.any()
         averages, slopes = beside.moving.averages().reshape(2, 2, -1, engine.rows.size), starts.slopes(moved, parts)
         for start in range(2):
@@ -123,10 +124,11 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_said_of_i
 
     def work(engine: learn_on_genotypes.Engine) -> None:
         _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
-        labels, others = engine.values[0] if trait == "ill" else None, np.arange(engine.rows.size) % 3 == 1
+        others = np.arange(engine.rows.size) % 3 == 1
+        own = replace(engine.trait, own=engine.trait.own & ~others, left=np.where(others, 1.0, engine.trait.left))
         for unread, said in ((np.nan, 0.0), (50.0, 3.0)):
             noted = effect_law.OwnColumns(np.where(others, said, columns.frequency), np.where(others[:, None], said, columns.others))
-            learnt = learn(engine.main, engine.moments[0], noted, np.where(others, unread, base), np.flatnonzero(~others), labels, seed=3, rounds=6, share=2, again=0)
+            learnt = learn(own, noted, np.where(others, unread, base), seed=3, rounds=6, share=2, again=0)
             assert not learnt.means[:, :, others].any() and np.all(learnt.means[:, :, ~others].any(axis=(0, 1)))
             assert not learnt.chains.moving.effect[:, others].any()
             found.append((learnt.means, learnt.noise, np.array(learnt.verdict[3:]), *(law["numbers"] for law in learnt.laws)))
@@ -138,18 +140,17 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_said_of_i
         np.testing.assert_array_equal(first, second)
 
 
-@pytest.mark.parametrize("trait", ["made_up", "ill"])
-def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str) -> None:
-    """To the bit, also where as many rounds follow again, and so do its chains where they go on with the last laws."""
+@pytest.mark.parametrize(("trait", "first"), [("made_up", law_learning.FIRST), ("ill", law_learning.FIRST), ("made_up", 1), ("ill", 1)])
+def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str, first: int) -> None:
+    """To the bit, also where as many rounds follow again or more of the genome does, and so do its chains where they go on with the last laws."""
     done, rounds, judged = [], 6, law_learning.verdict
     monkeypatch.setattr(law_learning, "verdict", lambda *given: judged(*given)._replace(settled=False))
 
     def work(engine: learn_on_genotypes.Engine) -> None:
         _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
-        labels = engine.values[0] if trait == "ill" else None
 
         def found() -> tuple:
-            learnt = learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=3, rounds=rounds, share=2, again=1)
+            learnt = learn(engine.trait, columns, base, seed=3, rounds=rounds, share=2, again=1, first=first)
             laws = [{name: value for name, value in law.items() if name != "seconds"} for law in learnt.laws]
             learnt.chains.read(keep=True)
             return laws, learnt.means, learnt.noise, tuple(learnt.verdict), learnt.chains.means(), learnt.chains.noise
@@ -157,8 +158,8 @@ def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_
         expected = found()
         ended, stops = stopped_at_every_save(tmp_path, found, monkeypatch)
         # A read for the way to the first laws and one a round, a stop after each block that has pieces and after each read, and once more with all that they left.
-        reads, blocks = 2 * rounds + 1, np.count_nonzero(engine.main.pieces.of_block)
-        assert blocks > 1 and _bits(ended) == _bits(expected) and stops == reads * (blocks + 1) + 1
+        reads, blocks = 2 * rounds + 1, np.count_nonzero(engine.trait.pieces.of_block)
+        assert blocks > 1 and _bits(ended) == _bits(expected) and (stops == reads * (blocks + 1) + 1 if first == law_learning.FIRST else stops > 2 * reads)
         done.append(True)
 
     with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:
@@ -176,13 +177,12 @@ def test_a_card_learns_two_traits_at_once(cohort: Path, trait: str) -> None:
             _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
 
             def fit(number: int, seat: Any) -> None:
-                labels = engine.values[number] if trait == "ill" else None
-                learnt = learn(engine.main_of(number, seat), engine.moments[number], columns, base, labels=labels, seed=3, rounds=25, share=2, again=0)
+                learnt = learn(engine.trait_of(number, seat), columns, base, seed=3, rounds=25, share=2, again=0)
                 learnt.chains.hold_at([law["numbers"] for law in learnt.laws])
                 held = averaged(learnt.chains, 2, 8)
                 found[number] = learn_on_genotypes.judged(problem, engine, np.concatenate([held, learnt.means])), learnt.noise, learnt.chains.explained(), learnt.chains.copied(CHAINS, PASSES).states()
 
-            side_by_side(engine.main.gaussian.source, range(2), 2, fit)
+            side_by_side(engine.trait.gaussian.source, range(2), 2, fit)
             if trait == "ill":
                 # What a chain's log odds have beside its effects is the covariates' alone, after three turns.
                 codes = problem.store.read_codes(0, problem.store.n_variants)[engine.rows][:, problem.training].astype(np.float64)

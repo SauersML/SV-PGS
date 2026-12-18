@@ -712,7 +712,7 @@ def test_every_interior_evidence_is_below_the_zero_edge(seed):
 #     Gaussian posteriors, summed over effects, in either direction;
 #   - at fixed hyperparameters the engine's functions are order-invariant to their rounding.
 # An exact duplicate never reaches this engine: Stage 0 merges exact ties (and sign-flipped copies) into one reduced
-# column (genotype_statistics._exact_ties; tests/test_genotype_statistics.py). A column that carries no signal does
+# column (``_copies``; tests/test_product_statistics.py). A column that carries no signal does
 # reach it, and refitting the prior with it is a genuine change of the empirical-Bayes fit: the last test holds that
 # to be the only way it reaches the other columns.
 

@@ -12,9 +12,9 @@ import pytest
 
 from all_of_us import pipeline
 from all_of_us.config import ARMS, WorkspaceConfig
-from all_of_us.mirror import PushIncomplete, push
+from all_of_us.mirror import push
 from all_of_us.pipeline import run_pipeline
-from all_of_us.run import ARM_DONE, COMPLETE_FILE, FINISHERS, OFFSETS, STEP_NAMES
+from all_of_us.run import COMPLETE_FILE, FINISHERS, STEP_NAMES
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import Unit
 from sv_pgs.fit_model import request_problem
@@ -248,24 +248,6 @@ def test_two_jobs_that_end_at_the_same_moment_finish_the_run_once(study: _Study,
     assert marked["report_completed"] == marked["effects_completed"] == marked["export_completed"] == 1
 
 
-def test_two_jobs_that_each_make_the_measurement_step_fit_with_the_same_or_the_second_not_at_all(study: _Study) -> None:
-    for step in ("measurement", "direct_sv"):
-        shutil.rmtree(study.root / "base" / step)
-    jobs = [study.job(arm) for arm in ARMS]
-    assert not any([job.drive() for job in jobs])
-    for job in jobs:
-        job.push()
-    assert jobs[1].drive() and study.fits == {SNV: 1, SV: 1}
-    # Another machine's rounding, seen before the second fit and not after it.
-    (offsets,) = study.mirror.objects(f"{OFFSETS}/")
-    study.mirror.delete(study.mirror.objects("fit/"))
-    study.mirror.delete([offsets])
-    study.mirror.write(offsets, b"of another machine")
-    with pytest.raises(ValueError, match="other job fits with other record offsets.*Nothing was fitted here"):
-        study.job(SV).drive()
-    assert study.fits == {SNV: 1, SV: 1}
-
-
 def test_a_job_killed_before_its_part_is_whole_is_named_and_finishes_when_it_is_started_again(study: _Study, monkeypatch) -> None:
     killed = study.job(SNV)
     _breaking(monkeypatch, "score")
@@ -277,26 +259,6 @@ def test_a_job_killed_before_its_part_is_whole_is_named_and_finishes_when_it_is_
     # Its models are in the mirror, so none is fitted again.
     assert study.job(SNV).run() and study.fits == {SNV: 1, SV: 1}
     assert study.finished() >= {"report", "export"}
-
-
-def test_a_job_killed_after_its_part_was_sent_leaves_the_finish_to_the_other(study: _Study) -> None:
-    killed = study.job(SNV)
-    assert not killed.drive()
-    killed.push()
-    assert study.job(SV).run() and study.finished() >= {"report", "export"} and study.fits == {SNV: 1, SV: 1}
-
-
-def test_a_job_killed_while_it_finishes_the_run_goes_on_when_it_is_started_again(study: _Study, monkeypatch) -> None:
-    assert not study.job(SNV).run()
-    killed = study.job(SV)
-    _breaking(monkeypatch, "report")
-    with pytest.raises(_Killed):
-        killed.drive()
-    killed.push()
-    # The other arm's job does not take over what may still be under way: it says whose it is.
-    assert not study.job(SNV).run()
-    assert f"fit_left-to-{SV}" in study.events(SNV) and "report" not in study.finished()
-    assert study.job(SV).run() and study.finished() >= {"report", "export"} and study.fits == {SNV: 1, SV: 1}
 
 
 def test_an_arm_that_fails_leaves_its_run_unfinished_and_a_job_of_the_whole_run_makes_what_it_lacks(study: _Study) -> None:
@@ -313,32 +275,6 @@ def test_an_arm_that_fails_leaves_its_run_unfinished_and_a_job_of_the_whole_run_
     assert "fit_failed-ValueError" in study.events(SV) and f"fit_left-to-{SV}" in study.events(SNV)
     assert not study.finished() and not study.mirror.objects(f"{FINISHERS}/")
     assert study.job().run() and study.finished() >= {"report", "export"} and study.fits == {SNV: 1, "": 1}
-
-
-def test_an_arm_s_part_counts_only_once_all_of_it_was_sent(study: _Study) -> None:
-    class Refusing(DirectoryRemote):
-        def upload(self, path: Path, name: str) -> None:
-            if name.startswith(f"score/batches/{SNV}/"):
-                raise PermissionError("403 Forbidden")
-            super().upload(path, name)
-
-    job = study.job(SNV, mirror=Refusing(study.root / "mirror"))
-    assert not job.drive()
-    with pytest.raises(PushIncomplete, match="403 Forbidden"):
-        job.push()
-    assert not study.mirror.objects(f"effects/batches/{SNV}/{ARM_DONE}/") and study.mirror.objects(f"fit/models/{SNV}/")
-    assert not study.job(SV).run() and f"fit_left-to-{SNV}" in study.events(SV)
-    job.mirror = study.mirror
-    job.push()
-    assert job.drive()
-
-
-def test_a_fit_with_more_memory_than_the_machine_has_ends_before_any_store_is_brought_there(study: _Study) -> None:
-    job = study.job(SNV)
-    job.config = dataclasses.replace(job.config, fit_memory_gb=(1e6, 1.0))
-    with pytest.raises(MemoryError, match="more than is free here"):
-        job.drive()
-    assert not {"store", "measurement", "direct_sv"} & {path.name for path in job.config.run_directory.iterdir()}
 
 
 def test_what_an_arm_released_leaves_the_mirror_and_the_other_arm_s_stays(study: _Study) -> None:

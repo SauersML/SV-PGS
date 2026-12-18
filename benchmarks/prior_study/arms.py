@@ -55,28 +55,31 @@ from scipy.optimize import brentq
 from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
-from benchmarks import gibbs
+from benchmarks import gibbs, judge
+from benchmarks.machine import processor
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.copy_number import allele_count_decode
-from sv_pgs.dosage_store import (
-    CODES_PER_DOSAGE,
-    DEFAULT_INNER_CHUNK_ROWS,
-    VARIANT_CLASSES,
-    DosageStore,
-    VariantTable,
-    write_dosage_store,
-)
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
 from sv_pgs.effect_law import TRAIT, Nodes
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.learned_fit import GivenLaw
 from sv_pgs.prior_search import HyperStep, OuterFit
-from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, class_log_density, log_scale, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture import (
+    MixtureHyperparameters,
+    PriorRecords,
+    ScaleMixturePrior,
+    class_log_density,
+    log_scale,
+    prior_second_moment,
+    scale_mixture_prior,
+)
 from sv_pgs.store_converter import overlap_group_first
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
@@ -311,7 +314,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             nodes = np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING)
         else:
             # The engine's offsets are the columns' log variances less their largest, a level its learned densities take
-            # up (``imputation_reliability.standardized_terms``); the true densities have their own.
+            # up (``annotation_design.standardized_terms``); the true densities have their own.
             if class_index.size != members["rows"].size:
                 raise ValueError("the true prior needs every trait of a fit to have the same records, and so the same people")
             log_variance_offset = members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]]
@@ -804,15 +807,6 @@ def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
     return parts
 
 
-def accuracy(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:
-    """The squared correlation of the outcome and the score, both beyond the covariates, and the outcome's slope on it."""
-    beyond = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (outcome, score)]
-    if not np.any(score) or not np.any(outcome):
-        return 0.0, float("nan")
-    product = beyond[0] @ beyond[1]
-    return float(product**2 / ((beyond[0] @ beyond[0]) * (beyond[1] @ beyond[1]))), float(product / (beyond[1] @ beyond[1]))
-
-
 def assess(cohort: Cohort, result: dict) -> dict:
     """One fit against the truth in the test people: accuracy, calibration and interval coverage in all, by ancestry and
     by class, and the prior it learned. The outcome is the true genetic value; ``trait_r2`` is against the trait."""
@@ -829,11 +823,11 @@ def assess(cohort: Cohort, result: dict) -> dict:
 
     def judged(part: int, people: np.ndarray | slice = slice(None)) -> dict[str, float]:
         value, score = values[people, part], means[people, part]
-        r2, slope = accuracy(value, score, covariates[people])
+        r2, slope = judge.accuracy_beyond(covariates[people], value, score)
         return {"r2": r2, "slope": slope, "coverage": float(np.mean((value >= lower[people, part]) & (value <= upper[people, part])))}
 
     record |= {
-        **judged(0), "trait_r2": accuracy(outcome, means[:, 0], covariates)[0], "score_sd": float(means[:, 0].std()),
+        **judged(0), "trait_r2": judge.accuracy_beyond(covariates, outcome, means[:, 0])[0], "score_sd": float(means[:, 0].std()),
         "error_sd": float((values[:, 0] - means[:, 0]).std()), "interval_width": float(np.mean(upper[:, 0] - lower[:, 0])),
     }
     if np.unique(outcome).size == 2:
@@ -868,9 +862,7 @@ def assess(cohort: Cohort, result: dict) -> dict:
 def provenance() -> dict[str, str]:
     """What a fit's result depends on beside its arguments: this checkout's commit, the Python version and the processor."""
     commit = subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    information = Path("/proc/cpuinfo")
-    models = [line.split(":", 1)[1].strip() for line in information.read_text().splitlines() if line.startswith("model name")] if information.exists() else []
-    return {"commit": commit or "not a checkout", "python": platform.python_version(), "processor": (models or [platform.processor()])[0]}
+    return {"commit": commit or "not a checkout", "python": platform.python_version(), "processor": processor()}
 
 
 def share_of_gain(full: np.ndarray, base: np.ndarray, oracle: np.ndarray) -> tuple[float, float]:

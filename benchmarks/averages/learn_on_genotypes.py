@@ -1,9 +1,9 @@
 """``learn_law``'s learner on the genotypes themselves, without the products of all records with each other, so for any number of records.
 
-    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--again 3] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
+    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--again 3] [--first 96] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. The learning is the package's (``sv_pgs.law_learning``), from ``--chains`` chains a start, which a round draws ``--inner``
-times over; until the trait has settled, as many rounds follow again as it has had, ``--again`` times at most. The law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
+times over; until the trait has settled, as many rounds follow again as it has had, ``--again`` times at most. It begins on ``--first`` pieces of the genome, or on all where that is more than half of them. The law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
 dosage under it, for every record of the store, and OUT/means/TRAIT.true.npz under the true law. A yes/no trait's are on the log odds.
 
 Then the laws are held at what was learned, and ``--burn`` reads and ``--kept`` more give the effects' means. ``r2`` is with the genetic value of the people outside the fit, beyond the
@@ -26,7 +26,7 @@ import numpy as np
 
 from benchmarks.averages import learn_law
 from benchmarks.averages.same_people import noiseless, r2_of
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
@@ -39,8 +39,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, moments_on_log_odds
-from sv_pgs.scale_mixture import MomentStart
+from sv_pgs.trait_data import MomentStart, Trait, moment_starts, moments_on_log_odds
 
 
 def yes_or_no(values: np.ndarray) -> bool:
@@ -50,7 +49,8 @@ def yes_or_no(values: np.ndarray) -> bool:
 class Engine(NamedTuple):
     """Traits on the package's genotypes. All arrays over records are in the fit's own order of its members."""
 
-    main: Any
+    trait: Trait
+    """The first one."""
     rows: np.ndarray
     """Each record's row in the store."""
     scales: np.ndarray
@@ -62,8 +62,8 @@ class Engine(NamedTuple):
     """Of each trait, what Stage 0 says; for a yes/no one on the log odds."""
     values: np.ndarray
     """Of each trait, everybody's [traits, people of the fit]."""
-    main_of: Callable[[int, Any], Any]
-    """The ``main`` of one of the traits, by its number, with its genotypes from a source: this one, or a seat there (``side_by_side``)."""
+    trait_of: Callable[[int, Any], Trait]
+    """One of the traits, by its number, with its genotypes from a source: the first one's, or a seat there (``side_by_side``)."""
 
     @property
     def levels(self) -> np.ndarray:
@@ -83,12 +83,12 @@ class Engine(NamedTuple):
     @property
     def stretches(self) -> list[np.ndarray]:
         """The records of each piece, along the genome."""
-        return np.split(self.main.pieces.members, self.main.pieces.bounds[1:-1])
+        return np.split(self.trait.pieces.members, self.trait.pieces.bounds[1:-1])
 
 
 def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], values: np.ndarray | None = None, on_card: bool = False) -> None:
     """``work`` on the package's engine for ``problem`` as Stage 0 leaves it: for its own trait, or for several with these ``values`` [trait][person], all of the same people and covariates.
-    Stage 0 takes them together; the ``main`` of the engine is the first one's. ``on_card``: the genotypes go to the machine's card, where the package itself would sample a measured trait on the
+    Stage 0 takes them together. ``on_card``: the genotypes go to the machine's card, where the package itself would sample a measured trait on the
     processors."""
     values = (problem.values[None] if values is None else values)[:, problem.training].T
     of_one, of_all, ended = stage2_wiring._target_view, [], []
@@ -97,24 +97,24 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
         of_all.append(statistics)
         return of_one(statistics, target)
 
-    def begun(gaussian: Any, statistics: Any, *_records: Any, draw_count: int, working_bytes: int, seed: int, **_rest: Any) -> None:
+    def begun(gaussian: Any, statistics: Any, *_records: Any, **_rest: Any) -> None:
         try:
             moments = moment_starts(of_all[0], np.zeros(of_all[0].ties.member_count), np.repeat(gaussian.training_counts, of_all[0].score.shape[1]))
             if len(moments) != values.shape[1]:
                 raise ValueError(f"the covariates explain {values.shape[1] - len(moments)} of the traits")
-            noises = [moment.noise for moment in moments]
-
-            def main_of(trait: int, source: Any) -> Any:
-                own = DualGaussian(source=source, training=gaussian.training, targets=values[:, [trait]], covariates=gaussian.adjusted)
-                return _FullDataMeanField(own, of_one(of_all[0], trait), None, draw_count, working_bytes, seed, np.array([noises[trait]]))
-
-            main = _FullDataMeanField(gaussian, statistics, None, draw_count, working_bytes, seed, np.array([noises[0]]))
             # Stage 0 has a yes/no trait's zeros and ones, whose moments say how large the effects on the log odds are.
             moments = [moments_on_log_odds(moment, BernoulliSites.start(own)) if yes_or_no(own) else moment for moment, own in zip(moments, values.T, strict=True)]
-            people = int(main.training_counts[0])
+
+            def made(number: int, own: DualGaussian) -> Trait:
+                return Trait.of(own, statistics, moments[number], labels=values[:, number] if yes_or_no(values[:, number]) else None)
+
+            def trait_of(number: int, source: Any) -> Trait:
+                return made(number, DualGaussian(source=source, training=gaussian.training, targets=values[:, [number]], covariates=gaussian.adjusted))
+
+            trait = made(0, gaussian)
             work(Engine(
-                main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(main.member_squares[:, 0] / people, 1e-9), people,
-                moments, values.T, main_of,
+                trait, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(trait.squares / trait.people, 1e-9), trait.people,
+                moments, values.T, trait_of,
             ))
             ended.append(None)
         except Exception as error:  # the package would take an error of arithmetic for a trait without a fit
@@ -214,7 +214,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("traits", nargs="+")
     parser.add_argument("--starts", nargs="+", default=law_learning.STARTS)
     parser.add_argument("--rounds", type=learn_law.schedule, default=(law_learning.ROUNDS, law_learning.SHARE), help="ROUNDS, or ROUNDS/SHARE")
-    for name, number in (("chains", law_learning.CHAINS), ("inner", law_learning.PASSES), ("again", law_learning.AGAIN), ("burn", 2), ("kept", 8), ("seed", 11)):
+    for name, number in (("chains", law_learning.CHAINS), ("inner", law_learning.PASSES), ("again", law_learning.AGAIN), ("first", law_learning.FIRST), ("burn", 2), ("kept", 8), ("seed", 11)):
         parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--truth", action="store_true")
     parser.add_argument("--columns", nargs="*", default=[])
@@ -234,9 +234,9 @@ def main(arguments: list[str] | None = None) -> None:
                     "commit": commit(), "records": engine.rows.size, "people": engine.people, "outside": problem.test.size, "pieces": len(engine.stretches), "columns": design.names,
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
-                (rounds, share), labels = given.rounds, engine.values[0] if yes_or_no(engine.values[0]) else None
+                rounds, share = given.rounds
                 found, late, _noise, starts, settled = law_learning.learn(
-                    engine.main, engine.moments[0], columns, base, labels=labels, starts=given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, again=given.again,
+                    engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, again=given.again, first=given.first,
                 )
                 print("SETTLED", trait, json.dumps(settled._asdict()), flush=True)
                 here = time.perf_counter()

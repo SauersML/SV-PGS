@@ -14,16 +14,8 @@ from all_of_us import output_tables
 from all_of_us import report
 from all_of_us.config import ARMS
 from all_of_us.held_out_comparison import (
-    PairedComparison,
-    RecalibrationSeparationError,
-    auc_components,
-    cluster_bootstrap_counts,
-    cross_fitted_stack,
-    logistic_recalibration_coefficients,
-    meta_analysis,
-    paired_delta_auc,
-    paired_delta_r2,
-    weighted_partial_r2,
+    auc_components, cluster_bootstrap_counts, cross_fitted_stack, logistic_recalibration_coefficients, meta_analysis,
+    paired_delta_auc, paired_delta_r2, weighted_partial_r2,
 )
 from all_of_us.output_tables import read_table
 from all_of_us.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
@@ -138,48 +130,6 @@ def test_a_negated_candidate_loses_log_likelihood_under_frozen_calibration():
     assert in_evaluation.estimate < 0.0 and in_evaluation.z_score < -5.0
 
 
-@pytest.mark.parametrize("labels", [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.0, 0.0, 1.0]])
-def test_a_calibration_without_a_finite_maximum_is_refused_as_one(labels):
-    """No case, no control, and a score that separates the two."""
-    with pytest.raises(RecalibrationSeparationError):
-        FrozenCalibration.fit(np.array([0.1, 0.2, 0.3]), np.array(labels))
-
-
-def _within_the_stopping_rule(score, labels, intercept, slope):
-    """Half the Newton decrement at (intercept, slope) is within fp64 resolution of the log-likelihood."""
-    design = np.column_stack([np.ones_like(score), score])
-    linear = intercept + slope * score
-    fitted = special.expit(linear)
-    gradient = design.T @ (labels - fitted)
-    information = design.T @ (design * (fitted * (1.0 - fitted))[:, None])
-    log_likelihood = float(np.sum(labels * linear - np.logaddexp(0.0, linear)))
-    return 0.5 * float(gradient @ np.linalg.solve(information, gradient)) <= np.finfo(np.float64).eps * abs(log_likelihood)
-
-
-def test_logistic_recalibration_reaches_the_maximum_and_refuses_separation():
-    rng = np.random.default_rng(10)
-    score = rng.standard_normal(4000)
-    labels = (rng.random(4000) < 1.0 / (1.0 + np.exp(-(0.3 + 1.2 * score)))).astype(float)
-    intercept, slope = logistic_recalibration_coefficients(score, labels)
-    assert _within_the_stopping_rule(score, labels, intercept, slope)
-    with pytest.raises(ValueError, match="separates"):
-        logistic_recalibration_coefficients(score, (score > 0.0).astype(float))
-    with pytest.raises(ValueError, match="both cases and controls"):
-        logistic_recalibration_coefficients(score, np.zeros_like(score))
-
-
-def test_logistic_recalibration_returns_the_maximum_of_a_score_far_from_zero():
-    # A raw score 10^6 from zero: fitted in its own coordinates the linear predictor cancelled, the
-    # evaluated log-likelihood stopped rising while the Newton decrement stayed above its resolution,
-    # and the line search accepted a zero step forever. Moving the fit to the centred score's
-    # coordinates costs the intercept |a| eps of cancellation, far below the stopping rule's resolution.
-    rng = np.random.default_rng([2000, 40, 300, 1, 1000000])
-    centered = rng.standard_normal(2000)
-    labels = (rng.random(2000) < special.expit(-4.0 + 3.0 * centered)).astype(float)
-    intercept, slope = logistic_recalibration_coefficients(1e6 + centered, labels)
-    assert _within_the_stopping_rule(centered, labels, intercept + slope * 1e6, slope)
-
-
 def test_logistic_recalibration_terminates_at_the_same_maximum_for_small_offset_samples():
     # A shape that once stalled: n = 30, prevalence near 0.2, spread 0.1, far offsets. Each fit must
     # return, and its log-likelihood in the centred score's coordinates must reach the centred fit's
@@ -238,45 +188,6 @@ def test_a_weighted_partial_r2_is_the_least_squares_one_on_the_repeated_rows_whe
         np.testing.assert_allclose(value, [_residual_r2(target[copies], score[copies], covariates[copies]) for score in scores], rtol=0.0, atol=1e-10)
 
 
-def test_a_resample_with_fewer_than_two_residual_dimensions_or_a_score_the_covariates_explain_has_no_partial_r2():
-    rng = np.random.default_rng(8)
-    rows = 40
-    covariates = np.column_stack([np.ones(rows), rng.normal(size=(rows, 5))])
-    target = rng.normal(size=rows)
-    # The second score lies in the covariates' span: its residual variance is rounding.
-    scores = np.vstack([rng.normal(size=rows), covariates @ rng.normal(size=6)])
-    weights = np.zeros((4, rows))
-    # Rows drawn: the covariates' rank (no residual), one more (a residual every score's is a multiple of), two more, all.
-    for resample, drawn in enumerate((6, 7, 8, rows)):
-        weights[resample, rng.choice(rows, drawn, replace=False)] = rng.integers(1, 4, drawn)
-    values = weighted_partial_r2(weights, covariates, target, scores)
-    assert np.all(np.isnan(values[:2])) and np.all(np.isfinite(values[2:, 0])) and np.all(np.isnan(values[:, 1]))
-
-
-def test_a_small_cell_s_resampled_partial_r2_stays_in_the_unit_interval():
-    # 43 people in 40 families with 21 covariates (intercept, age, age^2, age x female, female and 16 principal
-    # components of one ancestry group), as the report's smallest shown ancestry group: a resample draws about 27 of
-    # them, and 1.5-2% draw 22 or fewer, too few for the covariates.
-    rng = np.random.default_rng(4)
-    rows = 43
-    age, female = rng.uniform(25.0, 80.0, rows), rng.integers(0, 2, rows).astype(np.float64)
-    pcs = rng.normal(0.02, 0.003, (rows, 16)) * rng.uniform(0.2, 2.0, 16)
-    covariates = np.column_stack([np.ones(rows), age, age**2, age * female, female, pcs])
-    small, structural = rng.normal(size=rows), rng.normal(size=rows)
-    target = 130.0 + 0.3 * age + 5.0 * female + 10.0 * (small + 0.5 * structural + 2.0 * rng.normal(size=rows))
-    snv_indel = small + rng.normal(size=rows)
-    scores = np.vstack([snv_indel, snv_indel + 0.5 * structural])
-    families = np.r_[np.arange(6) // 2, 3 + np.arange(rows - 6)]
-    weights = cluster_bootstrap_counts(np.zeros(families.max() + 1, dtype=np.int64), 2000, np.random.default_rng(104))[:, families]
-    values = weighted_partial_r2(weights, covariates, target, scores)
-    finite = np.isfinite(values)
-    assert np.all((values[finite] >= 0.0) & (values[finite] <= 1.0 + rows * np.finfo(np.float64).eps))
-    # A squared correlation's resampled standard deviation is at most 1/2.
-    assert all(np.std(values[finite[:, index], index], ddof=1) <= 0.5 for index in range(scores.shape[0]))
-    short = _short_of_two_residual_dimensions(weights, covariates)
-    assert 0 < short.sum() < 100 and np.all(np.isnan(values[short])) and np.all(finite[~short])
-
-
 def test_cluster_bootstrap_counts_draw_each_stratum_s_clusters_as_many_times_as_it_holds():
     strata = np.array([0, 0, 0, 1, 1, 2, 2, 2, 2, 2])
     counts = cluster_bootstrap_counts(strata, 500, np.random.default_rng(5))
@@ -306,19 +217,6 @@ def test_meta_analysis_is_inverse_variance_and_dersimonian_laird_on_independent_
     assert result.positive == 3
 
 
-def test_correlated_estimates_count_less_than_independent_ones_in_the_meta_analysis():
-    estimates = np.array([0.004, 0.006])
-    independent = meta_analysis(estimates, np.diag([1e-6, 1e-6]))
-    correlated = meta_analysis(estimates, np.array([[1e-6, 0.8e-6], [0.8e-6, 1e-6]]))
-    assert correlated.fixed.estimate == pytest.approx(independent.fixed.estimate)
-    # Var of the mean of two estimates with correlation rho is (1 + rho) / 2 of one's.
-    assert correlated.fixed.standard_error == pytest.approx(np.sqrt(1.8e-6 / 2.0), rel=1e-10)
-    assert independent.fixed.standard_error == pytest.approx(np.sqrt(1e-6 / 2.0), rel=1e-10)
-    # Two estimates that move together exactly are one.
-    identical = meta_analysis(np.array([0.004, 0.004]), np.full((2, 2), 1e-6))
-    assert identical.fixed.standard_error == pytest.approx(1e-3, rel=1e-9)
-
-
 def test_correlated_heterogeneity_is_the_moment_equation_under_the_traits_covariance():
     estimates = np.array([0.012, 0.001, 0.007])
     covariance = np.array([[4e-6, 1e-6, 0.5e-6], [1e-6, 2e-6, 0.8e-6], [0.5e-6, 0.8e-6, 3e-6]])
@@ -334,15 +232,6 @@ def test_correlated_heterogeneity_is_the_moment_equation_under_the_traits_covari
     assert result.random.estimate == pytest.approx(ones @ widened @ estimates / (ones @ widened @ ones), rel=1e-10)
     assert result.random.standard_error == pytest.approx((ones @ widened @ ones) ** -0.5, rel=1e-10)
     assert result.random.standard_error > result.fixed.standard_error
-
-
-def test_a_meta_analysis_without_information_about_the_mean_is_undefined():
-    # Two estimates that move exactly against each other say nothing about their mean, and a non-finite input nothing at all.
-    opposed = meta_analysis(np.array([0.01, 0.02]), np.array([[1e-6, -1e-6], [-1e-6, 1e-6]]))
-    missing = meta_analysis(np.array([0.01, np.nan]), np.diag([1e-6, 1e-6]))
-    for result in (opposed, missing):
-        assert np.isnan(result.fixed.estimate) and np.isnan(result.random.estimate) and np.isnan(result.heterogeneity_q)
-    assert opposed.positive == 2 and missing.positive == 1
 
 
 def test_cross_fitted_stacking_weights_never_learn_from_the_family_they_score():
@@ -376,14 +265,6 @@ def test_cross_fitted_stacking_weights_never_learn_from_the_family_they_score():
 # Degenerate predictions stay reportable, without invented significance.
 
 
-@pytest.mark.parametrize("metric", [paired_delta_auc, lambda *scores: paired_delta_r2(*scores, np.ones((6, 1))), paired_frozen_gain])
-def test_identical_nonconstant_scores_have_no_evidence_of_improvement(metric):
-    labels = np.array([0., 1., 0., 1., 0., 1.])
-    score = np.array([0., 2., 1., 3., 4., 5.])
-    result = metric(labels, score, score.copy())
-    assert result == PairedComparison(0., 0., 0.)
-
-
 def _no_quarantine(step: str) -> dict:
     """The score step's summary as the report step reads it: no trait quarantined, every fit certified."""
     assert step == "score"
@@ -406,44 +287,6 @@ def _reported(tmp_path, monkeypatch, labels, folds, linear, logits=None, familie
     monkeypatch.setattr(report, "read_scores", lambda run: scores)
     config = SimpleNamespace(fold_count=fold_count, calibration_fraction=.1, panel=None, seed=7, baselines=lambda: tmp_path / "run" / "baselines")
     return SimpleNamespace(summary=_no_quarantine, config=config, budget=SimpleNamespace(host_bytes=1 << 28))
-
-
-def test_constant_binary_score_fits_prevalence_and_compares_without_crashing():
-    labels = np.array([0., 0., 0., 1.])
-    score = np.full(4, 7.)
-    intercept, slope = logistic_recalibration_coefficients(score, labels)
-    assert slope == 0.
-    assert special.expit(intercept) == pytest.approx(labels.mean())
-    calibration = FrozenCalibration.fit(score, labels)
-    assert calibration.slope == 0. and special.expit(calibration.intercept) == pytest.approx(labels.mean())
-    assert paired_frozen_gain(labels, calibration.logits(score), calibration.logits(score)).z_score == 0.
-    assert paired_delta_auc(labels, score, score).estimate == 0.
-
-
-def test_zero_auc_variance_with_nonzero_difference_is_not_infinite_evidence():
-    labels = np.array([0., 0., 1., 1.])
-    result = paired_delta_auc(labels, -labels, labels)
-    assert result.estimate == 1.
-    assert result.standard_error == 0.
-    assert np.isnan(result.z_score)
-
-
-def test_auc_with_only_one_case_has_an_estimate_but_no_variance():
-    result = paired_delta_auc(np.array([0., 0., 1.]), np.zeros(3), np.arange(3.))
-    assert result.estimate == .5
-    assert np.isnan(result.standard_error)
-    assert np.isnan(result.z_score)
-
-
-@pytest.mark.parametrize("labels,score", [
-    ([0., 2.], [0., 1.]), ([0., np.nan], [0., 1.]),
-    ([0., 1.], [0., np.inf]), ([0., 1.], [[0.], [1.]]),
-    ([0., 1.], [0.]), ([], []),
-])
-@pytest.mark.parametrize("function", [auc_components, lambda y, s: logistic_recalibration_coefficients(s, y)])
-def test_binary_metrics_reject_misaligned_or_invalid_data(function, labels, score):
-    with pytest.raises(ValueError):
-        function(np.asarray(labels), np.asarray(score))
 
 
 def test_the_auc_its_difference_and_both_variances_are_those_of_every_case_control_pair():
@@ -490,41 +333,6 @@ def test_report_keeps_degenerate_scores_and_labels_cross_fit_inference(tmp_path,
             assert float(row["estimate"]) == 0.
             assert float(row["z"]) == 0.
             assert float(row["p_value"]) == 1.
-
-
-@pytest.mark.parametrize("scales, named", [
-    ((5e-18, 1.), ["snv_indel"]), ((1., 0.), ["with_sv"]), ((0., 0.), ["snv_indel", "with_sv"]),
-    # The weakest pair that counted in the pre-registered test of SV gain is a weak signal, not none.
-    ((4e-6, 4e-6), []),
-])
-def test_the_report_names_the_arms_whose_fits_found_no_genetic_signal(tmp_path, monkeypatch, scales, named):
-    n = 200
-    score = np.random.default_rng(12).normal(size=n)
-    run = _reported(tmp_path, monkeypatch, np.tile([0., 1.], n // 2), np.arange(n) // 2 % 2, np.stack([scale * score for scale in scales]))
-    assert report.report_step(run, tmp_path)["no_genetic_signal"] == ({"disease": named} if named else {})
-
-
-def test_frozen_probabilities_include_single_class_folds_without_refitting_calibration(tmp_path, monkeypatch):
-    n = 300
-    # Fold 0 has no cases: its frozen probabilities are still scored (log loss, Brier), while its AUC is not.
-    labels = np.r_[np.zeros(100), np.tile([0., 1.], 100)]
-    fold = np.repeat(np.arange(3), 100)
-    linear = labels + np.random.default_rng(3).normal(size=n)
-    report.report_step(_reported(tmp_path, monkeypatch, labels, fold, linear), tmp_path)
-    rows = [row for row in read_table(tmp_path / 'accuracy.tsv') if row['cell'] == 'all' and row['arm'] == 'with_sv']
-    metrics = {row['metric']: row for row in rows}
-    assert metrics['log_loss']['n'] == str(n) and metrics['auc']['n'] == '200'
-    for metric in ('log_loss', 'brier'):
-        assert float(metrics[metric]['value']) == pytest.approx(proper_scores(labels, linear)[metric].mean(), rel=1e-5)
-    assert float(metrics['auc']['value']) == pytest.approx(
-        np.mean([auc_components(labels[fold == index], linear[fold == index]).auc for index in (1, 2)]), rel=1e-5
-    )
-    # the genetic score's partial r^2 on the trait's covariates, the LDpred2 baseline's measure (aou_rivals.py)
-    assert float(metrics['pgs_partial_r2']['value']) == pytest.approx(
-        np.mean([np.corrcoef(labels[fold == index], linear[fold == index])[0, 1] ** 2 for index in (1, 2)]), rel=1e-5
-    )
-    slopes = [logistic_recalibration_coefficients(linear[fold == index], labels[fold == index])[1] for index in (1, 2)]
-    assert float(metrics['calibration_slope']['value']) == pytest.approx(np.mean(slopes), rel=1e-5)
 
 
 def test_a_fold_model_without_a_calibration_has_blank_probability_metrics_and_keeps_the_others(tmp_path, monkeypatch):

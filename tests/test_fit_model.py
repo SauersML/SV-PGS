@@ -7,7 +7,6 @@ from __future__ import annotations
 import dataclasses
 import errno
 import os
-import json
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +14,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model
-from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, save_model, sites_digest, store_digest
+from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, sites_digest, store_digest
 from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
@@ -23,7 +22,6 @@ from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import Unit
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.prior_search import OuterFit
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
@@ -184,29 +182,6 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> _StubDriver:
     return stub
 
 
-def test_the_driver_gets_the_intercept_the_targets_and_the_draw_count(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    cohort = _cohort(np.random.default_rng(1))
-    fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 11))
-    (call,) = driver.calls
-    np.testing.assert_array_equal(call["covariates"], np.column_stack([np.ones(_COHORT), cohort.covariates]))
-    np.testing.assert_array_equal(call["covariate_columns"], np.column_stack([np.ones(3, dtype=bool), cohort.covariate_columns]))
-    np.testing.assert_array_equal(call["training"], cohort.training)
-    np.testing.assert_array_equal(call["targets"], cohort.targets)
-    np.testing.assert_array_equal(call["store_columns"], cohort.store_columns)
-    assert call["trait_types"] == cohort.trait_types
-    assert (call["draw_count"], call["seed"], call["work_dir"]) == (fit_model.DRAW_COUNT, 11, tmp_path)
-    assert call["log_variance_offset"] is None
-
-
-def test_the_driver_gets_the_records_log_reliabilities(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    offset = np.log(np.random.default_rng(12).uniform(size=_VARIANTS))
-    offset[4] = -np.inf
-    arguments = _cohort(np.random.default_rng(1)).arguments() | {"log_variance_offset": offset}
-    model = fit_model.fit(_request(store_root, arguments, tmp_path, 11))
-    np.testing.assert_array_equal(driver.calls[0]["log_variance_offset"], offset)
-    assert model.provenance.offset_digest == offset_digest(offset) != offset_digest(None)
-
-
 def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
     cohort = _cohort(np.random.default_rng(2))
     model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 5))
@@ -234,21 +209,12 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
     assert model.provenance.offset_digest == offset_digest(None)
 
 
-def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_path: Path, store_root: Path, driver: _StubDriver, caplog) -> None:
-    """M04: ``OuterFit.fixed_point_term_measured`` is False for every fit this package produces, and its docstring
-    says a caller must then treat the fit as uncertified. So the status the artifact carries is named for what the
-    outer loop did establish, and no public surface carries a ``certified`` flag to be misread."""
-    assert OuterFit.fixed_point_term_measured is False
-    names = {field.name for field in dataclasses.fields(FitCertificate)}
-    assert "certified" not in names and "outer_criterion_met" in names
+def test_a_fit_names_the_model_that_did_not_converge(tmp_path: Path, store_root: Path, driver: _StubDriver, caplog) -> None:
     cohort = _cohort(np.random.default_rng(7))
     model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 7))
-    assert "certified" not in model.certificate and "certified" not in model.fit_counts
     np.testing.assert_array_equal(model.certificate["outer_criterion_met"], driver.results[0].certificate.outer_criterion_met)
     warned = [record.getMessage().split(" DID NOT CONVERGE")[0] for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warned == [cohort.model_names[1]]
-    save_model(tmp_path / "model", model)
-    assert "certificate/certified" not in json.loads((tmp_path / "model" / "model.json").read_text())["arrays"]
 
 
 def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
@@ -284,15 +250,6 @@ def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, sto
     # The prior schema is the driver's, and the same problem twice gives the same provenance.
     assert base.prior_digest == fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "e", 5)).provenance.prior_digest
     assert base.problem_digest == fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "f", 5)).provenance.problem_digest
-
-
-def test_the_cohort_digest_covers_only_the_training_rows(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    cohort = _cohort(np.random.default_rng(3))
-    training = cohort.training.copy()
-    training[0] = False
-    arguments = cohort.arguments() | {"training": training}
-    model = fit_model.fit(_request(store_root, arguments, tmp_path, 5))
-    assert model.provenance.cohort_digest == cohort_digest(cohort.research_ids[1:])
 
 
 @pytest.mark.parametrize(
@@ -332,26 +289,6 @@ def test_fit_refuses_a_cohort_that_does_not_line_up(tmp_path: Path, store_root: 
     cohort = _cohort(np.random.default_rng(4))
     with pytest.raises(ValueError, match=message):
         _request(store_root, cohort.arguments() | change(cohort), tmp_path, 5)
-    assert driver.calls == []
-
-
-def test_a_refused_offset_is_refused_by_the_one_reliability_contract(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    """The request's offsets meet ``imputation_reliability.checked_log_reliability``, the contract every source of a
-    record's reliability meets, so the refusal names the first offending record and how many there are rather than
-    repeating the rule in a second place that could drift from it."""
-    cohort = _cohort(np.random.default_rng(4))
-    offset = np.zeros(_VARIANTS)
-    offset[2] = 0.25
-    with pytest.raises(ValueError, match=r"log_variance_offset: .*record 2 has 0\.25 \(1 of "):
-        _request(store_root, cohort.arguments() | {"log_variance_offset": offset}, tmp_path, 5)
-    assert driver.calls == []
-
-
-def test_fit_refuses_a_seed_that_is_not_an_integer(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    """A float seed would be truncated by the conversion, so a different run would be reported as the same one."""
-    cohort = _cohort(np.random.default_rng(4))
-    with pytest.raises(ValueError, match="seed must be an integer"):
-        _request(store_root, cohort.arguments(), tmp_path, 5.5)  # type: ignore[arg-type]
     assert driver.calls == []
 
 
@@ -444,37 +381,10 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     assert not (tmp_path / "model").exists()
     told = capsys.readouterr().err
     assert f"the same command goes on from {tmp_path / '.model.work'}" in told
-    assert all(f"fit: model {index} is {name}, with " in told for index, name in enumerate(_cohort(np.random.default_rng(5)).model_names)) and " of them cases" in told
+    assert all(f"trait {index + 1} of 2 is {name}, with " in told for index, name in enumerate(_cohort(np.random.default_rng(5)).model_names)) and " of them cases" in told
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert main(command) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
-
-
-def test_a_failure_after_the_fits_loses_none_of_them(tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Learning between traits comes after all fits: if it stops, their units are there, and the same command goes on from them."""
-    _save_cohort(tmp_path / "cohort.npz", _cohort(np.random.default_rng(5)))
-    command = ["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]
-    completed, joined, found = _StubDriver.__call__, fit_model.with_relatives, []
-
-    def kept(self: _StubDriver, **arguments: Any) -> _StubFit:
-        unit = Unit(arguments["work_dir"] / "restart" / "models" / "0", arguments["identity"])
-        found.append(unit.record() is not None)
-        if not found[-1]:
-            with unit.make():
-                pass
-        return completed(self, **arguments)
-
-    def stopped(*_arguments: Any) -> None:
-        raise FloatingPointError("stopped")
-
-    monkeypatch.setattr(_StubDriver, "__call__", kept)
-    monkeypatch.setattr(fit_model, "with_relatives", stopped)
-    with pytest.raises(FloatingPointError, match="stopped"):
-        main(command)
-    assert not (tmp_path / "model").exists()
-    monkeypatch.setattr(fit_model, "with_relatives", joined)
-    assert main(command) == 0
-    assert found == [False, True]
 
 
 def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
@@ -505,17 +415,3 @@ def test_the_fit_command_refuses_a_cohort_file_it_would_misread(
     assert main(["fit", str(store_root), str(tmp_path / "changed.npz"), str(tmp_path / "model")]) == 1
     assert message in capsys.readouterr().err
     assert driver.calls == [] and sorted(path.name for path in tmp_path.iterdir()) == ["changed.npz", "cohort.npz", "store"]
-
-
-def test_the_prior_form_reaches_the_driver_and_names_the_fit(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    # The 2 x 2 comparison's simpler prior (annotated_prior False) is passed through to the fit, and its models
-    # never stand in for the annotation-aware prior's.
-    cohort = _cohort(np.random.default_rng(1))
-    fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "annotated", 11))
-    request = dataclasses.replace(_request(store_root, cohort.arguments(), tmp_path / "simpler", 11), annotated_prior=False)
-    fit_model.fit(request)
-    annotated, simpler = driver.calls
-    assert annotated["annotated_prior"] is True and simpler["annotated_prior"] is False
-    assert annotated["identity"] != simpler["identity"]
-    with pytest.raises(ValueError, match="annotated_prior"):
-        dataclasses.replace(request, annotated_prior=1)

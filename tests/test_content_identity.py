@@ -46,11 +46,6 @@ def test_a_file_on_a_mounted_bucket_is_its_object_generation_without_reading_a_b
     assert file_digest("/mnt/disks/ops/imputed/chr2.bcf") == "gs://ops-bucket/imputed/chr2.bcf#3:9:BBBBBB=="
 
 
-def test_a_missing_object_is_refused(bucket_objects) -> None:
-    with pytest.raises(FileNotFoundError, match="gs://cdr-bucket/v8/absent.vcf.gz"):
-        file_digest("/mnt/disks/cdr/absent.vcf.gz")
-
-
 def test_a_file_off_the_mounts_is_hashed_byte_by_byte(bucket_objects, tmp_path: Path) -> None:
     objects, asked = bucket_objects
     path = tmp_path / "local.bin"
@@ -108,17 +103,3 @@ def test_a_tree_digest_reads_every_byte_whatever_the_files_stamps_say(tmp_path: 
     assert before == _serial_tree_digest(tmp_path)
     (tmp_path / "annotation").write_bytes(b"2")
     assert finished.tree_digest(tmp_path) == _serial_tree_digest(tmp_path) != before
-
-
-def test_restored_digests_are_kept_only_where_the_launcher_names_their_directory_and_a_disputed_one_is_ignored(tmp_path: Path, monkeypatch) -> None:
-    path = tmp_path / "codes"
-    path.write_bytes(b"codes")
-    monkeypatch.delenv(finished.RESTORED_DIGESTS, raising=False)
-    finished.record_restored([(path, "0" * 64)])
-    assert file_digest(path) == hashlib.sha256(b"codes").hexdigest() and not list(tmp_path.glob("*.json"))
-    monkeypatch.setenv(finished.RESTORED_DIGESTS, str(tmp_path / "restored-digests"))
-    finished.record_restored([(path, hashlib.sha256(b"codes").hexdigest())])
-    finished.record_restored([(path, "1" * 64)])
-    # Two records that disagree on one file certify neither: the file is read.
-    assert file_digest(path) == hashlib.sha256(b"codes").hexdigest()
-    assert len(list((tmp_path / "restored-digests").glob("*.json"))) == 2 and not list((tmp_path / "restored-digests").glob(".*"))

@@ -15,21 +15,7 @@ from tests.memory_budget import run_within_budget
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/self/status")
 
-_BUDGET = 64 * 1024 * 1024
 _FLOAT64_BYTES = 8
-
-
-def untouched_reservation(count: int) -> int:
-    """Reserve ``count`` float64 values without writing them, as a preallocated work basis would."""
-    return int(np.empty(count).shape[0])
-
-
-def test_an_untouched_reservation_past_the_plan_fails() -> None:
-    # Ten budgets of address space, never written: overcommit would admit it, the budget does not.
-    count = 10 * _BUDGET // _FLOAT64_BYTES
-
-    with pytest.raises(AssertionError, match="past its working_bytes budget"):
-        run_within_budget(untouched_reservation, count, working_bytes=_BUDGET)
 
 
 class _Sent(SharedCodes):

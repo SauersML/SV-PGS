@@ -1,0 +1,34 @@
+# Nobody has run these steps again yet.
+# Which variants break a gene, who carries them, and what each does to the gene's expression.
+data = "public 1000 Genomes genotypes and MAGE expression"
+cores = 7
+memory_gb = 32
+
+[[step]]  # inputs.tsv of gene_sharing_expression has the files' checksums
+commit = "4416905699a0"
+run = """
+python -m benchmarks.fetch $DATA/public ped
+python -m benchmarks.bench_real.fetch_mage $DATA/mage
+mkdir -p $DATA/panels
+"""
+
+[[step]]
+commit = "4416905699a0"
+each = {N = "1-22"}
+run = """
+curl -fL --create-dirs --output-dir $DATA/panels --remote-name-all https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr{N}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr{N}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz.tbi
+curl -fL --output-dir $DATA/panels -O https://hgdownload.soe.ucsc.edu/goldenPath/hg38/chromosomes/chr{N}.fa.gz
+"""
+
+[[step]]
+commit = "4416905699a0"
+run = "curl -fL --output-dir $DATA/panels -O https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_38/gencode.v38.basic.annotation.gtf.gz"
+
+[[step]]
+commit = "4416905699a0"
+each = {N = "1-22"}
+run = "python -m benchmarks.breaking_variants find --chrom chr{N} --vcf $DATA/panels/1kGP_high_coverage_Illumina.chr{N}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz --ped $DATA/public/20130606_g1k_3202_samples_ped_population.txt --mage $DATA/mage --gencode $DATA/panels/gencode.v38.basic.annotation.gtf.gz --fasta $DATA/panels/chr{N}.fa.gz --out $OUT/found"
+
+[[step]]
+commit = "4416905699a0"
+run = "python -m benchmarks.breaking_variants measure $OUT/found --mage $DATA/mage --workers 7 --out $OUT"

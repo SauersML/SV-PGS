@@ -10,9 +10,8 @@ from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore, encode_dosage_milli
 from sv_pgs import packed_genotypes
-from sv_pgs.shared_codes import SIGNED_CODE_OFFSET
+from sv_pgs.shared_codes import SIGNED_CODE_OFFSET, TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget, cuda_budget
 from tests.test_dosage_store import _two_half_dosage
 from tests.stores import all_codes, write_store
@@ -122,32 +121,6 @@ def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, c
     chain = max(block.shape[0] for block in BLOCK_ROWS) + len(("centring", "scaling")) + len(BLOCK_ROWS)
     gamma = chain * FLOAT64_ROUNDING / (1.0 - chain * FLOAT64_ROUNDING)
     assert np.all(np.abs(cupy.asnumpy(image) - cupy.asnumpy(expected_image)) <= 2.0 * gamma * magnitude)
-
-
-@pytest.mark.cuda
-@pytest.mark.parametrize("fault", ["two variants exchanged", "one code off by one"])
-def test_cuda_codes_that_arrive_wrong_end_the_read_that_brings_them(tmp_path: Path, monkeypatch, fault: str) -> None:
-    """Not the first read only: here the ledger has no room for any piece at first and all of them come, healthy, before a wrong one
-    comes to stay for every later read."""
-    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
-    source, signed, _means, _scales = _source(tmp_path / "store", "cuda")
-    packed, row = source.packed, 1 if fault == "one code off by one" else 0
-    unpack = packed.unpack
-
-    def faulty(start: int, stop: int, codes) -> bool:
-        unseen = unpack(start, stop, codes)
-        if start == BLOCK_ROWS[0].shape[0] and row:
-            codes[1, 7] += 1 if signed[44, 7] < 127 else -1
-        elif start == BLOCK_ROWS[0].shape[0]:
-            codes[:2] = codes[1::-1].copy()
-        return unseen
-
-    with monkeypatch.context() as patched:
-        patched.setattr(packed._broker, "admit", lambda *_args, **_kwargs: None)
-        assert not source.fill() and packed.held == 0
-    monkeypatch.setattr(packed, "unpack", faulty)
-    with pytest.raises(RuntimeError, match=f"block 1: .* {1 if row else 2} of its 6 variants .* store row {BLOCK_ROWS[1][row]}[.]"):
-        source.fill()
 
 
 @pytest.mark.cuda

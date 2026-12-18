@@ -159,15 +159,10 @@ Gibbs chains of 24,000 sweeps; no method can be expected to beat it.
 
 ### Making it again
 
-From a clean checkout, on Linux:
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it.
 
-    git fetch origin tag experiment/prior_sweeps/930eabbb tag experiment/prior_untried/627546ed
-    git fetch origin tag experiment/prior_untried/4333d6f7 tag experiment/prior_untried/02bc3f1e
-    uv run --with msprime python benchmarks/prior_study/strong_ld.py frequency OUT --seeds 32 33 34 35 --at-once 4
-    uv run --with msprime python benchmarks/prior_study/strong_ld.py search_end OUT --seeds 32 33 34 35 --at-once 4
-
-The second command makes `search_end` and, as `highest_bound`, the same without that last change; both give every trait of a group its own lattice, which changes
-r2 by less than .00001 here. In the first command the four traits take about ten minutes on 16 cores and less than 40 GB of memory. All 23 are seeds 8 to 11, 13 to 15 and 32 to 47.
+The second step makes `search_end` and, as `highest_bound`, the same without that last change; both give every trait of a group its own lattice, which changes
+r2 by less than .00001 here. In the first step four traits take about ten minutes on 16 cores and less than 40 GB of memory.
 
 
 ## What this can't show
