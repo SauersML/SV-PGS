@@ -29,6 +29,9 @@ from sv_pgs.shared_codes import TrainingCodes
 from sv_pgs.shared_crosses import crosses
 from sv_pgs.shared_rows import SharedRows
 
+NEIGHBOURS = "neighbours.npz"
+"""The file beside a model that holds them."""
+
 KEPT = 8
 """Neighbours kept for each variant."""
 

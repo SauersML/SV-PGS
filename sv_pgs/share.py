@@ -22,7 +22,7 @@ from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, StoreRowReader
 from sv_pgs.finished import remove_tree
 from sv_pgs.genotype_files import SITES_FILE
-from sv_pgs.neighbours import Neighbours
+from sv_pgs.neighbours import NEIGHBOURS, Neighbours
 from sv_pgs.other_records import Found, moved
 from sv_pgs.progress import tell
 from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, COLUMNS, FIRST_MODEL, HELD_OUT, HELD_OUT_FIRST, MODEL, PEOPLE, SUMMARY, TRAINING, people_of, scored, used_by
@@ -161,6 +161,8 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
         replace(scoring, store_rows=number[scoring.store_rows], posterior_draws=replace(scoring.posterior_draws, row_ids=None)) for scoring in shared.scoring
     )))
     _write_sites(result / SITES_FILE, work / SITES_FILE, kept)
+    # What two rare variants have to do with each other can rest on a few people, so none of it is given away.
+    Neighbours.none().write(work / NEIGHBOURS)
     columns = read_table(result / COLUMNS)
     write_table(work / COLUMNS, list(columns), [[value or "NA" for value in line] for line in zip(*columns.values()) if line[1] != "trait" or line[0] in traits])
     if own_lines:

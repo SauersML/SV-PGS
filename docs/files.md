@@ -169,6 +169,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `first_model/` | the first model, which the accuracy is of. `sv-pgs share` measures its price on it |
 | `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with, or its numbers if it has no more than two |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
+| `neighbours.npz` | for each variant that carries the scores, a few beside it that stand in where new people's files lack it, for `sv-pgs score` |
 | `log.txt` | everything the run said, with times and memory |
 
 ## New people: `sv-pgs score RESULT NEW_STORE PEOPLE SCORES`

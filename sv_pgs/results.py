@@ -29,6 +29,7 @@ from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_pro
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, found_nothing
+from sv_pgs.neighbours import NEIGHBOURS, Neighbours, learn, told_rows
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.score_files import PublishedScore, read_score
@@ -138,7 +139,7 @@ def _score_people(result: Path, store_path: Path, table: Path, output: Path, bes
             trait: people.trait_as_fitted(trait, kind, trait in reading.one_is_no) for trait, kind in zip(model.model_names, model.trait_types)
             if trait in people.table and any(people.table[trait])
         }
-        model, cost = carried_over(model, result / SITES_FILE, store, store_path / SITES_FILE)
+        model, cost = carried_over(model, result / SITES_FILE, store, store_path / SITES_FILE, Neighbours.read(result / NEIGHBOURS))
         for line in cost:
             log(line)
         rows, measured = scored(model, store, people, np.arange(len(people.names)), covariates, observed, used_as, learned_from, budget)
@@ -353,6 +354,10 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
             shutil.copyfile(store_path / SITES_FILE, folder / SITES_FILE)
         (model,), failed = with_fit([whole])
         _write_accuracy(folder, first, measured, unmeasured | failed)
+        if not (folder / NEIGHBOURS).exists():
+            tell("which variants tell one that new people's files may lack")
+            carry = told_rows([scoring.store_rows for scoring in model.scoring], [scoring.coefficients for scoring in model.scoring])
+            learn(store, everybody.store_columns[everybody.training.any(axis=1)], carry, everybody.seed).write(folder / NEIGHBOURS)
         tell("what each type of variant contributes")
         types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), common, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
@@ -506,6 +511,7 @@ def _files(folder: Path) -> list[str]:
     said = {
         MODEL: "the model, for `sv-pgs score`", ACCURACY: "how good the first model is in the people held out from it", SCORES: "their scores under it, for a study on these same people",
         TYPES: "what each type of variant contributes", PEOPLE: "who trained the model, and who was held out first",
-        COLUMNS: "how your table of people was read", FIRST_MODEL: "the first model, which `sv-pgs share` needs", SITES_FILE: "the variants it knows, without genotypes", LOG: "everything the run said",
+        COLUMNS: "how your table of people was read", FIRST_MODEL: "the first model, which `sv-pgs share` needs", SITES_FILE: "the variants it knows, without genotypes",
+        NEIGHBOURS: "which variants stand in for one that new people's files lack", LOG: "everything the run said",
     }
     return [f"In {folder} ({PAGE} explains every column):"] + [f"  {name}: {what}" for name, what in said.items() if (folder / name).exists()]
