@@ -11,9 +11,10 @@ that aren't linked, for perfect copies, and wherever K is a parabola. Here
 
     K(u) = sum over up to three groups of n (log(1 + q (e^(c u) - 1)) - q c u),
 
-the likelihood of groups of n people each with one chance q, who all have the genotype c. For the carriers of a rare allele that is K itself: the groups are those of a Gauss rule of their
-chances, which has the numbers of people and the first five powers of the chances, so K has the slopes that it ends in and does not rise where all carriers are cases. For a common allele the covariates, the constant
-among them, follow the effect. Then the third and the fourth derivative at 0 tell most, and c and a common shift of the chances q give K's own (``_curve_of``).
+the likelihood of groups of n people each with one chance q, who all have the genotype c. For an allele that few people have, the groups are fitted to K summed over these carriers, wherever the likelihood counts
+(``carriers``): a carrier or two with a high chance tell far more there than any mean over all of them. For a common allele the covariates, the constant among them, follow the effect, and everybody would have to be
+asked. There the third and the fourth derivative at 0 tell most: the groups begin as a Gauss rule of the chances, which has the numbers of people and the first five powers of the chances, and c and a common shift of
+the chances give K's own derivatives (``_curve_of``).
 
 The curve changes its shape within 1 / |c|, one log odd per allele for called genotypes. Where hardly a case is expected among a record's carriers that is far less than its standard error 1 / omega^1/2, and
 where many more cases than expected are found the likelihood is narrower at its peak than at eta0. The unit of all distances is the smallest of the three (``in_units``). Across a node of the law that is narrow in that unit the likelihood is the parabola at u = B, whose
@@ -61,8 +62,13 @@ _FLATTEST = 1e-3
 _ROUNDED, _FOUND = 1e-6, 1e-12
 """What a sum in single precision, and the solution of an equation in double, can be off by, as a part of it."""
 
+# Against exact values at 100,000 people the carriers are right to .04 nats up to here, at .1 % cases too, where the derivatives miss up to .5. Beyond, a record can lie so close to the covariates that the carriers miss by
+# several nats, and the derivatives by .2 at 1 % cases.
 _FEW = 10_000
 """A record of an allele that up to so many people have is told by its carriers one by one (``carriers``)."""
+
+_SUMS = 2 * GROUPS + 4
+"""What is summed over the people for a common allele: y^2 times each power of p that a Gauss rule takes, the third and the fourth derivative, and w x^2 and w x^3, x counted from no allele."""
 
 _PEOPLE, _TOGETHER = 1024, 64
 """The people whose genotypes beside the covariates are held at once, in a core's first cache, and the records whose codes are."""
@@ -143,7 +149,7 @@ def _groups(powers, chance, size):
     people, mean = powers[0], powers[1] / powers[0]
     chance[0], size[0] = mean, people
     second, third, fourth, fifth = powers[2] / people / mean**2, powers[3] / people / mean**3, powers[4] / people / mean**4, powers[5] / people / mean**5
-    # The chances' powers about the mean, in units of it.
+    # The chances' powers about the mean, in units of it, by the binomial coefficients.
     two, three, four = second - 1.0, third - 3.0 * second + 2.0, fourth - 4.0 * third + 6.0 * second - 3.0
     five = fifth - 5.0 * fourth + 10.0 * third - 10.0 * second + 4.0
     if two <= _ROUNDED * second:
@@ -258,7 +264,7 @@ def _curves(codes, means, scales, square, pull, slopes, told, design, odds, besi
     for record in numba.prange(codes.shape[0]):
         if square[record] <= 0.0:
             continue
-        rest, leaning, sums, along = np.empty(_PEOPLE, np.float32), np.empty(_PEOPLE, np.float32), np.zeros(10), np.zeros(wide)
+        rest, leaning, sums, along = np.empty(_PEOPLE, np.float32), np.empty(_PEOPLE, np.float32), np.zeros(_SUMS), np.zeros(wide)
         # The carriers are those of the rarer allele.
         without = np.float32(-CODES_PER_DOSAGE if means[record] <= 0.0 else CODES_PER_DOSAGE)
         scale, start = np.float32(1.0 / scales[record]), np.float32(np.float64(without) - means[record])

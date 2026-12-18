@@ -59,6 +59,22 @@ _KNOTS = 24
 _STEPS = 60
 """The most steps of a fit. Each lessens the squared error, so one that isn't through has its best curve so far."""
 
+_WIDER, _HALVINGS = 1.5, 6
+"""How much longer each step is on the way to an end, and how often the last one is halved: 1.5 / 2^6 is 2 %, and 2 % further out a parabola of 10 nats has .4 more."""
+
+_DAMPED, _EASED, _STUCK = 1e-3, 4.0, 1e6
+"""The damping that a fit begins with, a thousandth of the squares, what it is multiplied or divided by, and where it gives up: a step of a millionth moves nothing."""
+
+_WON, _NEAR = 1e-3, 0.003
+"""A fit is over when a nearly undamped step wins less than so much of the squared error, or when the curve is off by so many nats: a thirtieth of what a visit would notice."""
+
+# A Gauss rule of three nodes for a normal density has a sixth, two thirds and a sixth. The chances have their long tail above, so the highest group is the smallest and far up.
+_FROM = ((0.17, 0.35), (0.5, 0.5), (0.95, 0.15))
+"""Where the three groups begin: the part of the carriers with a lower chance, and the part of them that the group stands for."""
+
+_APART = 0.3
+"""How far apart in log odds they begin at least: two groups at one place would go one way for ever."""
+
 
 @compiled(nogil=True)
 def cells_of(code, without, scale, odds, beside, slopes, room, seat, cells):
@@ -139,7 +155,7 @@ def _lost(u, t, cells, square, turn, quick):
 
 @compiled(nogil=True, error_model="numpy")
 def _end(way, pull, cells, square, turn, quick, usual, most):
-    """How far an effect goes this ``way`` until the likelihood is ``_NATS`` below its best, or K is straight: its slope is at ``most`` this. The first steps grow by a half each, and six halvings then tell the place to 1 % of the last."""
+    """How far an effect goes this ``way`` until the likelihood is ``_NATS`` below its best, or K is straight: its slope is at ``most`` this. The steps grow by ``_WIDER``, and ``_HALVINGS`` then tell the place."""
     u = t = follows = best = low = 0.0
     step = 0.5 / usual
     while True:
@@ -152,9 +168,9 @@ def _end(way, pull, cells, square, turn, quick, usual, most):
         if most - way * slope < _FLAT * usual:
             return abs(u)
         low = abs(u)
-        step *= 1.5
+        step *= _WIDER
     high = abs(u)
-    for _half in range(6):
+    for _half in range(_HALVINGS):
         middle = way * 0.5 * (low + high)
         value, slope, _curved, t, follows = _lost(middle, t + (middle - u) * follows, cells, square, turn, quick)
         u, height = middle, pull * middle - value
@@ -192,8 +208,8 @@ def _told(theta, places, values, rates, left):
 
 @compiled(nogil=True, error_model="numpy")
 def _fitted(places, values, theta):
-    """``theta`` with the least squares of ``_told``, by Levenberg's damped steps: a step that doesn't lessen them is taken again four times as damped, and one that does is followed by one with a fourth of it."""
-    count, damped = places.shape[0], 1e-3
+    """``theta`` with the least squares of ``_told``, by Levenberg's damped steps: one that doesn't lessen them is taken again with more damping, and one that does is followed by one with less."""
+    count, damped = places.shape[0], _DAMPED
     rates, left, tried_rates, tried_left = np.empty((_NUMBERS, count), np.float32), np.empty(count, np.float32), np.empty((_NUMBERS, count), np.float32), np.empty(count, np.float32)
     squares, lean = np.empty((_NUMBERS, _NUMBERS)), np.empty(_NUMBERS)
     total = _told(theta, places, values, rates, left)
@@ -216,33 +232,64 @@ def _fitted(places, values, theta):
             tried[group] = min(max(tried[group], -widest), widest)
         now = _told(tried, places, values, tried_rates, tried_left)
         if now < total:
-            gained, total, damped = total - now, now, 0.25 * damped
+            gained, total, damped = total - now, now, damped / _EASED
             theta[:] = tried
             rates[:], left[:] = tried_rates, tried_left
-            if gained < 1e-3 * total or total < 1e-6 * count:
+            if (gained < _WON * total and damped < _DAMPED) or total < _NEAR * _NEAR * count:
                 break
         else:
-            damped *= 4.0
-            if damped > 1e6:
+            damped *= _EASED
+            if damped > _STUCK:
                 break
     return np.sqrt(total / count)
 
 
 @compiled(nogil=True, error_model="numpy")
-def _begun(cells, usual):
-    """The ``_NUMBERS`` that a fit begins with: chances that a sixth, half and 19 in 20 of the carriers don't reach, at least .3 apart in log odds, for a third, half and the rest of them."""
+def _leant(theta, moved):
+    """The curvature of the groups of ``theta`` for a c of 1, their log odds ``moved`` together, and their third derivative over it: the mean of 1 - 2 q."""
+    weight = leant = 0.0
+    for group in range(GROUPS):
+        chance = min(max(1.0 / (1.0 + np.exp(-(theta[GROUPS + group] + moved))), RAREST), 1.0 - RAREST)
+        inside = np.exp(theta[group]) * chance * (1.0 - chance)
+        weight, leant = weight + inside, leant + inside * (1.0 - 2.0 * chance)
+    return weight, leant / weight
+
+
+@compiled(nogil=True, error_model="numpy")
+def _begun(cells, usual, curved, level):
+    """The ``_NUMBERS`` that a fit begins with: groups by the carriers' own chances (``_FROM``), their log odds then moved together until K's second derivative ``curved`` and its third, ``level`` times c times the
+    second, are theirs. For a record that many people have, the covariates follow the effect. That leaves K a sum of logarithms of far higher chances: where all carriers are rare cases and the constant follows,
+    it is one of as many people as there are cases, each with the allele's frequency for a chance."""
     order = np.argsort(cells[3])
-    people, theta = np.float64(cells[0].sum()), np.empty(_NUMBERS)
-    for group, (reached, part) in enumerate(((1.0 / 6.0, 0.35), (0.5, 0.5), (0.95, 0.15))):
+    people, theta, widest = np.float64(cells[0].sum()), np.empty(_NUMBERS), np.log(1.0 / RAREST - 1.0)
+    for group, (reached, part) in enumerate(_FROM):
         before = 0.0
         for cell in order:
             before += cells[0, cell]
             if before >= reached * people:
                 chance = np.float64(cells[3, cell])
-                theta[group], theta[GROUPS + group] = np.log(part * people), np.log(chance) - np.log1p(-chance)
+                theta[group], theta[GROUPS + group] = np.log(part), np.log(chance) - np.log1p(-chance)
                 break
         if group > 0:
-            theta[GROUPS + group] = max(theta[GROUPS + group], theta[GROUPS + group - 1] + 0.3)
+            theta[GROUPS + group] = max(theta[GROUPS + group], theta[GROUPS + group - 1] + _APART)
+    weight, own = _leant(theta, 0.0)
+    if level > own > 0.0:
+        usual *= level / own  # people with two alleles lean more than the mean carrier
+    else:
+        # From chances of ``RAREST`` for all of them to chances of 1 - ``RAREST``.
+        low, high = -(widest + widest), widest + widest
+        while high - low > _APART * _APART:
+            middle = 0.5 * (low + high)
+            weight, own = _leant(theta, middle)
+            if own > level:
+                low = middle
+            else:
+                high = middle
+        for group in range(GROUPS):
+            theta[GROUPS + group] = min(max(theta[GROUPS + group] + low, -widest), widest)
+        weight, own = _leant(theta, 0.0)
+    for group in range(GROUPS):
+        theta[group] += np.log(curved / (weight * usual * usual))
     theta[2 * GROUPS] = np.log(usual)
     return theta
 
@@ -252,11 +299,15 @@ def curve_of(pull, cells, square, cube, own):
     """``own`` (``yes_no_terms.Terms``) of a record with these ``cells`` of carriers and this ``pull``, all in standard errors, and how far the curve is from K, the root of the mean square. ``square`` and ``cube`` are the
     sums of w g^2 and w (1 - 2 p) g^3 over everybody else."""
     weight = usual = quick = rises = falls = 0.0
+    curved, lean = square, -cube
     for cell in range(cells.shape[1]):
         people, x, g, chance = np.float64(cells[0, cell]), np.abs(np.float64(cells[1, cell])), np.abs(np.float64(cells[2, cell])), np.float64(cells[3, cell])
         inside = people * chance * (1.0 - chance) * x * x
         weight, usual, quick = weight + inside, usual + inside * x, max(quick, g)
         rises, falls = rises + people * x * (1.0 - chance), falls + people * x * chance
+        beside = np.float64(cells[1, cell]) - np.float64(cells[2, cell])
+        part = people * chance * (1.0 - chance) * beside * beside
+        curved, lean = curved + part, lean + part * (1.0 - 2.0 * chance) * beside
     usual, sign = usual / weight, 1.0 if cells[1, 0] > 0.0 else -1.0
     turn = -cube / square if square > 0.0 else 0.0
     quick = max(quick, abs(turn))
@@ -276,7 +327,7 @@ def curve_of(pull, cells, square, cube, own):
             value, _slope, _curved, t, follows = _lost(u, t + (u - before) * follows, cells, square, turn, quick)
             places[at], values[at], before = sign * u, value, u
             at += way
-    theta = _begun(cells, usual)
+    theta = _begun(cells, usual, curved, sign * lean / (curved * usual))
     off, bend, most = _fitted(places, values, theta), np.exp(theta[2 * GROUPS]), 0.0
     own[0], own[1] = pull, sign * bend
     for group in range(GROUPS):
