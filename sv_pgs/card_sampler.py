@@ -138,7 +138,7 @@ class Layout:
         everyone = cupy.zeros((1, padded), dtype=np.float32)
         everyone[:, :people] = 1.0
         alike = People(cupy, [covariates], everyone, cupy.zeros((1, padded), dtype=np.float32), np.zeros(1, dtype=np.int64), share)
-        tables = Tables(self.genotypes, alike, PIECE)
+        tables = Tables(self.genotypes, alike, [0], PIECE)
         for group, home, own, correlations, links in zip(self.genotypes.groups, homes, self.own, self.correlations, self.links, strict=True):
             self.genotypes.open_group(group)
             tables.make(group, own, home, [0], correlations[None], links[None])
