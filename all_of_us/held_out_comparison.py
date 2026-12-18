@@ -198,14 +198,18 @@ def relative_gain(candidate: Measured, baseline: Measured) -> tuple[float, float
     return first / second - 1.0, (middle - root) / leading - 1.0, (middle + root) / leading - 1.0
 
 
+def liability_scale(cases: float | None) -> float:
+    """What takes a disease's R^2 on zeros and ones to the scale of its liability (Lee et al. 2012, Genet Epidemiol 36:214), so that it isn't small
+    only because the disease is rare: P (1 - P) / phi(t)^2 for its share P of ``cases`` and the normal density phi at the threshold t that a share P of
+    the people is above. 1 for a measured trait, which has no cases."""
+    return 1.0 if cases is None else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases)) ** 2
+
+
 def summand(partial_r2: Measured, cases: float | None) -> Measured:
-    """A trait's partial R^2 as a sum over traits takes it. It is less the variance of its correlation, by which a square is too large on
-    average: over many traits these excesses would add up. That of a yes/no trait with this share of ``cases`` is on the scale of its liability
-    (Lee et al. 2012, Genet Epidemiol 36:214), so that a disease doesn't count for little only because it is rare: times P (1 - P) / phi(t)^2 for the
-    normal density phi at the threshold t that a share P of the people is above."""
-    scale = 1.0 if cases is None else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases)) ** 2
+    """A trait's partial R^2 as a sum over traits takes it, on the ``liability_scale`` and less the variance of its correlation: a square is too large by
+    that on average, and over many traits these excesses would add up."""
     excess = sum(weight * float(root @ root) for weight, root in partial_r2.squares)
-    return weighted_sum((replace(partial_r2, estimate=partial_r2.estimate - excess),), (scale,))
+    return weighted_sum((replace(partial_r2, estimate=partial_r2.estimate - excess),), (liability_scale(cases),))
 
 
 def residualized(values: NDArray, covariates: NDArray) -> NDArray:

@@ -29,7 +29,7 @@ from all_of_us.held_out import (
     scored_folds,
     stacked_scores,
 )
-from all_of_us.held_out_comparison import Measured, auc, covariance, mean_of, partial_r2_interval, partial_r2s, relative_gain, summand, weighted_sum, with_interval
+from all_of_us.held_out_comparison import Measured, auc, covariance, liability_scale, mean_of, partial_r2_interval, partial_r2s, relative_gain, summand, weighted_sum, with_interval
 from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.small_counts import is_small
@@ -291,7 +291,8 @@ def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certifi
                 comparison.append(COMPARISON.row(name, candidate, baseline, cell, level, *counts, COMPARED[metric], *values, notes=(certified,)))
                 if test and metric == "pgs_partial_r2":
                     cases = float(np.mean(folds[0].targets)) if reading.binary else None
-                    tested.append(Tested((candidate, baseline), (cell, level), name, summand(found[candidate], cases), summand(found[baseline], cases)))
+                    weight = folds[0].targets.size / liability_scale(cases)
+                    tested.append(Tested((candidate, baseline), (cell, level), name, weight, summand(found[candidate], cases), summand(found[baseline], cases)))
     return accuracy, comparison, tested
 
 
@@ -337,7 +338,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         "baselines_incomplete": incomplete,
         "main_number": (
             "relative_gain in the row \"all traits\" of across_traits.tsv: how much larger the summed r^2 of all traits is with the candidate than with the "
-            "baseline. It was chosen on made-up data. The traits that are predicted best lead it (led_by), so each trait's own gain stands below it. The "
+            "baseline, each trait weighted by its number of people and share of cases. It was chosen on made-up data. The traits that are predicted best lead it (led_by), so each trait's own gain stands below it. The "
             "panel's test, where a run has one, keeps its own table and its own weights."
         ),
         "inference": (

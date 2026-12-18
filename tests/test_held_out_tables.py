@@ -12,7 +12,7 @@ from all_of_us import held_out_comparison, output_tables, report
 from all_of_us.config import ARMS, BASELINE_DIRECTORY
 from all_of_us.effects import genetic_variance_lines
 from all_of_us.held_out import STACKING_SPLITS, Tested, across_traits, baseline_scores, method_pairs, stacked_scores, write_baseline_scores
-from all_of_us.held_out_comparison import Measured, summand
+from all_of_us.held_out_comparison import Measured, summand, weighted_sum
 from all_of_us.people import Cohort
 from sv_pgs.config import TraitType
 from tests.oracles import partial_r2
@@ -72,17 +72,20 @@ def _drawn(correlation: float, error: np.ndarray) -> Measured:
 
 @pytest.mark.parametrize("factor", [1.0, 1.04])
 def test_the_traits_together_show_a_gain_that_the_predictable_ones_have(factor: float) -> None:
-    """Eight traits gain 4 % of their r^2 or nothing, and four are not predictable at all: those have the smallest errors, and a mean by precision would hear
-    only them. The relative gain of the sums finds the gain nearly always, at its size, and says so about one time in twenty where there is none."""
+    """Eight measured traits and eight rare diseases gain 4 % of their r^2 or nothing, and eight more can't be predicted at all: those have the smallest
+    errors, and a mean by the errors found would hear only them. On the scale of the liability a disease's r^2 is 36 times as large and its error too,
+    so an unweighted sum has mostly the diseases' errors. The weighted one finds the gain nearly always, at its size, and seldom one that isn't there."""
     generator, families, error = np.random.default_rng(21), 400, 0.007
-    strengths = error * np.array([5.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 40.0, 0.0, 0.0, 0.0, 0.0])
+    strengths = error * np.array([5.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 40.0, *[0.0] * 4, *[5.3, 3.4] * 4, *[0.0] * 4])
+    scales = [1.0] * 12 + [36.0] * 12
     found, held, above = [], [], []
     for _ in range(300):
         tested = []
-        for trait, strength in enumerate(strengths):
+        for trait, (strength, scale) in enumerate(zip(strengths, scales, strict=True)):
             shared, own = error / np.sqrt(families) * generator.standard_normal((2, families))
             baseline, candidate = _drawn(strength, shared), _drawn(np.sqrt(factor) * strength, 0.95 * shared + np.sqrt(1.0 - 0.95**2) * own)
-            tested.append(Tested(("with_sv", "snv_indel"), ("all", "all"), str(trait), summand(candidate, None), summand(baseline, None)))
+            taken = (weighted_sum((summand(one, None),), (scale,)) for one in (candidate, baseline))
+            tested.append(Tested(("with_sv", "snv_indel"), ("all", "all"), str(trait), 1.0 / scale, *taken))
         rows = [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits(tested)["across_traits.tsv"]]
         assert sum(float(row["share_of_sum"]) for row in rows[1:]) == pytest.approx(1.0, abs=1e-4)
         low, high = float(rows[0]["relative_ci_low"]), float(rows[0]["relative_ci_high"])

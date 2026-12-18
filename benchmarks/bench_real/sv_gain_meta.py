@@ -428,7 +428,7 @@ def report(result: dict[str, object], traits: Sequence[PairedTrait], contrast: s
     lines.append(f"  weak null g = 0, family-clustered bootstrap test, one-sided (g > 0): z = {common['z']:.3f}, p = {common['p_one_sided']:.4g}; "
                  f"one-sided 95% bounds: g > {common['lower_95'] * 100:.2f}%, g < {common['upper_95'] * 100:.2f}% (two-sided p {common['p_two_sided']:.4g})")
     lines.append("  g can miss a gain that most traits have: where the arms' scores are nearly the same, or predict nothing, a trait's gain has the smallest variance, "
-                 "and such a trait can take nearly all of g's weight (its share above). The relative gain in the report's across_traits.tsv weighs by r^2 alone.")
+                 "and such a trait can take nearly all of g's weight (its share above). The weights of the relative gain in the report's across_traits.tsv read no gain.")
     lines.append(f"original primary, now secondary: Stouffer combination of the per-trait z, a separate statistic and not the p of any "
                  f"pooled gain: Z = {result['Z']:.3f}, two-sided p = {result['p_stouffer']:.4g} (one-sided gain > 0: {result['p_stouffer_one_sided']:.4g})")
     lines.append(f"ACAT p = {result['p_acat']:.4g} (from one-sided p: {result['p_acat_one_sided']:.4g}); omnibus Cauchy(Stouffer, ACAT) p = {result['p_omnibus']:.4g}")

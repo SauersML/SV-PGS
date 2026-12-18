@@ -227,7 +227,8 @@ def test_the_covariance_of_two_traits_gains_is_that_of_the_differences_of_square
 
 @pytest.mark.parametrize("people, columns, strength", [(1000, 6, 0.0), (1000, 6, 0.004), (1000, 6, 0.1), (43, 21, 0.0), (43, 21, 0.2)])
 def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int, columns: int, strength: float) -> None:
-    """At 95 % of the time, 0 included, where the score predicts nothing; and the ratio of two equally good scores is 1."""
+    """At 95 % of the time, 0 included, where the score predicts nothing; and the ratio of two equally good scores is 1. A correlation z errors above 0,
+    with z below 2 x 1.96, is missed less often than that: one found near 0 has an interval on both sides of 0, and its square reaches higher."""
     rng, held, ratios = np.random.default_rng(11), [], []
     for _ in range(1000):
         outcome, scores, covariates, families = _two_scores(rng, people, columns, strength)
@@ -239,8 +240,12 @@ def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int
         if np.isfinite(smallest):
             assert smallest <= gain <= largest
             ratios.append(smallest <= 0.0 <= largest)
+    # Held where the correlation found, x errors, has z - 1.96 <= |x| <= z + 1.96.
+    end, z = stats.norm.ppf(0.975), np.sqrt(strength * (people - columns)) / (1.0 - strength)
+    inside = lambda reach: 1.0 - stats.norm.sf(reach - z) - stats.norm.cdf(-reach - z)  # noqa: E731
+    expected = inside(z + end) - (inside(z - end) if z > end else 0.0)
     # A normal interval is a little too narrow for the 22 degrees of freedom that 21 covariates leave 43 people.
-    assert np.mean(held) == pytest.approx(0.95, abs=0.03 if people > 43 else 0.05)
+    assert np.mean(held) == pytest.approx(expected, abs=0.03 if people > 43 else 0.05)
     if strength == 0.1:
         assert len(ratios) > 900 and np.mean(ratios) == pytest.approx(0.95, abs=0.03)
     # A baseline that may predict nothing bounds no ratio.

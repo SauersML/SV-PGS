@@ -154,11 +154,14 @@ def stacked_scores(
 
 @dataclass(frozen=True, slots=True)
 class Tested:
-    """Two methods' partial r^2 of one trait on the same people, in one report cell, each as a sum over traits takes it (``summand``)."""
+    """Two methods' partial r^2 of one trait on the same people, in one report cell, each as a sum over traits takes it (``summand``), and the trait's
+    ``weight`` in the relative gain of the sums: its people over its ``liability_scale``, which is the precision that its number of people and its share of
+    cases give a gain, whatever the gain is."""
 
     pair: tuple[str, str]
     cell: tuple[str, str]
     trait: str
+    weight: float
     candidate: Measured
     baseline: Measured
 
@@ -175,13 +178,13 @@ def _leaders(shares: Mapping[str, float]) -> str:
         held += share
         if held > 0.5:
             break
-    return f"{', '.join(names)} of {len(shares)} traits: more than half of the baseline's summed r^2, and so of the weight in the relative gain"
+    return f"{', '.join(names)} of {len(shares)} traits: more than half of the baseline's weighted sum, and so of the relative gain"
 
 
-def _across_row(tested: Tested, share: float, note: str = "") -> tuple[Any, ...]:
+def _across_row(tested: Tested, relative: tuple[float, float, float], share: float, note: str = "") -> tuple[Any, ...]:
     gain = tested.gain
     return ACROSS_TRAITS.row(
-        *tested.pair, *tested.cell, tested.trait, *relative_gain(tested.candidate, tested.baseline), *with_interval(gain.estimate, gain.standard_error),
+        *tested.pair, *tested.cell, tested.trait, *relative, *with_interval(gain.estimate, gain.standard_error),
         gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score)), tested.baseline.estimate, share, notes=(note,),
     )
 
@@ -190,9 +193,10 @@ def across_traits(tested: Sequence[Tested]) -> dict[str, Rows]:
     """The rows of ACROSS_TRAITS, TRAIT_COVARIANCE and HETEROGENEITY by file name. Every error is the sum of what each family adds to it
     (``Measured``), so the correlation of two traits on the same people is in it, and that of two groups with relatives in both.
 
-    The number for all traits is the relative gain of the sums, and beside it stands the mean of the traits' gains. A mean by the gains'
-    precisions (a fixed effect) is not: where nothing predicts a trait, or both scores are nearly the same, the gain has the smallest error, so such
-    traits take nearly all of the weight and hide what the others gain."""
+    The number for all traits is the relative gain of the weighted sums, and beside it stands the plain mean of the traits' gains. The weights
+    (``Tested``) never read a result. Unweighted, the rarest diseases have the largest errors by far on the scale of the liability and drown what
+    the others gain. And weighted by the errors that were found (a fixed effect), a trait that nothing predicts, or whose two scores are nearly
+    the same, has the smallest error, so that such traits take nearly all of the weight."""
     tables: dict[str, Rows] = {table.name: [] for table in (ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY)}
     by_comparison: dict[tuple[tuple[str, str], tuple[str, str]], list[Tested]] = {}
     for one in tested:
@@ -201,13 +205,18 @@ def across_traits(tested: Sequence[Tested]) -> dict[str, Rows]:
     for (pair, cell), traits in by_comparison.items():
         if len(traits) < 2:
             continue
-        equal = [1.0 / len(traits)] * len(traits)
-        mean = Tested(pair, cell, ALL_TRAITS, weighted_sum([one.candidate for one in traits], equal), weighted_sum([one.baseline for one in traits], equal))
+        candidates, baselines = [one.candidate for one in traits], [one.baseline for one in traits]
+        whole = sum(one.weight for one in traits)
+        weights, equal = [one.weight / whole for one in traits], [1.0 / len(traits)] * len(traits)
+        mean = Tested(pair, cell, ALL_TRAITS, whole, weighted_sum(candidates, equal), weighted_sum(baselines, equal))
         everything.append(mean)
+        summed = weighted_sum(baselines, weights)
+        relative = relative_gain(weighted_sum(candidates, weights), summed)
         # Shares of a sum that may be 0 say nothing.
-        known = np.isfinite(relative_gain(mean.candidate, mean.baseline)[0])
-        shares = {one.trait: one.baseline.estimate / len(traits) / mean.baseline.estimate if known else math.nan for one in traits}
-        tables[ACROSS_TRAITS.name] += [_across_row(mean, 1.0, _leaders(shares) if known else ""), *(_across_row(one, shares[one.trait]) for one in traits)]
+        known = np.isfinite(relative[0])
+        shares = {one.trait: weight * one.baseline.estimate / summed.estimate if known else math.nan for one, weight in zip(traits, weights)}
+        tables[ACROSS_TRAITS.name].append(_across_row(mean, relative, 1.0, _leaders(shares) if known else ""))
+        tables[ACROSS_TRAITS.name] += [_across_row(one, relative_gain(one.candidate, one.baseline), shares[one.trait]) for one in traits]
         between = covariance([one.gain for one in traits])
         tables[TRAIT_COVARIANCE.name] += [
             TRAIT_COVARIANCE.row(*pair, *cell, traits[first].trait, traits[second].trait, between[first, second])
