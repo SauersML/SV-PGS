@@ -32,6 +32,7 @@ def _group_code_moments(store: DosageStore, columns: I64Array, column_groups: I6
     reader_budget = dataclasses.replace(budget, host_bytes=budget.host_bytes // 2)
     members = [np.flatnonzero(column_groups == group) for group in range(group_count)]
     # A code's square, exact in uint16 (255**2 < 2**16).
+    # The 256 values of an 8-bit store code, the square lookup table.
     square_of = np.arange(256, dtype=np.uint16) ** 2
     threads = max(1, budget.cpu_threads)
 

@@ -73,7 +73,7 @@ from scipy.linalg import cho_factor, cho_solve
 from scipy.special import expit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from benchmarks import correctness  # noqa: E402
+from benchmarks import correctness, judge  # noqa: E402
 from benchmarks.normal_effects import ENOUGH, MOST_STEPS, Measured, YesNo, power_of  # noqa: E402
 
 TRAITS = {"measured, h2 .2": (0.2, None), "measured, h2 .05": (0.05, None), "measured, h2 .02": (0.02, None), "300 cases": (0.2, 0.3), "50 cases": (0.2, 0.05)}
@@ -183,14 +183,14 @@ def fit(task: tuple) -> list[dict]:
         weights = np.exp(total - total.max())
         weights /= weights.sum()
         score, share = np.einsum("ml,mpl->p", weights, scores), weights.sum(axis=1)
-        product, mean = np.cov(true_score, score), float(share @ values)
+        (r2, slope), mean = judge.accuracy(true_score, score), float(share @ values)
         variance, honest = float(share @ np.square(values - mean)), None
         if prior is not None and right is not None:  # a normal posterior with this variance lies so far from the truth on average
             pull = min(variance / prior[1] ** 2, 1.0)
             honest = (mean - right) ** 2 / (variance * (1.0 - pull) + (pull * (right - prior[0])) ** 2 + 1e-9)
         rows.append({
             "number": number, "sv_every": sv_every, "rare": f"{rare[0]:g} to {rare[1]:g}", "trait": name, "ld": ld, "causal": causal, "truth": asked, "seed": seed, "method": method,
-            "r2": product[0, 1] ** 2 / (product[0, 0] * product[1, 1]), "slope": product[0, 1] / product[1, 1],
+            "r2": r2, "slope": slope,
             "mean": mean, "sd": float(np.sqrt(variance)), "honest": honest, "power": power, "seconds": time.time() - began,
         })
         return share

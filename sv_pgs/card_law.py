@@ -14,6 +14,7 @@ from sv_pgs.memory_broker import to_host
 from sv_pgs.visits import SUMS
 
 NUMBERS = len(effect_law.TRAIT)
+# A launch's threads: eight warps of 32, as everywhere; no result depends on it.
 _THREADS = 256
 
 

@@ -189,6 +189,7 @@ def predictive_intercept_shift(
         lower *= 2.0
     while excess(upper) < 0.0:
         upper *= 2.0
+    # Rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4.
     return float(brentq(excess, lower, upper, xtol=4.0 * eps * min(prevalence, 1.0 - prevalence), rtol=4.0 * eps))
 
 
@@ -310,6 +311,7 @@ class BernoulliSites(Apart):
         change = new.weights - self.weights
         slope = new.pull - self.pull - change * center
         correction = new.intercept - self.intercept + (new.pull - self.pull) * center - 0.5 * change * (center * center + spread)
+        # second-order gain of a precision change D in a Gaussian: (tr(D S) - log det(I + D S)) / 2 = tr((D S)^2) / 4.
         pending = float(np.sum((0.5 * slope[rows] ** 2 + 0.25 * change[rows] ** 2 * spread[rows]) / new.weights[rows]))
         return new, correction, pending
 

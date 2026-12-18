@@ -36,14 +36,17 @@ from sv_pgs.finished import IDENTITY_FILE, Unit, chromosome_identity, digest, re
 from sv_pgs.progress import kept_in, spelled, tell
 from sv_pgs.store_converter import REPORTED_R2_FIELDS, declared_header_fields, unbreakable_group_first
 from sv_pgs.tables import read_table, write_packed
-from sv_pgs.variant_typing import structural_variant_class_from_token, variant_class_and_length
+from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, structural_variant_class_from_token, variant_class_and_length
 
 SITES_FILE, CODES = "sites.vcf.gz", "CODES"
 """The store's records with their alleles, one ALT each, in its order and without genotypes; and the fact in it that says how many codes a copy number has for each copy."""
 STRETCH_BASES = 10_000_000
+"""By hand: the bases of a chromosome that one piece of a VCF or BCF takes. The store is the same for any number: a stop costs each processor the piece it is at, and each piece opens the file anew. What
+opening it costs, measured as the import begins, replaces the number."""
 PIECE_RECORDS = 20_000
+"""By hand: the records that one piece of a PLINK or BGEN file takes. The same holds for it, and the same replaces it."""
 _TOLD_EVERY = 60.0
-"""Seconds between two lines about how far the import is."""
+"""Seconds between two lines about how far the import is: a minute. Nothing that is written depends on it."""
 _NOT_A_VARIANT = ("*", "<*>", "<NON_REF>")
 _ASSEMBLIES = {248_956_422: "GRCh38", 249_250_621: "GRCh37", 248_387_328: "T2T-CHM13"}
 """Genome builds by the length of their chromosome 1."""
@@ -88,17 +91,17 @@ Records = Iterator[tuple[int | None, Site | str, U8Array | None]]
 def chromosome_of(name: str) -> int | None:
     """The number of an autosome, however the file writes it; None for every other sequence."""
     plain = name.lower().removeprefix("chr")
-    return int(plain) if plain.isdigit() and 1 <= int(plain) <= 22 else None
+    return int(plain) if plain.isdigit() and 1 <= int(plain) <= 22 else None  # people have 22 pairs of autosomes
 
 
 def _coded(values: NDArray, where: str) -> tuple[U8Array, float]:
     """ALT dosages, NaN where there is none, as codes, and the share of people who have one. Whoever has none gets the others' mean."""
     called = ~np.isnan(values)
-    milli = np.rint(values[called].astype(np.float64) * 1000.0)
-    if milli.size and not -10 <= milli.min() <= milli.max() <= MAXIMUM_DOSAGE_MILLI + 10:
+    milli = np.rint(values[called].astype(np.float64) * 1000.0)  # the store counts in thousandths of an allele
+    if milli.size and not 0 <= milli.min() <= milli.max() <= MAXIMUM_DOSAGE_MILLI:
         raise InputError(f"{where}: a dosage is {values[called][np.argmax(np.abs(milli - 1000))]:g}; a dosage of an ALT allele lies between 0 and 2")
     codes = np.empty(values.shape[0], dtype=np.uint8)
-    codes[called] = encode_dosage_milli(np.clip(milli, 0, MAXIMUM_DOSAGE_MILLI).astype(np.int64))
+    codes[called] = encode_dosage_milli(milli.astype(np.int64))
     if milli.size < values.shape[0] and milli.size:
         codes[~called] = np.rint(codes[called].mean())
     return codes, milli.size / values.shape[0]
@@ -124,9 +127,10 @@ def _typed(position: int, ref: str, alt: str, sv_type: str | None, sv_length: fl
 
 
 def _named(identifier: str | None, chromosome: int, position: int, ref: str, alt: str, kind: VariantClass, length: float) -> str:
+    """A record's own ID, or one made from its place and its alleles; a structural variant's from its kind and length, because its alleles can have thousands of bases."""
     if identifier and identifier != ".":
         return identifier
-    if len(ref) + len(alt) <= 60:
+    if max(len(ref), len(alt)) <= COMMUNITY_SV_MINIMUM_LENGTH and not alt_is_symbolic_or_breakend(alt):
         return f"chr{chromosome}:{position}:{ref}:{alt}"
     return f"chr{chromosome}:{position}:{kind.value}:{length:g}"
 
@@ -184,7 +188,7 @@ def _vcf_pieces(path: Path) -> tuple[list[tuple[Any, ...]], str | None]:
         if there and name in lengths:
             pieces += [(f"{name}:{first}-{first + STRETCH_BASES - 1}", first, first + STRETCH_BASES - 1) for first in range(1, lengths[name] + 1, STRETCH_BASES)]
         elif there:
-            pieces.append((name, 1, 2**31))
+            pieces.append((name, 1, 2**31))  # VCF's and BCF's positions are 32-bit integers with a sign, so all lie below 2**31
     reader.close()
     return pieces, build
 
@@ -241,7 +245,7 @@ def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSv
                     continue
                 if len(alts) == 1:
                     calls = record.gt_types[columns]
-                    values = np.where(calls == 3, np.nan, calls)
+                    values = np.where(calls == 3, np.nan, calls)  # cyvcf2 writes 3 where somebody has no call
                 else:
                     alleles = record.genotype.array()[columns, :-1]
                     values = np.where((alleles == -1).any(axis=1), np.nan, (alleles == place + 1).sum(axis=1))
@@ -260,8 +264,15 @@ def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSv
 
 # ---- PLINK 1
 
+_PLINK_HEAD = b"\x6c\x1b\x01"
+"""What a .bed begins with; the last byte says that one record comes after the other."""
 _PLINK_VALUES = np.array([2.0, np.nan, 1.0, 0.0], dtype=np.float32)[(np.arange(256)[:, None] >> np.array([0, 2, 4, 6])) & 3]
 """The copies of the first allele of the .bim that four people have, by the byte that holds them."""
+
+
+def _plink_width(people: int) -> int:
+    """The bytes of a record: 4 people share one."""
+    return -(-people // 4)
 
 
 def _plink_people(path: Path) -> list[str]:
@@ -269,7 +280,7 @@ def _plink_people(path: Path) -> list[str]:
         if not path.with_suffix(ending).exists():
             raise InputError(f"{path} needs {path.with_suffix(ending).name} beside it")
     with open(path, "rb") as handle:
-        if handle.read(3) != b"\x6c\x1b\x01":
+        if handle.read(len(_PLINK_HEAD)) != _PLINK_HEAD:
             raise InputError(f"{path} is not a PLINK 1 .bed file with one record after the other")
     rows = [line.split() for line in path.with_suffix(".fam").read_text().splitlines() if line.strip()]
     names = [row[1] for row in rows]
@@ -282,9 +293,9 @@ def _plink_pieces(path: Path) -> list[tuple[Any, ...]]:
     ends = np.flatnonzero(text == ord("\n")) + 1
     if text.size and (not ends.size or ends[-1] != text.size):
         ends = np.append(ends, text.size)
-    records, width = ends.size, -(-len(_plink_people(path)) // 4)
-    if path.stat().st_size != 3 + records * width:
-        raise InputError(f"{path} has {path.stat().st_size:,} bytes, but {records:,} records of {path.with_suffix('.bim').name} and the people of {path.with_suffix('.fam').name} need {3 + records * width:,}")
+    records = ends.size
+    if path.stat().st_size != (needed := len(_PLINK_HEAD) + records * _plink_width(len(_plink_people(path)))):
+        raise InputError(f"{path} has {path.stat().st_size:,} bytes, but {records:,} records of {path.with_suffix('.bim').name} and the people of {path.with_suffix('.fam').name} need {needed:,}")
     edges = np.concatenate([[0], ends]).tolist()
     return [(first, min(PIECE_RECORDS, records - first), edges[first], edges[min(first + PIECE_RECORDS, records)]) for first in range(0, records, PIECE_RECORDS)]
 
@@ -295,8 +306,8 @@ def _plink_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: Stated
         handle.seek(start)
         lines = handle.read(stop - start).decode().splitlines()
     people = len(_plink_people(path))
-    width = -(-people // 4)
-    packed = np.memmap(path, dtype=np.uint8, mode="r", offset=3 + first * width, shape=(count, width))
+    width = _plink_width(people)
+    packed = np.memmap(path, dtype=np.uint8, mode="r", offset=len(_PLINK_HEAD) + first * width, shape=(count, width))
     for line, row in zip(lines, packed, strict=True):
         name, identifier, _morgans, at, alt, ref = line.split()
         chromosome, position = chromosome_of(name), int(at)
@@ -326,19 +337,26 @@ class _Bgen(NamedTuple):
     names: list[str]
 
 
+def _next(handle: Any, form: str) -> tuple[Any, ...]:
+    """The next values of a file, in ``struct``'s way to write their form."""
+    return struct.unpack(form, handle.read(struct.calcsize(form)))
+
+
 def _bgen_header(path: Path) -> _Bgen:
+    """The header as BGEN 1.2 lays it out. Its first number says where the first record begins, counted from byte 4. The flags hold the compression in their lowest two bits (mask 3), the layout in
+    the next four (mask 15), and in bit 31 whether the people's names follow."""
     with open(path, "rb") as handle:
-        offset, header, records, people, magic = struct.unpack("<IIII4s", handle.read(20))
+        offset, header, records, people, magic = _next(handle, "<IIII4s")
         handle.seek(header)
-        flags, = struct.unpack("<I", handle.read(4))
+        flags, = _next(handle, "<I")
         if magic not in (b"bgen", b"\0\0\0\0"):
             raise InputError(f"{path} is not a BGEN file")
         if (flags >> 2) & 15 != 2:
             raise InputError(f"{path} is in BGEN's old layout; `plink2 --bgen {path} ref-first --export bgen-1.2 bits=8` writes the present one")
         names: list[str] = []
         if flags >> 31:
-            _length, count = struct.unpack("<II", handle.read(8))
-            names = [handle.read(struct.unpack("<H", handle.read(2))[0]).decode() for _person in range(count)]
+            _length, count = _next(handle, "<II")
+            names = [handle.read(_next(handle, "<H")[0]).decode() for _person in range(count)]
     return _Bgen(offset + 4, records, people, flags & 3, names)
 
 
@@ -358,13 +376,13 @@ def _bgen_people(path: Path) -> list[str]:
 def _bgen_site(handle: Any) -> tuple[str, str, int, list[str], int]:
     """A record's chromosome, ID, position and alleles, and how many bytes its genotypes take, which come next."""
     def text(size: str) -> str:
-        length, = struct.unpack(size, handle.read(struct.calcsize(size)))
+        length, = _next(handle, size)
         return handle.read(length).decode()
 
     first, second, chromosome = text("<H"), text("<H"), text("<H")
-    position, count = struct.unpack("<IH", handle.read(6))
+    position, count = _next(handle, "<IH")
     alleles = [text("<I") for _allele in range(count)]
-    return chromosome, second or first, position, alleles, struct.unpack("<I", handle.read(4))[0]
+    return chromosome, second or first, position, alleles, _next(handle, "<I")[0]
 
 
 def _bgen_pieces(path: Path) -> list[tuple[Any, ...]]:
@@ -386,18 +404,20 @@ def _bgen_pieces(path: Path) -> list[tuple[Any, ...]]:
 
 
 def _bgen_dosages(block: bytes, where: str) -> F64Array:
-    """The dosages of the second allele from the probabilities of a record with two alleles, NaN where a person has none."""
-    count, _alleles, fewest, most = struct.unpack_from("<IHBB", block)
+    """The dosages of the second allele from the probabilities of a record with two alleles, NaN where a person has none. A probability takes 1 to 32 bits: with 8, 16 or 32 it is a whole number of
+    bytes and read as such, else bit by bit."""
+    form = "<IHBB"
+    count, _alleles, fewest, most = struct.unpack_from(form, block)
     if (fewest, most) != (2, 2):
         raise InputError(f"{where}: somebody has {fewest if fewest != 2 else most} copies of an autosome; everybody needs two")
-    states, (phased, bits) = np.frombuffer(block, np.uint8, count, 8), block[8 + count : 10 + count]
-    data = block[10 + count :]
+    head = struct.calcsize(form)
+    states, (phased, bits), data = np.frombuffer(block, np.uint8, count, head), block[head + count : head + count + 2], block[head + count + 2 :]
     if bits in (8, 16, 32):
         whole = np.frombuffer(data, f"<u{bits // 8}", 2 * count).astype(np.float64)
     else:
         whole = np.unpackbits(np.frombuffer(data, np.uint8), bitorder="little")[: 2 * count * bits].reshape(-1, bits) @ (2.0 ** np.arange(bits))
     first, second = whole.reshape(count, 2).T / (2.0**bits - 1.0)
-    # Phased: the chance of the first allele on each of the two chromosomes. Otherwise: of two copies of it, and of one.
+    # Phased: the chance of the first allele on each of the two chromosomes. Otherwise: of two copies of it, and of one. The highest bit of a state, 0x80, says that the person has none.
     return np.where(states & 0x80, np.nan, 2.0 - first - second if phased else 2.0 - 2.0 * first - second)
 
 
@@ -484,9 +504,11 @@ def _begin(reading: _Reading) -> None:
 
 def _write_part(folder: Path, number: int, codes: U8Array, sites: Sequence[Site]) -> None:
     """A run of records of one chromosome: the frames of its codes, as many records each as a chunk of the store has, where each ends, and the sites."""
-    frames = [zstandard.ZstdCompressor(level=ZSTD_LEVEL).compress(codes[first : first + DEFAULT_INNER_CHUNK_ROWS].tobytes()) for first in range(0, len(sites), DEFAULT_INNER_CHUNK_ROWS)]
-    (folder / f"{number}.codes").write_bytes(b"".join(frames))
-    np.save(folder / f"{number}.ends.npy", np.cumsum([len(frame) for frame in frames]))
+    with open(folder / f"{number}.codes", "wb") as handle:
+        sizes = [
+            handle.write(zstandard.ZstdCompressor(level=ZSTD_LEVEL).compress(codes[first : first + DEFAULT_INNER_CHUNK_ROWS].tobytes())) for first in range(0, len(sites), DEFAULT_INNER_CHUNK_ROWS)
+        ]
+    np.save(folder / f"{number}.ends.npy", np.cumsum(sizes))
     (folder / f"{number}.tsv").write_text("".join(site.line() for site in sites))
 
 
@@ -629,7 +651,7 @@ def _write_chromosome(root: Path, chromosome: str, sites: Sequence[Site], blocks
     table = VariantTable(
         chromosome=np.full(count, chromosome_of(chromosome), dtype=np.int8),
         position=position,
-        genetic_position_cm=position / 1e6,  # nothing in a fit reads it
+        genetic_position_cm=position / 1e6,  # 1e6: a centimorgan for a million bases, about the genome's mean; nothing in a fit reads it
         ref_length=np.array([len(site.ref) for site in sites], dtype=np.int32),
         alt_length=np.array([len(site.alt) for site in sites], dtype=np.int32),
         variant_class=np.array([VARIANT_CLASSES.index(site.kind) for site in sites], dtype=np.uint8),
@@ -707,7 +729,8 @@ def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int,
     """Write the store into ``folder``, where the pieces are kept too."""
     sources = [Source.of(path) for path in files]
     people, stated = _people(sources), stated_svs(svs)
-    at_once = max(DEFAULT_INNER_CHUNK_ROWS, min(PIECE_RECORDS, memory_bytes // (4 * threads * len(people))))
+    # Half of the memory for the codes that the processes hold, a byte for each person and record.
+    at_once = max(DEFAULT_INNER_CHUNK_ROWS, min(PIECE_RECORDS, memory_bytes // (2 * threads * len(people))))
     works, read_from = list[_Work](), []
     for number, source in enumerate(sources):
         places = {name: place for place, name in enumerate(source.people)}
@@ -769,7 +792,7 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
     _finish(root, chromosomes, counts, md5s, identities, people)
     tell(f"{len(people):,} people, {sum(counts):,} records: " + ", ".join(f"{count:,} {kind}" for kind, count in kinds.most_common()))
     if imputed:
-        low, middle, high = np.quantile(imputed, [0.25, 0.5, 0.75])
+        low, middle, high = np.quantile(imputed, [0.25, 0.5, 0.75])  # the middle half lies between the quartiles
         tell(f"{len(imputed):,} of them are imputed, with an r2 of {middle:.2f} in the middle and {low:.2f} to {high:.2f} for the middle half; the fit counts on each as far as its r2 says")
 
 

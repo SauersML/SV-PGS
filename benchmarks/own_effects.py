@@ -210,7 +210,7 @@ def walk(design, grams, residual, now, noise, variances, log_weights, scales, ra
                 along += row[person] * residual[person]
             shift[effect] = along / noise
         information, axes = np.linalg.eigh(root.reshape(-1, 1) * own * root)
-        turned = axes.T @ (root * (shift + own @ now[variant]))
+        turned = axes.T @ (root * (shift + own @ now[variant, :effects]))
         for node in range(nodes):
             logs[node] = log_weights[node]
             for axis in range(effects):

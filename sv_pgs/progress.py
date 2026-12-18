@@ -22,6 +22,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+# One minute without a progress line; only the log reads it.
 _QUIET_SECONDS = 60.0
 """A step that runs longer than this without a progress line is named in one (``_name_long_steps``)."""
 _PACKAGE = Path(__file__).resolve().parent
@@ -53,6 +54,7 @@ def _sizes(*names: str, process: int | str = "self") -> list[int]:
     """A process's sizes in bytes by their names in /proc/<process>/status."""
     with open(f"/proc/{process}/status", encoding="ascii") as status:
         sizes = dict(line.split(":", 1) for line in status)
+    # Bytes in the kB of /proc/self/status (proc(5)).
     return [1024 * int(sizes[name].split()[0]) for name in names]
 
 
@@ -80,6 +82,7 @@ def elapsed() -> str:
 
 def spelled(seconds: float) -> str:
     """A time as a person reads it."""
+    # 60: seconds per minute and minutes per hour.
     if seconds < 60:
         return f"{seconds:.1f}s"
     minutes, seconds = divmod(seconds, 60)

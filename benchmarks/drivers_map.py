@@ -31,7 +31,7 @@ SIDES = {"svs": "SVs", "others": "others"}
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
 """What ``drivers.by_side`` says of the SVs and of the others, as ``fits.tsv`` has it."""
 EXPECTED = {"best": "best_expected", "ridge": "ridge_expected", "package": "expected", "without_svs": "expected_without_svs"}
-"""The column of each score's r2 as the exact posterior expects it (``drivers.judged``): the outcomes are read from these."""
+"""The column of each score's r2 as the exact posterior expects it (``studies.judged``): the outcomes are read from these."""
 FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "best_sweeps", "ridge", "r2", "slope", "without_svs", *EXPECTED.values(), "converged", "converged_without_svs", "found_nothing", "found_nothing_without_svs", "open_gain", "best_other", "excess_log_loss",
         "seconds", *LOG, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
 FOLDS, SHUFFLES, SEED = 10, 5, 0

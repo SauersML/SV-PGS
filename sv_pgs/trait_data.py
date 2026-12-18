@@ -83,7 +83,7 @@ class Trait:
             own &= np.isin(np.arange(own.size), places)
         trait = cls(
             gaussian=gaussian, ties=ties, pieces=Pieces(members_by_block(ties, [np.arange(block.start, block.stop) for block in statistics.blocks()])), weights=weights, projector=projector,
-            target=_beyond(projector, (np.sqrt(weights) * values)[:, None]), degrees=degrees, squares=squares, own=own, left=np.where(own, left, 1.0), noise=moment.noise, expected=moment.mean_variance,
+            target=_beyond(projector, (np.sqrt(weights) * values)[:, None])[0], degrees=degrees, squares=squares, own=own, left=np.where(own, left, 1.0), noise=moment.noise, expected=moment.mean_variance,
             labels=labels, outside=np.zeros(labels.size) if labels is not None and outside is None else outside,
         )
         if lease is not None:
@@ -112,7 +112,7 @@ class Trait:
         return {piece: rows for piece, rows in enumerate(found) if rows.size}
 
     def explained(self, effects: F64Array) -> F64Array:
-        """What these ``effects`` [records] explain of the ``target`` [people]: one read of the genotypes."""
+        """What the ``effects`` in each column [records, columns] explain of the ``target`` [columns, people]: one read of the genotypes."""
         xp = self.gaussian.array_module
         return _beyond(self.projector, xp.asarray(self._scores(effects)) * xp.asarray(self.root[:, None]))
 
@@ -120,12 +120,12 @@ class Trait:
         """The covariates' own beside these ``effects`` [records]: one read of the genotypes."""
         xp, values = self.gaussian.array_module, np.asarray(to_host(self.gaussian.targets), dtype=np.float64)[:, 0]
         covariates = self.weights[:, None] * np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
-        right = covariates.T @ values - covariates.T @ np.asarray(to_host(self._scores(effects)), dtype=np.float64)[:, 0]
+        right = covariates.T @ values - covariates.T @ np.asarray(to_host(self._scores(effects[:, None])), dtype=np.float64)[:, 0]
         return np.asarray(to_host(self.projector.covariate_solve(xp.asarray(right[:, None]), xp.asarray([0]))), dtype=np.float64)[:, 0]
 
     def _scores(self, effects: F64Array) -> Any:
-        """Everybody's [people, 1], where the genotypes are."""
-        return genotypes_times(self.gaussian.source, self.ties.sums(self.ties.sign, np.asarray(effects, dtype=np.float64)[:, None]))
+        """Everybody's [people, columns], where the genotypes are."""
+        return genotypes_times(self.gaussian.source, self.ties.sums(self.ties.sign, np.asarray(effects, dtype=np.float64)))
 
 
 @dataclass(frozen=True)
@@ -220,9 +220,9 @@ def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentSta
 
 
 def _beyond(projector: DualModels, values: Any) -> F64Array:
-    """What the covariates of ``projector``'s only trait leave of its people's ``values`` [people, 1]."""
+    """What the covariates of ``projector``'s only trait leave of its people's ``values`` [people, columns], a row for each column."""
     xp = projector.array_module
-    return np.ascontiguousarray(np.asarray(to_host(projector.complement(xp.asarray(values), xp.arange(1))), dtype=np.float64)[:, 0])
+    return np.ascontiguousarray(np.asarray(to_host(projector.complement(xp.asarray(values), xp.zeros(values.shape[1], dtype=np.int64))), dtype=np.float64).T)
 
 
 def members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:

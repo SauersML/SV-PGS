@@ -141,6 +141,7 @@ class Reference:
     @cached_property
     def elements(self) -> dict[str, tuple[I64Array, I64Array]]:
         """The bounds of the promoter-like and of the enhancer-like elements."""
+        # The BED column with the class of an element.
         rows = self.rows("elements", 0, (1, 2, 5))
         kinds = np.array([row[2].partition(",")[0] for row in rows], dtype=str)
         bounds = np.array([row[:2] for row in rows], dtype=np.int64).reshape(-1, 2)
@@ -148,6 +149,7 @@ class Reference:
 
     @cached_property
     def duplications(self) -> tuple[I64Array, I64Array]:
+        # The UCSC column with the end of a duplication.
         return tuple(np.array(self.rows("duplications", 1, (2, 3)), dtype=np.int64).reshape(-1, 2).T)
 
 
@@ -181,6 +183,7 @@ def changed_spans(variants: Sequence[Variant]) -> tuple[I64Array, I64Array, I64A
             lines.append((number, variant.first, variant.stop))
         else:
             lines.append((number, max(variant.first - 1, 0), variant.first + 1))
+    # Numbers of a line: variant, first and stop.
     return tuple(np.array(lines, dtype=np.int64).reshape(-1, 3).T)
 
 

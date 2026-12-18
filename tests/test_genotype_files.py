@@ -94,7 +94,8 @@ def test_several_files_are_put_together_by_variant_for_the_people_they_share(tmp
     first = _vcf(tmp_path / "small.vcf", SITES[:2] + SITES[3:], values[[0, 1, 3, 4]], PEOPLE)
     second = _plink(tmp_path / "svs.bed", SITES[2:3], values[2:3, ::-1][:, :30], other)
     alone, _store = _import([_vcf(tmp_path / "all.vcf", SITES, values, PEOPLE)], tmp_path / "alone")
-    found, store = _import([first, second], tmp_path / "both", threads=2)
+    (tmp_path / "svs.tsv").write_text(f"id\ttype\tlength\nsv\tDEL\t{LENGTH}\n")
+    found, store = _import([first, second], tmp_path / "both", tmp_path / "svs.tsv", threads=2)
     assert store.half_samples()[0].names == tuple(PEOPLE[7:]) and store.variant_table.position.tolist() == [100, 100, 900, 50, 7]
     whole = [0, 2, 4]  # in the others somebody's call is missing, and the mean is of other people
     np.testing.assert_array_equal(found[whole], alone[whole][:, 7:])

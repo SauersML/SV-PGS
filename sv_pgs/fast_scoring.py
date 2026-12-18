@@ -41,13 +41,18 @@ from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.memory_broker import HOST, begin, broker_for, device_pool, each
 from sv_pgs.progress import log
 
+# 8-bit store code offset.
 SIGNED_CODE_OFFSET = 127.0
+# float64 itemsize.
 _FLOAT64_BYTES = 8
+# One load and one store of a running sum per 4 products; no result depends on it.
 _ROWS_AT_ONCE = 4
+# 32 rows x 64 samples of fp64 are 16 KB, half the L1 data cache of an x86-64 core; no result depends on it.
 _TILE_ROWS = 32
 _TILE_SAMPLES = 64
 """``_add_products``: the rows added to a sum between its load and its store, and the rows and samples of the fp64 codes
 held at once (16 KB, half an L1 cache)."""
+# Measured: 8 workers scored faster with more rows each from 64 to 1,024, and no faster at 2,048, 4,096 and 7,500; no result depends on it.
 _WORKER_ROWS = 1024
 """A CPU block's rows per worker, who draws them as one tile: a tile of draws has a cost of its own, which holds up the
 other workers."""

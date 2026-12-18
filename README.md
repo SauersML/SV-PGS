@@ -31,13 +31,21 @@ sv-pgs fit demo/store demo/people.tsv demo/result --traits height --covariates a
 sv-pgs score demo/result demo/store demo/people.tsv demo/scores.tsv
 ```
 
-@TIME@ `fit` ends with what it found:
+On four processors that took about six minutes, five of them because a machine compiles the fit's loops the first time. `fit` ends with what it found:
 
 ```
-@SUMMARY@
+height, in 405 people who weren't in the fit:
+  the genetic score alone: share of the variance explained 0.318, 95% range 0.244 to 0.393
+  only age, sex: share of the variance explained 0.467, 95% range 0.395 to 0.536
+  both together: share of the variance explained 0.637, 95% range 0.577 to 0.690
+
+height, share of the genetic variance by type of variant (experimental, an estimate without a range):
+  deletion: 40.3% from 57 variants, 9.5% of all
+  snv: 59.7% from 543 variants, 90.5% of all
 ```
 
-@TRUTH@
+In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half. The fit also said that it
+did not settle, which happens often at the moment: go by the accuracy in the people held out.
 
 **What it means.** One in five people was held out of the fit, and the first lines say how well their height was predicted: that is how good the score is for people like yours. `demo/result` holds these
 numbers, the scores and the model as tables that open in any spreadsheet, and `demo/scores.tsv` has a line for each person. [Every column is explained here](docs/files.md).

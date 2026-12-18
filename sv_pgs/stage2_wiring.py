@@ -237,6 +237,7 @@ def fit_places(memories: Sequence[Memory], fits: int, orders: int) -> tuple[int,
     a card) of ``fits`` models, as many as every one of ``memories`` has room for. The curvatures have a quarter of each, or what one takes. Of the rest a model
     has its equal part for what it holds, its further orders and its work: the first two take no more than half of it, and the work gets the rest, never less
     than a piece of its sums where the share has one."""
+    # A quarter of each memory is for the curvatures and decides how many of them share a product: it changes the time and the last digits alone.
     turns = max(1, min(fits, min((memory.share // (4 * memory.turn) for memory in memories if memory.turn), default=1)))
     needs = [
         memory._replace(share=max(memory.share - turns * memory.turn, memory.piece) if memory.turn else memory.share, model=max(memory.piece, memory.model), order=max(memory.piece, memory.order))
@@ -396,6 +397,7 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
 def kept_orders(orders: int) -> int:
     """The orders whose solutions a model weighs together, and so has their moves over the people at once: it has them at its fitted prior and again over the variances of each of the two
     priors it is averaged over."""
+    # A trait holds its solutions at the fitted prior and again over the variances of each of the two priors it is averaged over.
     return 3 * (2 + orders) - 2
 
 

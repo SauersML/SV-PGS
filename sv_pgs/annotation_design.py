@@ -35,6 +35,7 @@ _EPSILON = float(np.finfo(np.float64).eps)
 # A cubic spline: f'' continuous and piecewise linear, the lowest degree whose roughness integral f''^2 is finite and
 # whose penalty null space is exactly the linear functions.
 _SPLINE_DEGREE = 3
+# Chosen by hand, until this replaces it: a rich basis with a learned roughness penalty instead of quartile knots.
 _INTERIOR_KNOTS = (0.25, 0.5, 0.75)
 
 LOG_SCALE_ANNOTATIONS = ("sv_length",)

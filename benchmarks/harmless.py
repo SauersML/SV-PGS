@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from benchmarks import correctness  # noqa: E402
+from benchmarks import correctness, judge  # noqa: E402
 
 DRAWS = 64
 LIMITS = {"rounding": 1e-4, "bounded": float(np.sqrt(2.0 / DRAWS))}
@@ -143,12 +143,13 @@ def as_drawn(draw: correctness.Draw) -> Given:
 
 def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     """The other people's scores and their posterior standard deviations by the public fit, and what the fit says of itself."""
+    from benchmarks import fitting
     from sv_pgs.artifact import load_model, save_model
     from sv_pgs.compute_budget import ComputeBudget
-    from sv_pgs.config import TraitType, VariantClass
+    from sv_pgs.config import VariantClass
     from sv_pgs.code_arrays import code_sums
     from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
-    from sv_pgs.fit_model import FitRequest, fit
+    from sv_pgs.fit_model import fit
 
     trained, (records, people) = correctness.TRAINED, given.dosage.shape
     codes = np.rint(given.dosage[:, :trained] * CODES_PER_DOSAGE).astype(np.uint8)
@@ -161,18 +162,12 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
         annotation_legends={}, id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]).astype(np.int64),
     )
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), host_bytes=2 << 30, cpu_threads=given.threads)
-    models, columns = given.traits.shape[1], given.covariates.shape[1]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         folder = Path(directory)
         write_dosage_store(folder / "store", trained, table, iter([codes]), codec="raw")
         (folder / "fit").mkdir()
         with DosageStore.open(folder / "store") as store:
-            model = fit(FitRequest(
-                store=store, store_columns=np.arange(trained), covariates=given.covariates[:trained], covariate_names=tuple(f"covariate{column}" for column in range(columns)),
-                covariate_columns=np.ones((models, columns), dtype=bool), targets=given.traits[:trained], training=np.ones((trained, models), dtype=bool),
-                model_names=tuple(f"trait{index}" for index in range(models)), trait_types=(TraitType.BINARY if _binary(given) else TraitType.QUANTITATIVE,) * models,
-                research_ids=tuple(f"person{person}" for person in range(trained)), log_variance_offset=None, budget=budget, work_dir=folder / "fit", seed=given.seed,
-            ))
+            model = fit(fitting.request(store, given.covariates[:trained], given.traits[:trained], np.ones(trained, dtype=bool), budget=budget, work_dir=folder / "fit", seed=given.seed))
             if given.reloaded:
                 save_model(folder / "model", model)
                 model = load_model(folder / "model")
@@ -206,7 +201,7 @@ def one(out: Path, setting: str, seed: int) -> None:
         judged = off["spread"] <= LIMITS["rounding"] if kind == "rounding" else off["deviations"] <= LIMITS["bounded"] if kind == "bounded" else None
         rows.append(row | {
             "largest_of_spread": off["spread"], "root_mean_square_of_spread": float(np.sqrt(np.square(apart).mean()) / base.std()), "largest_in_deviations": off["deviations"],
-            "holds": judged, "spread_changed": float(values.std() / base.std()), "r2": float(np.corrcoef(base, true)[0, 1] ** 2), "r2_changed": float(np.corrcoef(values, true)[0, 1] ** 2) if values.std() > 0.0 else 0.0,
+            "holds": judged, "spread_changed": float(values.std() / base.std()), "r2": judge.accuracy(true, base)[0], "r2_changed": judge.accuracy(true, values)[0],
             "converged": said["converged"], "converged_changed": says["converged"], "seconds": round(time.time() - began, 1),
         })
     (out / f"{setting}.{seed}.json").write_text(json.dumps(rows))
