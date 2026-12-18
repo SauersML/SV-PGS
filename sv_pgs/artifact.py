@@ -313,7 +313,7 @@ def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
     )
 
 
-def _with_fit(models: Sequence[FittedModel]) -> tuple[list[FittedModel], dict[str, str]]:
+def with_fit(models: Sequence[FittedModel]) -> tuple[list[FittedModel], dict[str, str]]:
     """``models`` without those whose fit failed, which are never scored, and these by name, each with the reason. Refused where none is left."""
     left, failed = [], {}
     for model in models:
@@ -559,7 +559,7 @@ def predict_models(
     follows without the intercept). ``sample_indices`` are ascending."""
     if any(model.covariate_names != models[0].covariate_names for model in models):
         raise ValueError("models scored in one read must share their covariate names.")
-    models, failed = _with_fit(models)
+    models, failed = with_fit(models)
     _checked_store(models, store)
     samples, values = _checked_people(store, sample_indices, covariates, models[0].covariate_names)
     genetic, linear_predictor = _scores(models, store, samples, values, budget, None)
@@ -573,7 +573,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     a solution, where sampled ones spread as the posterior at the prior it returns. One
     that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
     predictive variance stands, since what a fit does not explain is in its noise."""
-    (model,), failed = _with_fit([model])
+    (model,), failed = with_fit([model])
     _checked_store([model], store)
     samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
     drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
@@ -629,7 +629,7 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
     if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
         raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
     names = model.model_names
-    (model,), failed = _with_fit([model])
+    (model,), failed = with_fit([model])
     if prevalence is not None:
         prevalence = np.asarray(prevalence)[[names.index(name) for name in model.model_names]]
     with DosageStore.open(store_path) as store:
