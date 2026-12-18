@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.averages.learn_law import SIDE_BY_SIDE, Law, Products, columns_of, each, told, true_law
+from benchmarks.averages.learn_law import SIDE_BY_SIDE, Law, Products, columns_of, each, spread_of, told, true_law
 from benchmarks.averages.yes_no import YesNo
 from benchmarks.contest import processor
 from benchmarks.law_test import Trait, commit
@@ -139,9 +139,10 @@ def main() -> None:
     given = parser.parse_args()
     began, cores = time.perf_counter(), len(os.sched_getaffinity(0))
     with ProcessPoolExecutor(cores, mp_context=multiprocessing.get_context("spawn")) as others, ThreadPoolExecutor(cores) as pool:
-        records, spread, listed = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "spreads.npz")["spread"], np.load(given.cohort / "traits.npz").files
-        gram, scores, (design, columns, base) = np.load(given.cohort / "gram.npy"), np.load(given.cohort / "scores.npz"), columns_of(records, spread)
-        held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
+        records, training, listed = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "people.npz")["training"], np.load(given.cohort / "traits.npz").files
+        gram, scores = np.load(given.cohort / "gram.npy"), np.load(given.cohort / "scores.npz")
+        design, columns, base = columns_of(records, spread_of(gram, int(training.sum())))
+        held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
         print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
         if given.one_law and len(given.kinds) > 1:
             parser.error("--one-law holds the laws of one kind")

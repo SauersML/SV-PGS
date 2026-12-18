@@ -34,7 +34,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import t as student
 
-from benchmarks.averages.learn_law import Products, columns_of, each, swept
+from benchmarks.averages.learn_law import Products, columns_of, each, spread_of, swept
 from benchmarks.averages.same_people import noiseless
 from benchmarks.compare_commits import score_beyond
 from benchmarks.law_test import Trait, commit
@@ -312,9 +312,10 @@ def main() -> None:
     parser.add_argument("--one", type=Path, help="a folder of learned laws, TRAIT.few.npz, each held")
     given = parser.parse_args()
     given.out.mkdir(parents=True, exist_ok=True)
-    records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
-    gram, (design, columns, base) = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
-    held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
+    records, scores, training = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "people.npz")["training"]
+    gram = np.load(given.cohort / "gram.npy")
+    design, columns, base = columns_of(records, spread_of(gram, int(training.sum())))
+    held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
     # A yes/no chain reads the genotypes on its way, which takes threads that no chain has.
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool, ThreadPoolExecutor(4) as reading:
         for name in given.traits:

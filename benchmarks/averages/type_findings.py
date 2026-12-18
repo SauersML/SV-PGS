@@ -34,7 +34,7 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 
 from benchmarks.averages import joint_law, learn_on_genotypes
-from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, swept, true_law
+from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, spread_of, swept, true_law
 from benchmarks.averages.yes_no import YesNo
 from benchmarks.law_test import STRUCTURAL, SV_FACTOR, TRAITS, Trait, commit, drawn, own_factors, pieces
 from benchmarks.prior_regions import SEED
@@ -141,7 +141,7 @@ def main() -> None:
     given = parser.parse_args()
     began, held = time.perf_counter(), {name: dict(np.load(given.cohort / f"{name}.npz")) for name in ("records", "spreads", "scores", "traits", "people")}
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
-    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread), records["kind"] >= STRUCTURAL
+    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread_of(gram, int(held["people"]["training"].sum()))), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)

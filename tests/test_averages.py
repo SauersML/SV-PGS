@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from benchmarks.averages import law_slopes, learn_law, reads_needed, same_people, solvers
+from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
 from sv_pgs.annotation_design import LawColumns
 
@@ -180,6 +181,18 @@ def test_frequency_moves_the_variance_per_allele_by_a_power():
     np.testing.assert_allclose(np.exp(base).mean(), 1.0)
     per_allele = learn_law.each(numbers, columns, base)[1] - np.log(spread)
     np.testing.assert_allclose(np.diff(per_allele), (0.2 - 0.5) * np.diff(np.log(spread)))
+
+
+def test_a_record_that_hardly_varies_in_the_fit_has_the_variance_per_allele_of_its_frequency_there():
+    """What a law gives per code, through ``Products``: a genotype that varies mostly outside the fit isn't let off with an effect as large as chance makes it."""
+    people, inside = 2000, np.array([0.3, 0.1, 3e-6, 0.5])
+    products = learn_law.Products.of(np.diag(inside * people * CODES_PER_ALLELE**2).astype(np.float32), np.zeros(inside.size), float(people), people, 1)
+    spread = learn_law.spread_of(products.gram, people)
+    np.testing.assert_allclose(spread, inside, rtol=1e-6)
+    _design, columns, base = learn_law.columns_of({"annotation_names": np.array([], dtype=str), "kind": np.zeros(inside.size, dtype=np.int64), "sv_length": np.ones(inside.size)}, spread)
+    numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    _chance, middle, _width, _small = products.priors(learn_law.each(numbers, columns, base))(0)
+    np.testing.assert_allclose(np.diff(middle), -0.5 * np.diff(np.log(inside)), rtol=1e-5)
 
 
 def test_only_a_structural_variant_has_a_length():

@@ -280,8 +280,15 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     return {**update.found(), "way": way, "promised": promised, "seconds": round(time.perf_counter() - began, 1)}
 
 
+def spread_of(gram: np.ndarray, people: int) -> np.ndarray:
+    """Every stored genotype's variance per allele among the ``people`` in training, whose products ``gram`` holds, beyond the covariates: the square of the standard deviation that ``Products`` goes by.
+    ``law_test.spreads`` counts the people outside the fit as well. In a small study a record can vary almost only among these, and with their variance the law would let its effect per allele be
+    thousands of times larger than that of others, on what one carrier or none says."""
+    return np.diag(gram).astype(np.float64) / (people * CODES_PER_ALLELE**2)
+
+
 def offsets(gram: np.ndarray, spread: np.ndarray, left: np.ndarray) -> np.ndarray:
-    """What the package adds to every record's log variance per standard deviation, where a standard deviation is what the covariates leave of it."""
+    """What the package adds to every record's log variance per standard deviation, where a standard deviation is what the covariates leave of it, ``left`` (``spread_of``)."""
     offset = placed(np.sqrt(spread)) + np.log(np.maximum(left, 1e-12) / np.maximum(spread, 1e-12))
     offset[np.diag(gram) <= 0.0] = STILL
     return offset
@@ -384,7 +391,7 @@ def told(found: dict, names: Sequence[str]) -> dict:
 
 
 def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[LawColumns, OwnColumns, np.ndarray]:
-    """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: the variance of each stored genotype per allele; one that never varies
+    """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: ``spread_of``; a genotype that never varies
     counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}
     variance = np.maximum(spread, 1e-12)
@@ -444,11 +451,12 @@ def main() -> None:
                         "placed as the package's prior; @WIDTH, one with the true law's expected variance; true; form, the true law as far as the learner's columns can say it; or a start, for the law that was learned from it and lies in OUT. The last two come with the log density of the learner's prior")
     given = parser.parse_args()
     began = time.perf_counter()
-    records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
-    gram, (design, columns, base) = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
-    offset = offsets(gram, spread, np.load(given.cohort / "spreads.npz")["left"])
+    records, scores, training = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "people.npz")["training"]
+    gram = np.load(given.cohort / "gram.npy")
+    spread = spread_of(gram, int(training.sum()))
+    (design, columns, base), offset = columns_of(records, spread), offsets(gram, np.load(given.cohort / "spreads.npz")["spread"], spread)
     diagonal = np.diag(gram).astype(np.float64)
-    held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
+    held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
     print("READ", gram.shape[0], "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         for name in given.traits:
