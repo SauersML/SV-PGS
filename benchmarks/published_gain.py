@@ -52,7 +52,7 @@ def cohort(folder: Path) -> None:
 def fitted(store: DosageStore, covariates: np.ndarray, values: np.ndarray, people: np.ndarray, seed: int, offset: np.ndarray | None = None, published: tuple[PublishedScore, ...] = ()) -> FittedModel:
     """The package's fit of the trait on these ``people``."""
     people = np.sort(people)
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         model = fit(FitRequest(
             store=store, store_columns=people, covariates=covariates[people], covariate_names=tuple(f"covariate{number}" for number in range(covariates.shape[1])),
             covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=values[people, None], training=np.ones((people.size, 1), dtype=bool), model_names=("trait",),
