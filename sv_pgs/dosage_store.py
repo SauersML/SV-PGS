@@ -1,23 +1,24 @@
-"""Quantized dosage store: uint8 ALT-dosage codes in variant-major Zarr v3 shards.
+"""The dosage store: every record's genotypes as codes of one byte, with what is known of the records and the samples.
 
-Layout ("svpgs-store v1")::
+Layout ("svpgs-store v1"), each line ending in a slash an array or a column of its own::
 
     MANIFEST.json                        format, chromosomes, records per chromosome, samples per
                                          half, md5 of each chromosome's (pos, ref_len, alt_len)
-    dosage/half{h}/{chrom}/              uint8 [records, samples_h], sharded by record rows
-    variants/{chrom}/{column}/           1-D columns, one row per record
-    stats/half{h}/{chrom}/{column}/      exact integer per-record sums over the half's samples
+    dosage/half{h}/{chrom}/              the codes [records, samples of the half]
+    variants/{chrom}/{column}/           what is known of each record
+    stats/half{h}/{chrom}/{column}/      exact integer sums over the half's samples, for each record
 
 ``code = (DS_milli * 127 + 500) // 1000`` in [0, 254], so 0, 1 and 2 are exact, the error is at most 1/254, and DS up to
-0.003 is stored as 0 (``store_converter.encoding_flattened`` counts records that lose all of it). 255 is the fill value.
+0.003 is stored as 0 (``all_of_us.store_converter.encoding_flattened`` counts records that lose all of it). No record has a missing value.
 A record's value is ``code / codes_per_unit + value_origin``: 127 and 0 for an ALT count; for a copy number
 floor(254 / its maximum) and minus its modal copy number, so every integer copy number is exact (``copy_number``).
 
-The containers are ``code_arrays``'."""
+Readers get codes and columns from here; how their bytes lie in the files is ``code_arrays``' alone."""
 
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import resource
@@ -44,10 +45,11 @@ from sv_pgs.code_arrays import (
 )
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
+from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
 from sv_pgs.memory_broker import HOST, begin, broker_for, current_broker
 
 MANIFEST_FILE = "MANIFEST.json"
-# 127, 2000: 8-bit store format; a CRC32C is 4 bytes.
+# 127 codes for one copy of the ALT allele, so that the 2,000 thousandths of two copies are code 254.
 CODES_PER_DOSAGE = 127
 MAXIMUM_DOSAGE_MILLI = 2000
 VARIANT_CLASSES = tuple(VariantClass)
@@ -727,22 +729,34 @@ def write_dosage_store(
     path: str | Path,
     n_samples: int,
     variant_table: VariantTable,
+    alleles: Iterable[tuple[str, str]],
     code_blocks: Iterable[U8Array],
     *,
+    genome_build: str,
     codec: Codec,
     shard_rows: int | None = None,
     inner_rows: int = DEFAULT_INNER_CHUNK_ROWS,
 ) -> None:
     """Write a one-half store from code blocks [rows, n_samples] in store order, each a new array (``write_half_codes``). Their
-    code sums must equal the table's ``sum_code`` and ``sum_code2``."""
+    code sums must equal the table's ``sum_code`` and ``sum_code2``. The records' ``alleles``, REF and ALT, tell with the
+    ``genome_build`` which of them another store shares; their lengths are the table's."""
     root = Path(path)
     table = variant_table
     ranges = chromosome_row_ranges(table)
-    feed = _RowFeed(code_blocks)
+    feed, named, identities = _RowFeed(code_blocks), iter(alleles), {}
     written_sums = np.zeros(table.variant_count, dtype=np.uint64)
     written_squares = np.zeros(table.variant_count, dtype=np.uint64)
     for chromosome, chromosome_start, chromosome_stop in ranges:
         rows = slice(chromosome_start, chromosome_stop)
+        own = list(itertools.islice(named, chromosome_stop - chromosome_start))
+        if [(len(ref), len(alt)) for ref, alt in own] != list(zip(table.ref_length[rows].tolist(), table.alt_length[rows].tolist())):
+            raise ValueError(f"the alleles of {chromosome} do not have the variant table's lengths.")
+        identities[chromosome] = chromosome_identity(
+            genome_build=genome_build, chromosome=chromosome, positions=table.position[rows], refs=[ref for ref, _alt in own], alts=[alt for _ref, alt in own],
+            identifiers=table.variant_ids(np.arange(chromosome_start, chromosome_stop)), ends=table.position[rows] + table.ref_length[rows] - 1, sv_types=[None] * len(own),
+            sv_lengths=table.annotations["sv_length"][rows] if "sv_length" in table.annotations else np.full(len(own), np.nan),
+            codes_per_unit=table.codes_per_unit[rows], value_origin=table.value_origin[rows],
+        )
         write_variant_columns(root, chromosome, table, rows)
         sums, squares = write_half_codes(
             root,
@@ -756,10 +770,11 @@ def write_dosage_store(
             inner_rows=inner_rows,
         )
         written_sums[rows], written_squares[rows] = sums.astype(np.uint64), squares.astype(np.uint64)
-    if not feed.exhausted():
-        raise ValueError("code_blocks hold more rows than the variant table.")
+    if not feed.exhausted() or next(named, None) is not None:
+        raise ValueError("code_blocks or alleles hold more rows than the variant table.")
     if not (np.array_equal(written_sums, table.sum_code) and np.array_equal(written_squares, table.sum_code2)):
         raise ValueError("the variant table's sum_code/sum_code2 disagree with the code blocks.")
+    (root / IDENTITY_FILE).write_text(json.dumps(identities))
     write_manifest(
         root,
         chromosomes=[chromosome for chromosome, _, _ in ranges],

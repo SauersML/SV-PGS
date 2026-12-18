@@ -98,7 +98,7 @@ def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the
     )
     members, units = np.asarray(group.active_rows), store.variant_table.codes_per_unit
     none = np.zeros(members.size)
-    law = LawColumns.of(_dosage_variance(group, units), none, none.astype(bool), np.full(members.size, np.nan), {}, {}, {})
+    law = LawColumns.of(_dosage_variance(group, units), group.sample_count, none, none.astype(bool), np.full(members.size, np.nan), {}, {}, {})
     records = _LawRecords.of(its_own, members, units, law)
     assert rarest in members and rarest not in members[records.places] and records.scale[np.searchsorted(members, rarest)] == 0.0
     varies = codes[members[records.places]][:, own]

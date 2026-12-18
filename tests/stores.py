@@ -1,6 +1,7 @@
 """Synthetic dosage stores, and one trait's full-data fit on one, as several test files need them."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -24,6 +25,7 @@ from sv_pgs.dosage_store import (
     write_variant_ids,
 )
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.full_data_fit import FullDataFit, fit_empirical_bayes, stage0_lattice
 from sv_pgs.scale_mixture import ScaleMixturePrior, scale_mixture_prior
@@ -45,7 +47,7 @@ def write_store(root: Path, milli_by_half: list[dict[str, np.ndarray]], codec: s
     """A store of these dosages (thousandths of an allele, records x samples), one dict of chromosomes per half of the samples."""
     chromosomes = list(milli_by_half[0])
     record_counts = [milli_by_half[0][chromosome].shape[0] for chromosome in chromosomes]
-    digests = []
+    digests, identities = [], {}
     for chromosome, record_count in zip(chromosomes, record_counts):
         positions = np.arange(1, record_count + 1, dtype=np.int64) * 100
         lengths = np.ones(record_count, dtype=np.int32)
@@ -64,8 +66,14 @@ def write_store(root: Path, milli_by_half: list[dict[str, np.ndarray]], codec: s
         }
         for name, (values, attributes) in columns.items():
             write_column(variant_column_directory(root, chromosome, name), values, attributes)
-        write_variant_ids(root, chromosome, [f"{chromosome}-{position}-allele0-1" for position in positions])
+        names = [f"{chromosome}-{position}-allele0-1" for position in positions]
+        write_variant_ids(root, chromosome, names)
+        identities[chromosome] = chromosome_identity(
+            genome_build="made-up", chromosome=chromosome, positions=positions, refs=["A"] * record_count, alts=["C"] * record_count, identifiers=names, ends=positions,
+            sv_types=[None] * record_count, sv_lengths=np.full(record_count, np.nan), codes_per_unit=columns["codes_per_unit"][0], value_origin=columns["value_origin"][0],
+        )
         digests.append(sites_md5(positions, lengths, lengths))
+    (root / IDENTITY_FILE).write_text(json.dumps(identities))
     write_manifest(
         root,
         chromosomes=chromosomes,

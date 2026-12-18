@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from scipy.special import expit
+from scipy.special import expit, ndtr
 
 from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import BernoulliSites
@@ -20,7 +20,7 @@ from sv_pgs.full_data_fit import (
     stage0_lattice,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
-from sv_pgs.prior_average import expected_heritability, heritability_prior, law_heritability, size_prior, variance_walk
+from sv_pgs.prior_average import HERITABILITY_MEDIAN_ODDS, expected_heritability, heritability_prior, law_heritability, size_prior, variance_walk
 from sv_pgs.prior_search import fit_place
 from sv_pgs.scale_mixture import (
     AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, kind_log_density, log_normal_hyperparameters, over_more_records, prior_over, prior_records,
@@ -65,6 +65,29 @@ def test_a_learned_law_expects_the_heritability_that_its_effects_have() -> None:
         drawn = whole * np.exp(log_factor)
         share = 1.0 / (1.0 + np.exp(-expected(log_factor)))
         assert share == pytest.approx(np.mean(drawn / (1.0 + drawn)), abs=5.0 * np.std(drawn / (1.0 + drawn)) / np.sqrt(drawn.size) + 0.002), log_factor
+
+
+def test_a_learned_law_s_size_has_the_density_of_the_heritability_it_expects() -> None:
+    """The odds h / (1 - h) are log-normal, with their median at ``HERITABILITY_MEDIAN_ODDS`` and 2 for the standard deviation of their log: between two sizes lies what that gives the
+    heritabilities at both."""
+    generator, records = np.random.default_rng(9), 400
+    law = nodes_of(np.array([-2.5, -4.0, 0.2, -10.0, 1.5, 0.8]), generator.normal(size=(records, 1)), generator.normal(scale=0.5, size=records))
+    expected = law_heritability(law, generator.random(records) < 0.8)
+    density, places = size_prior(expected), np.linspace(-30.0, 30.0, 6_001)
+    share = np.exp([density(place) for place in places])
+    share /= share.sum()
+    for first, last in ((-9.0, -6.0), (-6.0, -4.0), (-4.0, -2.0), (-2.0, 3.0)):
+        below, above = (ndtr(0.5 * (expected(place) - np.log(HERITABILITY_MEDIAN_ODDS))) for place in (first, last))
+        assert share[(places > first) & (places <= last)].sum() == pytest.approx(above - below, abs=0.01), (first, last)
+
+
+def test_a_law_without_a_record_of_the_trait_s_own_or_with_a_number_missing_expects_no_heritability() -> None:
+    """It costs that trait its fit and no other (``stage2_wiring._NO_FIT``)."""
+    law = nodes_of(np.array([-2.5, -4.0, 0.2, -10.0]), np.zeros((5, 0)), np.zeros(5))
+    own, third = np.ones(5, dtype=bool), np.arange(5) == 3
+    for broken, whose in ((law, ~own), (replace(law, acting=np.where(third, np.nan, law.acting)), own), (replace(law, log_scale=np.where(third, np.nan, law.log_scale)), own)):
+        with pytest.raises(FloatingPointError, match="no heritability is expected"):
+            law_heritability(broken, whose)
 
 
 def test_a_law_s_heritability_and_its_size_s_density_only_move_with_its_variances() -> None:

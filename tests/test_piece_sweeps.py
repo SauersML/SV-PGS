@@ -18,7 +18,8 @@ from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, half_bytes
 from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
-from tests.test_sweep_models import host_reference, sweep_problem
+from tests.sweep_problem import sweep_problem
+from tests.test_sweep_models import host_reference
 
 _PIECE = 50  # blocks of 84, 54 and 108 members: pieces of 50 and shorter ones
 
@@ -334,6 +335,13 @@ def test_the_table_has_every_record_s_correlation() -> None:
         np.testing.assert_array_equal(piece_sweeps.correlations(crosses(tile.host_codes)), table)
     finally:
         numba.set_num_threads(workers)
+
+
+def test_copies_have_the_table_of_the_record_they_are_copies_of() -> None:
+    table = np.random.default_rng(3).integers(-32767, 32768, (90, 90)).astype(np.int16)
+    record = np.random.default_rng(4).integers(0, 90, 150)
+    np.testing.assert_array_equal(piece_sweeps._among_members(table, record), table[np.ix_(record, record)])
+    assert piece_sweeps._among_members(table, np.arange(90)) is table
 
 
 def test_people_count_in_a_table_by_their_weights() -> None:

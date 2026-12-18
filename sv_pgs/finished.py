@@ -381,15 +381,3 @@ def layout_digest(root, manifest) -> str:
             for path in sorted(p for p in directory.rglob("*") if p.is_file()):
                 layout["columns"][path.relative_to(root).as_posix()] = file_digest(path)
     return hashlib.sha256(json.dumps(layout, sort_keys=True).encode()).hexdigest()
-
-
-def portable(root, manifest) -> bool:
-    path = Path(root) / IDENTITY_FILE
-    if not path.exists():
-        return False
-    entries = json.loads(path.read_text())
-    return (set(entries) == set(manifest["chromosomes"]) and all(
-        entry.get("format") == FEATURES_FORMAT and entry.get("genome_build") not in (None, "", "unspecified")
-        and entry.get("chromosome") == chrom and entry.get("records") == count
-        for chrom, count in zip(manifest["chromosomes"], manifest["record_counts"])
-        for entry in [entries[chrom]]))

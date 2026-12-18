@@ -10,10 +10,15 @@ import pytest
 from all_of_us import effects as effects_step
 from all_of_us import output_tables, phenotypes
 from all_of_us.config import ARMS, WorkspaceConfig
+from all_of_us.direct_sv import final_store
 from all_of_us.effects import variant_effects
+from all_of_us.people import read_cohort
 from all_of_us.pipeline import run_pipeline
+from all_of_us.run import Run
 from sv_pgs import artifact, fit_model, stage2_wiring
 from sv_pgs.config import TraitType
+from sv_pgs.dosage_store import DosageStore
+from sv_pgs.effects_by_type import ALL_SMALL, ALL_STRUCTURAL, effect_report
 from sv_pgs.scale_mixture import prior_second_moment
 from tests.oracles import normal_law
 from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
@@ -56,11 +61,22 @@ def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatc
             size = scoring.posterior_draws.prior_variance / expected
             assert np.all(np.isfinite(size) & (size > 0.0))
 
-    lines = output_tables.read_table(run / "effects" / output_tables.POSTERIOR_ENRICHMENT.name)
+    lines = output_tables.read_table(run / "effects" / output_tables.EFFECTS_BY_TYPE.name)
     assert {(line["arm"], line["trait"]) for line in lines} == {(arm, trait) for arm in ARMS for trait in reported}
-    structural = [line for line in lines if line["arm"] == "with_sv" and line["variant_class"] == "all_structural"]
-    assert len(structural) == len(reported) and all(float(line["posterior_enrichment"]) > 0.0 for line in structural)
-    assert all(float(line["posterior_enrichment_ci_low"]) <= float(line["posterior_enrichment"]) <= float(line["posterior_enrichment_ci_high"]) for line in structural)
+    # Each line is what the package says of that model alone, over the people the step draws for all of them.
+    whole = Run(config, bindings, BUDGET, {})
+    cohort = read_cohort(whole)
+    with DosageStore.open(final_store(whole)) as store:
+        for arm, trait in ((arm, trait) for arm in ARMS for trait in reported):
+            model = artifact.load_model(run / "fit" / "models" / arm / trait)
+            (alone,) = effect_report([model], store, np.sort(cohort.store_columns), {}, BUDGET.host_bytes // 2, 1)
+            own = [line for line in lines if (line["arm"], line["trait"]) == (arm, trait)]
+            assert [(line["variant_type"], int(line["variants"]), line["quantity"], line["note"]) for line in own] == [(row[2], row[3], row[4], row[-1]) for row in alone]
+            for line, row in zip(own, alone):
+                np.testing.assert_allclose(float(line["estimate"] or "nan"), float(row[5]), rtol=1e-4)
+            # Every type is in one of the three sums, and the shares of all add up to 1.
+            shares = {line["variant_type"]: float(line["estimate"]) for line in own if line["quantity"] == "share" and line["variant_type"] not in (ALL_SMALL, ALL_STRUCTURAL)}
+            assert not shares or sum(shares.values()) == pytest.approx(1.0, abs=1e-4)
 
 
 def test_a_record_s_effect_is_what_the_trait_s_own_data_say():

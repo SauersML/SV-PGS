@@ -108,7 +108,7 @@ Why the real haplotypes link their variants less isn't shown. Chromosome 22 reco
 The studies have up to two records per kilobase. With all variants of a real genome, all these shares would be smaller.
 
 Until 1 to 3 hold, every row of the report says "experimental, no interval", it draws no conclusions, and this page names the coverage reached so far.
-The command `sv-pgs effects` writes it with estimates alone. Rule 2 isn't tested yet, so these can be biased. Its intervals follow with draws that hold what they say.
+`sv-pgs fit` writes it as `variant_types.tsv`, with estimates alone. Rule 2 isn't tested yet, so these can be biased. Its intervals follow with draws that hold what they say.
 
 **First with the exact posterior.** (Written on 17 December, before any of these runs.) The package's learned prior is being repaired, so its fits come later. The exact posterior under the prior that the effects
 came from doesn't depend on that (`drivers --methods reference --keep`). It shows what the report can say at best, on the 128 settings with real haplotypes. What follows from it:
@@ -133,7 +133,7 @@ effects moved too (means of five traits; on traits whose effects follow the anno
 shares, one overall variance is hardly enough either: it moves all types together, and a share is about the difference between them.
 
 **The prior doesn't know these types.** Its class of deletions holds those of one base and those of 5,000, and only a smooth curve over the length tells them apart. In the
-fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws were tried in which SVs have a variance of
+fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class` at 6337da87). So draws were tried in which SVs have a variance of
 their own that moves along ([`posterior_draws`](../posterior_draws), 144 fits). Their 90% intervals for the SVs' genetic variance held the truth in 75% of the fits with a certificate and
 in 71% of the others. With the fit's own law it was 31 and 29%, and with one variance for all types 49 and 33%. **So a variance of its own helps most and isn't enough, and the report
 has no intervals for now.** A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
@@ -230,14 +230,14 @@ the true prior given there is nothing to average, and that half isn't repeated.
 ## How to repeat it
 
 ```
-uv run --with msprime python -m benchmarks.drivers --points 0 1024 --workers 8 --keep KEPT --out drivers.jsonl
-uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl --out benchmarks/results/variant_effects --workers 8
+uv run --with msprime python -m benchmarks.run drivers --settings 0-1023 --workers 8 --keep --out RUN
+uv run --with msprime python -m benchmarks.variant_effects RUN --out benchmarks/results/variant_effects --workers 8
 ```
 
 ```
 uv run python -m benchmarks.panel_people FOLDER --workers 8
-uv run --with msprime python -m benchmarks.drivers --points 0 128 --methods reference package without_svs --panel FOLDER/panel --workers 8 --keep KEPT --out real.jsonl
-uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl real.jsonl --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
+uv run --with msprime python -m benchmarks.run drivers --settings "0-127 real" --data FOLDER/panel --workers 8 --keep --out REAL
+uv run --with msprime python -m benchmarks.variant_effects RUN REAL --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
 ```
 
 The first makes the fits of [`drivers`](../drivers) and keeps each fit's posterior. The second fits nothing: it simulates each study's people again from its seed and

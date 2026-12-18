@@ -1,5 +1,6 @@
 """Learned laws beside the true ones (``benchmarks/learned_laws.py``): the law that is given, and the table."""
 import csv
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -34,7 +35,20 @@ def test_a_fit_under_each_law_scores_and_tells_what_it_learned(haplotypes, law):
         assert found["law"] is None
     else:
         assert (learned_laws.DISTANCE in found["law"]["columns"]) == (law == "learned")
-        assert 0 < learned_laws.learned(found["law"], 200, 0.5)["acts"] < 1
+        assert 0 < learned_laws.learned(found["law"], 0.5)["acts"] < 1
+        assert 0.05 < found["law"]["expected"][0] < 5
+
+
+def test_a_learned_law_is_summed_over_the_traits_own_records(monkeypatch):
+    numbers = np.array([0.0, np.log(2.0), -20.0, np.log(0.1), np.log(3.0), np.log(5.0)])  # a unit of the column makes acting three times as likely, in odds, and an effect's variance five times as large
+    found = SimpleNamespace(laws=[{"numbers": numbers, "matrix": np.eye(6), "linear": numbers, "linear_error": np.eye(6)}], chains=SimpleNamespace(trait=SimpleNamespace(own=np.array([True, True, False]))))
+    monkeypatch.setattr(drivers.law_learning, "learn", lambda *_given, **_options: found)
+    with drivers.laws_at_records() as seen:
+        assert drivers.law_learning.learn(None, None, np.array([[0.0], [1.0], [7.0]]), np.log([1.0, 0.5, 9.0]), seed=1) is found
+    law, = seen
+    assert law["numbers"] == law["linear"] == [numbers.tolist()]
+    first, second = 0.5 * 2 + 0.5 * 0.1, 2.5 * (0.75 * 2 + 0.25 * 0.1)
+    assert (law["acts"], law["expected"], law["small"]) == (pytest.approx([0.625]), pytest.approx([first + second]), pytest.approx([(0.05 + 2.5 * 0.025) / (first + second)]))
 
 
 def test_a_law_is_not_given_where_no_normal_law_drew_the_effects():
@@ -44,7 +58,7 @@ def test_a_law_is_not_given_where_no_normal_law_drew_the_effects():
 
 
 def test_the_table_takes_every_difference_over_the_seeds(tmp_path, monkeypatch):
-    law = {"starts": ["few", "wide"], "columns": ["frequency", learned_laws.DISTANCE], "numbers": [[0.0, -3.0, -20.0, -30.0, 0, 0, 0, 0]] * 2, "factors": [[[0, -1, 1], [-0.2, -1.0, 0.5]]] * 2, "prior": [[0, -2, 2], [0, -2.0, 2.0]]}
+    law = {"starts": ["few", "wide"], "columns": ["frequency", learned_laws.DISTANCE], "acts": [0.5, 0.4], "expected": [50 * np.exp(-3.0)] * 2, "small": [0.1, 0.1], "factors": [[[0, -1, 1], [-0.2, -1.0, 0.5]]] * 2, "prior": [[0, -2, 2], [0, -2.0, 2.0]]}
     monkeypatch.setattr(learned_laws.yardstick, "FOLDER", tmp_path / "none")
     scores = {"learned": 0.3, "unannotated": 0.28, "true": 0.4, "flat": 0.35}
     studies = [{"setting": "real_measured", "seed": seed, "knobs": {"causal": 0.1, "records": 100}, "genetic_variance": [2 * np.exp(-3.0), 1.0],

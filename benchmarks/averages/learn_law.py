@@ -200,9 +200,14 @@ class Products:
     def per_code(self, effect: np.ndarray) -> np.ndarray:
         return effect
 
-    def about(self, means: np.ndarray, effect: np.ndarray) -> tuple[Products, np.ndarray]:
-        """The products for a likelihood written about the effects ``means``, given per code, and ``effect`` in their unit. A measured trait's is the same parabola about every place."""
+    def about(self, means: np.ndarray, effect: np.ndarray, square: float) -> tuple[Products, np.ndarray]:
+        """The products for a likelihood written about the effects ``means``, given per code, and ``effect`` in their unit. ``square``: the sum of the mean ``apart`` over the draws that have these means, which
+        tells how far they lie from them. A measured trait's likelihood is the same parabola about every place."""
         return self, effect
+
+    def apart(self, effect: np.ndarray, explained: np.ndarray) -> np.ndarray:
+        """Each stretch's part of the sum of squares of what the effects give people, from what it explains of the trait's. True for stretches that have moved since these products were made."""
+        return np.array([2.0 * effect[rows] @ self.scores[rows] for rows in self.stretches]) - explained
 
     def noise(self, explained: np.ndarray) -> float:
         """What the effects leave of the trait's variance, from what each stretch's explain of its square."""
@@ -238,10 +243,11 @@ def means_of(products: Products, laws: Sequence[Law | Mixture], rounds: int, see
     """The effects' means, averaged over the laws, per code. The ``rounds`` are shared out evenly, and a fifth of each law's is for settling. ``start`` holds the first effects, none if not given.
     A tenth as many rounds come before with the first law. They count for nothing but the effects that the likelihood is then written about."""
     effect, explained, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), np.zeros(len(products.stretches)), np.zeros(len(products.gram))
-    own, before, early, prior = rounds // len(laws), rounds // 10, np.zeros(len(products.gram)), cache(products.priors(laws[0]))
+    own, before, early, square, prior = rounds // len(laws), rounds // 10, np.zeros(len(products.gram)), 0.0, cache(products.priors(laws[0]))
     for turn in range(before):
         early += swept(products, prior, effect, explained, 0, 10, seed + 1000 * (rounds + turn), pool)[1] / before
-    products, effect = products.about(products.per_code(early), effect) if before else (products, effect)
+        square += products.apart(effect, explained).sum() / before
+    products, effect = products.about(products.per_code(early), effect, square) if before else (products, effect)
     for place, law in enumerate(laws):
         prior = cache(products.priors(law))
         with said(f"law {place + 1} of {len(laws)}"):
@@ -261,15 +267,17 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, acting, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
     effect, explained, way, promised = np.zeros(len(products.gram)), np.zeros(stretches), [], []
-    middle, total, times = np.zeros((3, len(products.gram)))
+    (middle, total, times), (square, often) = np.zeros((3, len(products.gram))), np.zeros((2, stretches))
     for turn in range(rounds):
         if turn in (rounds // 20, rounds // 2) and times.any():
             middle = np.where(times > 0.0, products.per_code(total / np.maximum(times, 1.0)), middle)
-            products, effect = products.about(middle, effect)
-            total, times = np.zeros((2, len(products.gram)))
+            products, effect = products.about(middle, effect, float((square / np.maximum(often, 1.0)).sum()))
+            (total, times), (square, often) = np.zeros((2, len(products.gram))), np.zeros((2, stretches))
         by, first = (1, 0) if turn == 0 else (share, turn % share)
         parts, means = swept(products, products.priors(each(update.numbers, columns, base)), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
         moved = range(first, stretches, by)
+        square[moved] += products.apart(effect, explained)[moved]
+        often[moved] += 1.0
         for at in moved:
             total[products.stretches[at]] += means[products.stretches[at]]
             times[products.stretches[at]] += 1.0
@@ -390,14 +398,14 @@ def told(found: dict, names: Sequence[str]) -> dict:
     return row
 
 
-def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[LawColumns, OwnColumns, np.ndarray]:
-    """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: ``spread_of``; a genotype that never varies
-    counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
+def columns_of(records: dict[str, np.ndarray], spread: np.ndarray, people: int) -> tuple[LawColumns, OwnColumns, np.ndarray]:
+    """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: ``spread_of`` the ``people``; one
+    that never varies among them counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}
     variance = np.maximum(spread, 1e-12)
     kinds = {name: np.isin(records["kind"], [CLASSES.index(own) for own in classes]) for name, classes in (("repeat", ("str_vntr_repeat",)), ("indel", ("deletion", "insertion")))}
-    design = LawColumns.of(variance, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], kinds, annotations, {})
-    return design, *design.at(slice(None), variance)
+    design = LawColumns.of(variance, people, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], kinds, annotations, {})
+    return design, *design.at(slice(None), variance, people)
 
 
 def known_of(file: Path | None, trait: str, names: Sequence[str]) -> np.ndarray | None:
@@ -455,7 +463,7 @@ def main() -> None:
     records, scores, training = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "people.npz")["training"]
     gram = np.load(given.cohort / "gram.npy")
     spread = spread_of(gram, int(training.sum()))
-    (design, columns, base), offset = columns_of(records, spread), offsets(gram, np.load(given.cohort / "spreads.npz")["spread"], spread)
+    (design, columns, base), offset = columns_of(records, spread, int(training.sum())), offsets(gram, np.load(given.cohort / "spreads.npz")["spread"], spread)
     diagonal = np.diag(gram).astype(np.float64)
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
     print("READ", gram.shape[0], "records", f"{time.perf_counter() - began:.0f} s", flush=True)

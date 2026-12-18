@@ -77,7 +77,7 @@ def test_cgroup_v1_limit_on_the_slurm_job_binds_under_unlimited_step_and_task(tm
     assert headroom == 38 * 2**30
 
 
-def test_cgroup_v2_tightest_ancestor_binds(tmp_path: Path) -> None:
+def test_the_tightest_memory_limit_above_a_process_counts(tmp_path: Path) -> None:
     proc_file = tmp_path / "proc"
     _write(proc_file, "0::/machine.slice/job/step\n")
     root = tmp_path / "root"

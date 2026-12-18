@@ -47,7 +47,7 @@ from scipy.stats import norm
 
 from benchmarks import judge, profile_log
 from benchmarks.evolve import GROUPS, LENGTH, SAMPLE, SEED, STRENGTHS, TRAITS
-from benchmarks.machine import peak_gb
+from benchmarks.machine import peak_gb, provenance
 from benchmarks.prior_study.ceiling import _change, _weigh, linked
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
@@ -65,6 +65,13 @@ SVS = 4
 """The first of ``simulate.CLASSES`` that is structural."""
 FORMS = ("evolved", "shuffled", "drawn")
 DRAWN_CAUSAL, DRAWN_SV_CAUSAL, DRAWN_SV_RATIO, DRAWN_POWER = 0.01, 0.1, 10.0, -0.38
+WORKS = ("nothing", "exon", "other")
+"""What a place of the region does: nothing, coding, or any other work. The annotations tell exons alone; the distance to a gene says no more, because the other elements lie anywhere."""
+KNOWN = {"best_exons": (1,), "best_elements": (1, 2)}
+"""The exact posteriors that know more than type and frequency: whether a record lies in an exon, the most that a law can learn from the annotations here, and whether in any place that works,
+the most that a perfect map could tell."""
+SMALL_TYPES = 2
+"""``types_of``: so many come before the structural ones."""
 FREQUENCY_BINS = (0.003, 0.01, 0.03, 0.1)
 """Edges in the minor allele frequency. The relation has its own effect sizes in each, for each of five types."""
 SPACING, NODES, BELOW = 1.0, 10, 24
@@ -91,6 +98,30 @@ class People:
     covariates: np.ndarray
     unseen: dict[str, float]
     """The share of the genetic variance in Europeans that is in variants too rare to be records."""
+
+
+def elements_of(folder: Path) -> tuple[np.ndarray, np.ndarray]:
+    """[elements, 2]: where each exon of a region begins and ends, and the same for its other working elements, each in the order of the places."""
+    with open(folder / "elements.csv") as handle, open(folder / "units.csv") as other:
+        gene = [row["gene"] == "1" for row in csv.DictReader(other)]
+        rows = sorted((int(row["start"]), int(row["end"]) + 1, gene[int(row["unit"])]) for row in csv.DictReader(handle))
+    return tuple(np.array([row[:2] for row in rows if row[2] == exon]).reshape(-1, 2) for exon in (True, False))
+
+
+def ends_of(position: np.ndarray, kind: np.ndarray, size: np.ndarray) -> np.ndarray:
+    """The last place that a variant takes away: a deletion has a length on the reference, all others have a place."""
+    return position + np.where(kind == SVS, np.maximum(size, 1), 0)
+
+
+def works_of(folder: Path, position: np.ndarray, kind: np.ndarray, size: np.ndarray) -> np.ndarray:
+    """What of the region each variant lies in: ``WORKS``, an exon before anything else."""
+    last, found = ends_of(position, kind, size), np.zeros(position.size, dtype=np.int64)
+    for work, elements in ((2, elements_of(folder)[1]), (1, elements_of(folder)[0])):
+        first = np.searchsorted(elements[:, 1], position)  # the first that doesn't end before the variant begins; they don't overlap
+        touched = first < len(elements)
+        touched[touched] = elements[first[touched], 0] <= last[touched]
+        found[touched] = work
+    return found
 
 
 def region(folder: Path, seed: int, train: Mapping[str, int], heritability: float) -> People:
@@ -154,15 +185,12 @@ def region(folder: Path, seed: int, train: Mapping[str, int], heritability: floa
         rows = [(float(row["rate"]), int(row["end"]) + 1) for row in csv.DictReader(handle)]
     ends = np.array([0, *(end for _, end in rows)])
     along = 100 * np.concatenate([[0], np.cumsum(np.diff(ends) * [rate for rate, _ in rows])])
-    with open(folder / "elements.csv") as handle, open(folder / "units.csv") as other:
-        gene = [row["gene"] == "1" for row in csv.DictReader(other)]
-        exons = np.array([(int(row["start"]), int(row["end"]) + 1) for row in csv.DictReader(handle) if gene[int(row["unit"])]])
-    last = kept["position"] + np.where(kind == 4, sizes, 0)
+    exons, last = elements_of(folder)[0], ends_of(kept["position"], kind, sizes)
     apart = np.maximum(np.maximum(exons[:, 0] - last[:, None], kept["position"][:, None] - exons[:, 1]), 0).min(axis=1)
     records = kept | {
         "chromosome": np.ones(kind.size, dtype=np.int64), "place": kept["position"], "position": np.maximum.accumulate(np.floor(kept["position"]).astype(np.int64)) + 1,
         "centimorgans": np.interp(kept["position"], ends, along), "ref_length": np.where(loses, sizes + 1, 1), "alt_length": np.where(loses, 1, sizes + 1), "sv_length": sizes,
-        "quality": np.ones(kind.size), "log_tss_distance": np.log10(1.0 + apart), "in_exon": (apart == 0).astype(float), "in_gene": (apart < 10_000).astype(float),
+        "quality": np.ones(kind.size), "log_tss_distance": np.log10(1.0 + apart), "in_exon": (apart == 0).astype(float), "in_gene": (apart < 10_000).astype(float), "works": works_of(folder, kept["position"], kind, sizes),
         "class_names": np.array(CLASSES), "annotation_names": np.array(["log_tss_distance", "in_exon", "in_gene"]),
     }
     covariates = np.column_stack([rng.normal(size=chosen.size), rng.integers(0, 2, chosen.size).astype(float)])
@@ -195,10 +223,12 @@ class Relation:
     """The log variance per allele of the last node."""
     weights: np.ndarray
     """[types x bins, 1 + NODES]: the share of records without an effect, and at each node of variance."""
+    works: np.ndarray
+    """[small or structural, 1 + NODES, WORKS]: where the records without an effect and those at each node lie."""
 
     @classmethod
     def of(cls, folders: Sequence[Path], trait: str, by_frequency: bool) -> Relation:
-        kinds, bins, effects = [], [], []
+        kinds, bins, effects, works = [], [], [], []
         for number, folder in enumerate(folders):
             with np.load(folder / "sites.npz") as sites:
                 people = 2 * SAMPLE[HOME]
@@ -206,19 +236,36 @@ class Relation:
                 seen = np.minimum(copies, people - copies) >= FEWEST_COPIES / 2
                 kinds.append(sites["kind"][seen])
                 bins.append(bins_of(copies[seen] / people))
+                works.append(works_of(folder, *(sites[name][seen] for name in ("position", "kind", "size"))))
                 effects.append(sites[trait][seen] if trait in TRAITS else drawn(kinds[-1] >= SVS, copies[seen] / people, np.random.default_rng([SEED, number, 4])))
-        kinds, bins, effects = types_of(np.concatenate(kinds)), np.concatenate(bins), np.concatenate(effects)
+        kinds, bins, effects, works = types_of(np.concatenate(kinds)), np.concatenate(bins), np.concatenate(effects), np.concatenate(works)
         top = float(2 * np.log(np.abs(effects).max()))
         nodes = top - SPACING * np.arange(NODES - 1, -1, -1)
         weights = np.zeros((5 * (len(FREQUENCY_BINS) + 1), 1 + NODES))
         for group in range(weights.shape[0]):
             members = (kinds == group // (len(FREQUENCY_BINS) + 1)) & ((bins == group % (len(FREQUENCY_BINS) + 1)) | (not by_frequency))
             weights[group] = law_of(effects[members], nodes)
-        return cls(top, weights)
+        at = weights[kinds * (len(FREQUENCY_BINS) + 1) + bins]
+        chances = np.column_stack([effects == 0, np.where(effects[:, None] != 0, at[:, 1:] * norm.pdf(effects[:, None], scale=np.exp(0.5 * nodes)), 0.0)])
+        chances /= chances.sum(axis=1, keepdims=True)
+        where = np.empty((2, weights.shape[1], len(WORKS)))
+        for side, members in enumerate((kinds < SMALL_TYPES, kinds >= SMALL_TYPES)):
+            lies = works[members][:, None] == np.arange(len(WORKS))
+            # One record more at each node, which lies where the side's records do: what no effect says is as in all of them.
+            where[side] = chances[members].T @ lies + (lies.sum(axis=0) + 1) / (lies.shape[0] + len(WORKS))
+        return cls(top, weights, where / where.sum(axis=2, keepdims=True))
 
     def at(self, records: Mapping[str, np.ndarray]) -> np.ndarray:
         """Each record's row of ``weights``."""
         return types_of(records["kind"]) * (len(FREQUENCY_BINS) + 1) + bins_of(records["frequency"])
+
+    def knowing(self, records: Mapping[str, np.ndarray], known: Sequence[int]) -> np.ndarray:
+        """Each record's prior [records, 1 + NODES] once it is known which of the ``known`` ``WORKS`` it lies in, or that it lies in none of them. Over all that a record of its type and
+        frequency can lie in, it is on average the prior of ``at``: only what the place says is added, by Bayes' rule, and that is the same at every frequency."""
+        own, side = self.weights[self.at(records)], (types_of(records["kind"]) >= SMALL_TYPES).astype(int)
+        others = 1.0 - self.works[:, :, list(known)].sum(axis=2)
+        told = np.where(np.isin(records["works"], known)[:, None], self.works[side, :, records["works"]], others[side])
+        return own * told / (own * told).sum(axis=1, keepdims=True)
 
     def variances(self, scale: float) -> np.ndarray:
         return np.exp(self.top - SPACING * np.arange(NODES - 1, -1, -1)) * scale**2
@@ -241,6 +288,12 @@ def law_of(effects: np.ndarray, nodes: np.ndarray) -> np.ndarray:
         shares = (parts / parts.sum(axis=1, keepdims=True)).mean(axis=0)
     share = acting.size / effects.size
     return np.concatenate([[1 - share], share * shares])
+
+
+def density_of(effects: np.ndarray, weights: np.ndarray, variances: np.ndarray) -> float:
+    """The log density of the true ``effects`` under their priors, a mixture for each."""
+    acting = (weights[:, 1:] * norm.pdf(effects[:, None], scale=np.sqrt(variances))).sum(axis=1)
+    return float(np.log(np.maximum(np.where(effects == 0, weights[:, 0], acting), 1e-300)).sum())
 
 
 @numba.njit(cache=True, nogil=True)
@@ -446,7 +499,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", scoring.posterior_draws.prior_variance * np.square(found.unit))):
         per_record[name][found.store_rows] = values
     report = {} if effects is None else {"report": None if found_nothing(model.certificate)[0] else reported(people, effects, scoring), "settled": bool(model.certificate["prior_settled"][0])}
-    return {"effects": per_record, "law": law_of(model), **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
+    return {"effects": per_record, "law": learned_law(model), **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
             "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None,
             "untried_weights": str(model.certificate["untried_weights"][0]) if "untried_weights" in model.certificate else None,
             "noise": float(np.asarray(model.noise_variance).ravel()[0]),
@@ -455,7 +508,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
             "bound": next((tuple(map(float, found)) for found in reversed(re.findall(r"; ELBO (\S+) at the main one, (\S+) at the highest, penalty (\S+)", told))), None)}
 
 
-def law_of(model: Any) -> dict[str, object] | None:
+def learned_law(model: Any) -> dict[str, object] | None:
     """What a fit's row says of the law that it learned, by start: the first four numbers, each column's chance to matter, the rounds, and what the fit's verdict says of the starts (``settled.Verdict``). None where no law was learned."""
     law = model.hyperparameters[0]
     if not len(getattr(law, "starts", ())):
@@ -548,13 +601,17 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
                     found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"], method != "without_annotations")
                     per_record = found.pop("effects")
                     effects, line = per_record["mean"], line | found
-                elif method in ("best", "best_without_svs", "best_no_frequency"):
+                elif method in ("best", "best_without_svs", "best_no_frequency", *KNOWN):
                     weights, variances = relation.weights[relation.at(people.records)], relation.variances(people.scale[name])
+                    if method in KNOWN:
+                        weights = relation.knowing(people.records, KNOWN[method])
                     if method == "best_without_svs":
                         weights[people.records["kind"] >= SVS] = np.arange(weights.shape[1]) == 0
                     chains = [design.posterior(outcome[: people.training], noise, weights, variances, seed * 10 + chain) for chain in range(CHAINS)]
                     effects, square = (np.mean(part, axis=0) for part in zip(*chains))
                     per_record = {"mean": effects, "square": square}
+                    # How well the law of the other regions says what this one's effects are, in nats: a law that knows more and says it worse was estimated from too few.
+                    line["law_density"] = density_of(people.effects[name], weights, variances)
                     line["apart"] = float(abs(np.subtract(*[judged(people, name, chain[0], bool(cases))[HOME]["r2"] for chain in chains])))
                 elif method == "ridge":
                     fitted = fit_exact_gaussian(design.dosages, np.column_stack([np.ones(people.training), people.covariates[: people.training]]), outcome[: people.training, None], 20, SEED)
@@ -586,7 +643,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
 
 EVERY = [f"{trait}_evolved" for trait in TRAITS]
 OTHERS = ["ridge", "ldpred2", "ldpred2_rare", "megaprs", "megaprs_rare"]
-FULL = ["svpgs", "without_svs", "without_annotations", "best", "best_without_svs", "best_no_frequency", *OTHERS]
+FULL = ["svpgs", "without_svs", "without_annotations", "best", *KNOWN, "best_without_svs", "best_no_frequency", *OTHERS]
 OF_100_000, OF_500_000 = 0.0034, 0.0172
 """The region's heritability at which 10,000 people know as much about each variant as 100,000 or 500,000 do in a trait of heritability .5
 over 2,900 megabases: .5 x 2 / 2,900 times ten or fifty."""
@@ -616,7 +673,6 @@ def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, st
 
 
 def fit(arguments: argparse.Namespace) -> None:
-    from benchmarks.prior_study.arms import provenance
 
     job = PLANS[arguments.plan] | {"name": arguments.plan, "fit_seed": arguments.fit_seed} | ({"traits": arguments.traits} if arguments.traits else {}) | ({"methods": arguments.methods} if arguments.methods else {})
     if arguments.region:
