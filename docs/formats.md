@@ -1,7 +1,7 @@
 # The files of the Python functions and of the biobank pipeline
 
 Whoever uses the command `sv-pgs` needs [another page](files.md). Here is what lies below it: the store, and the arrays that `sv_pgs.fit_model.write_model`,
-`sv_pgs.artifact.write_predictions` and `write_effects` read and write. Every file is checked when it is read, and one that does not fit is refused with a message
+`sv_pgs.artifact.write_predictions` read and write. Every file is checked when it is read, and one that does not fit is refused with a message
 that says why.
 
 ## The genotype store
@@ -92,12 +92,6 @@ does not look for them.
 `write_model` writes a folder with two files: `model.json` holds the names, the trait types, the format and what the model was made
 from, `arrays.npz` everything else. The folder scores people without the fit that made it. A model in another format than the
 installed version writes is refused: fit it again.
-
-## What a model says about types of variants: `write_effects`
-
-It reads a model, its store and an NPZ file with `sample_indices`, the people the variance is taken over; a few thousand of the training people are enough. The file of the people to score will do.
-`prevalence`, one value per model, puts the effects of yes/no traits on the liability scale (NaN for measured traits); without it they have no variances and no counts of effects above a size.
-[What the table means](files.md#variant_typestsv-what-each-type-of-variant-contributes).
 
 ## The people to score: `write_predictions`
 

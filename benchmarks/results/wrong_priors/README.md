@@ -100,6 +100,8 @@ These versions need the study code of their time, which the tag has. One fit tak
     uv run python benchmarks/wrong_priors.py OUT --methods main=ecf34d31 --arms own true_prior near_start --at-once 4 --sampled 3000
     uv run python benchmarks/wrong_priors.py OUT --methods average=afa72066 joint=438e008b joint_32=4a2078f9 --at-once 4
 
+`cures.tsv` comes from `fits.tsv` by `python -m benchmarks.summarize wrong_priors` at 22b24f47, the last version on the main branch that has the script.
+
 Later versions don't search for the prior of a measured trait: they learn the law of its effects from samples, and this question doesn't arise there. A second start leaves out the fits that have a row. Fits of ecf34d31 depended on the
 clock (repaired since): one of the twenty, draw 3, differed between two runs, by .4 in its bound and .001 in r2. `seconds` is the fit's alone for
 `main` and `main, true_prior`; for the others it includes making the data and the columns.

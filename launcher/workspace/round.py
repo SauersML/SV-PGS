@@ -108,7 +108,7 @@ SPEC_KEYS = {
     "provisioning_model": ("SPOT or STANDARD", ("SPOT", "STANDARD").__contains__),
     "through": ("report or export: a round ends with every trait's report, and the steps before the fit alone are submit.py store's", ("report", "export").__contains__),
     "max_retries": ("0 to 10 (Batch's limit)", _whole(0, 10)),
-    "max_resubmissions": ("0 to 8: the jobs --follow submits for one planned job after it", _whole(0, 8)),
+    "max_resubmissions": ("0 to 8: how many jobs in a row --follow submits for a planned one without any having saved something new", _whole(0, 8)),
     "max_run_hours": ("1 to 72 whole hours, the cap of each job's attempt (submit.py's MAX_RUN_HOURS)", _whole(1, 72)),
     **SHAPE_KEYS,
 }
@@ -262,9 +262,17 @@ def job_environment(spec: dict, run_id: str, arm: str, shape: dict, staging: str
 def _job(trait: str, arm: str, environment: dict) -> dict:
     """One job: submit.py fit with ``environment``, its rate and the most it can cost."""
     rate = budget_guard.hourly(environment["MACHINE_TYPE"], environment["PROVISIONING_MODEL"], [{"type": environment["RUN_DISK_TYPE"], "sizeGb": environment["RUN_DISK_GB"]}])
-    most = budget_guard.most_usd(rate, int(environment["MAX_RUN_HOURS"]), int(environment["MAX_RETRIES"]))
+    most = budget_guard.most_usd(rate, int(environment["MAX_RUN_HOURS"]), int(environment["MAX_RETRIES"]), int(environment.get("TASK_COUNT", "1")))
     return {"name": f"svpgs-{environment['RUN_ID']}-{environment['BUDGET_SLOT']}", "run_id": environment["RUN_ID"], "trait": trait, "arm": arm,
             "environment": environment, "rate": rate, "most_usd": most}
+
+
+def submitted(recorded: dict) -> Plan:
+    """The plan of one job that submit.py has submitted, from its file (``submit.record``): it has nothing to stage or to submit, only to follow."""
+    environment = recorded["job"]
+    plan = Plan({**recorded, "arms": [], "traits": [], "env_from": environment["RUN_ID"]})
+    plan.jobs.append(_job("", environment["FIT_ARMS"] if environment["FIT_ARMS"] in ARMS else "", environment))
+    return plan
 
 
 def build(spec: dict, cloud, repository: Path) -> Plan:
@@ -444,13 +452,14 @@ SUBMIT_SECONDS = 1800
 
 
 def submit(entry: dict, launcher: Path) -> None:
-    """submit.py fit with the job's settings over the workspace's, and its own defaults, never the shell's, for those the plan leaves out. It
+    """submit.py with the job's settings over the workspace's, and its own defaults, never the shell's, for those the plan leaves out. It
     has a process group of its own: one cut short is ended whole, so nothing it started submits the job later."""
     missing = [name for name in WORKSPACE if not os.environ.get(name)]
     if missing:
         raise RoundError(f"the environment lacks the workspace's {missing}")
     environment = {name: value for name, value in os.environ.items() if name not in JOB}
-    with subprocess.Popen([sys.executable, str(launcher / "submit.py"), "fit"], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL,
+    kind = "store" if entry["environment"]["THROUGH"] in PREPARED else "fit"
+    with subprocess.Popen([sys.executable, str(launcher / "submit.py"), kind], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
         try:
             _output, errors = process.communicate(timeout=SUBMIT_SECONDS)
@@ -497,14 +506,16 @@ RETRY_TASK codes), its attempt reached maxRunDuration, or its VM stopped answeri
 TASK_EXITS = {"exit-push-stuck": "push-stuck", "exit-no-gpu": "no-gpu", "exit-push": "push", "exit-install": "install", "exit-source": "source",
               "exit-after": "after"}
 """run_step.sh's markers of a task that stopped before or after its driver, and why."""
-RESUBMITTED = {"preempted": None, "time-cap": None, "vm-lost": 1, "push-stuck": 1, "no-gpu": 1, "download": 1, "push": 1}
-"""The reasons a failed job is resubmitted for, and how often one chain may fail for each (None: as often as the chain's
-resubmissions allow). A preemption is the VM's, and the next job resumes from the mirror. A time cap is resubmitted only
-where the attempt left new restart units or steps on the mirror, so a stuck job is not. A VM that stopped answering, a
-push that kept failing, a GPU the task could not reach, a download from the mirror (DownloadFailed) and a last push that
-failed are each given one more job. Every other reason (the driver's error, such as an out-of-memory error, an install, a staged source that does not
+RESUBMITTED = {"preempted": None, "time-cap": 0, "vm-lost": 1, "push-stuck": 1, "no-gpu": 1, "download": 1, "push": 1}
+"""The reasons a failed job is resubmitted for, and how often in a row where none of the jobs saved something new (None: as often as
+max_resubmissions allows). A job that did save something (``Follower.saved``) is always followed by another, which goes on from there: a study on Spot
+machines may lose any number of them, and spend_cap_usd alone ends it. Of those that saved nothing, one that reached its time cap is stuck, and a
+VM that stopped answering, a push that kept failing, a GPU the task could not reach, a download from the mirror (DownloadFailed) and a last push
+that failed are each given one more job. Every other reason (the driver's error, such as an out-of-memory error, an install, a staged source that does not
 match, an unknown exit) is this round's code or data failing the same way again: it is never resubmitted, and the
 round's next staging is the fix."""
+SAVED = re.compile(r"(^|/)(_COMPLETE\.json|(store|direct_sv)/chromosomes/[^/]+\.json)$")
+"""What marks a finished piece of a run in its mirror: a unit's or a step's record (sv_pgs/finished.py), or that of a chromosome of a begun store."""
 ACTIVE = ("QUEUED", "SCHEDULED", "SCHEDULED_PENDING_QUEUED", "RUNNING", "SUBMITTED", "CANCELLATION_IN_PROGRESS", "DELETION_IN_PROGRESS")
 MARKER_TIME = re.compile(r"^(\d{8}T\d{6}Z)_(.+)$")
 SUBMITTING_SECONDS = COMMAND_SECONDS + SUBMIT_SECONDS
@@ -551,7 +562,7 @@ def classify(record: dict, exits: list, markers: list) -> tuple:
 
 class Follower:
     """--follow's view of the round's jobs: each planned job's chain (the job the plan names, then each job --follow
-    submitted for it, recorded in FOLLOW/chains/<planned job>.json before it is submitted), the state of each chain's
+    submitted for it, recorded in FOLLOW/chains/<planned job>.json before it is submitted, with why the one before it ended), the state of each chain's
     latest job and, for a failed one, why; the round's spend against its cap; the log of every action, kept in the
     follower's log file and copied to FOLLOW/follow.log."""
 
@@ -655,15 +666,23 @@ class Follower:
         return next(slot for slot in (f"train-{number}" for number in itertools.count(3))
                     if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
 
-    def progressed(self, entry: dict, record: dict) -> bool:
-        """Whether the run's mirror holds restart units or parts of its last steps written after the job's last attempt began. What
-        names the run's other arm is another job's, and a step's _KEY may be."""
-        events = record.get("status", {}).get("statusEvents", [])
-        began = [spend.moment(event["eventTime"]).timestamp() for event in events if "to RUNNING" in event.get("description", "")]
-        since = max(began) if began else spend.moment(record["createTime"]).timestamp()
-        others = set(ARMS) - {entry["arm"]}
-        return any(stamp > since for path in ("restart", "fit", "score", "effects", REGIONS)
-                   for name, (_size, stamp) in self.cloud.listing(f"{entry['run_id']}/run/{path}").items() if not (others | {"_KEY"}) & set(name.split("/")))
+    def left(self, environment: dict) -> dict:
+        """The settings of the job that goes on from one with ``environment``: a store's converts the chromosomes whose records the mirror lacks."""
+        places = environment.get("STORE_SHARDS", "").split() or [str(place) for place in range(int(environment.get("TASK_COUNT", "1")))]
+        if environment["THROUGH"] != "store" or len(places) == 1:
+            return environment
+        run = environment["RUN_ID"]
+        chromosomes = json.loads(self.cloud.read(f"{run}/run_config.json"))["chromosomes"]
+        finished = self.cloud.children(f"{run}/run/store/chromosomes")
+        shards = [place for place in places if f"{chromosomes[int(place)]}.json" not in finished] or places[:1]
+        return dict(environment, STORE_SHARDS=" ".join(shards), TASK_COUNT=str(len(shards)))
+
+    def saved(self, entry: dict, record: dict) -> bool:
+        """Whether the run's mirror holds a finished piece (SAVED) written since the job was submitted. What names an arm that the job
+        doesn't make is another's, and a step that was set aside is an old one."""
+        since, others = spend.moment(record["createTime"]).timestamp(), set(ARMS) - set(entry["environment"].get("FIT_ARMS", "").split() or ARMS)
+        return any(stamp > since and SAVED.search(name) and ".superseded-" not in name and not others & set(name.split("/"))
+                   for name, (_size, stamp) in self.cloud.listing(f"{entry['run_id']}/run").items())
 
     def send(self, entry: dict, job: dict) -> bool:
         """``job`` recorded in the entry's chain (``write_chain``), then submitted; False where the spend cap stops it. A
@@ -722,8 +741,8 @@ class Follower:
         return found
 
     def resubmit(self) -> None:
-        """Each chain whose latest job FAILED: resubmitted on a free slot of its run where its reason allows (RESUBMITTED)
-        and the chain has resubmissions left, else ended, with why."""
+        """Each chain whose latest job FAILED: resubmitted on a free slot of its run where its reason allows (RESUBMITTED), else ended, with
+        why. Only the jobs since the last one that saved something new count against what is allowed."""
         limit = self.plan.spec["max_resubmissions"]
         for entry in self.plan.jobs:
             jobs = self.chain(entry)
@@ -748,26 +767,29 @@ class Follower:
             created = spend.moment(record["createTime"]).strftime("%Y%m%dT%H%M%SZ") if record.get("createTime") else ""
             since = sorted(name for name in markers if MARKER_TIME.match(name) and name >= created)
             reason, detail = classify(record, self.cloud.exits(latest["name"], self.project, self.region), since)
-            allowed = RESUBMITTED.get(reason, 0)
-            before = sum(1 for job in jobs[1:] if job["reason"] == reason)
-            why = None
+            saved = reason in RESUBMITTED and self.saved(entry, record)
+            # A job's record says why the one before it ended, and whether that one had saved something new.
+            fruitless = [job["reason"] for job in itertools.takewhile(lambda job: not job.get("saved"), reversed(jobs[1:]))]
+            allowed, why = RESUBMITTED.get(reason), None
             if reason not in RESUBMITTED:
                 why = f"{reason} ({detail}) fails the same way on this round's code: not resubmitted"
-            elif allowed is not None and before >= allowed:
-                why = f"{reason} ({detail}) again: resubmitted {before} time(s) for it already"
-            elif len(jobs) - 1 >= limit:
-                why = f"{reason} ({detail}): the chain has used its {limit} resubmissions (max_resubmissions)"
-            elif reason == "time-cap" and not self.progressed(entry, record):
-                why = f"{reason} ({detail}) with nothing new on the mirror since the attempt began: stuck, not resubmitted"
+            elif saved:
+                pass
+            elif reason == "time-cap":
+                why = f"{reason} ({detail}) with nothing new on the mirror since the job was submitted: stuck, not resubmitted"
+            elif allowed is not None and fruitless.count(reason) >= allowed:
+                why = f"{reason} ({detail}) again, with nothing new on the mirror: resubmitted {fruitless.count(reason)} time(s) for it already"
+            elif len(fruitless) >= limit:
+                why = f"{reason} ({detail}): {len(fruitless) + 1} jobs in a row saved nothing new (max_resubmissions is {limit})"
             if why is not None:
                 self.ended[entry["name"]] = ("FAILED", why)
                 self.say("ended", job=latest["name"], reason=reason, why=why)
                 continue
             slot = self.free_slot(entry["run_id"])
             if not self.cloud.execute:
-                self.say("would resubmit", job=latest["name"], reason=reason, detail=detail, slot=slot)
+                self.say("would resubmit", job=latest["name"], reason=reason, detail=detail, slot=slot, saved_something=saved)
                 continue
-            self.send(entry, {"name": f"svpgs-{entry['run_id']}-{slot}", "slot": slot, "environment": dict(latest["environment"], BUDGET_SLOT=slot), "reason": reason})
+            self.send(entry, {"name": f"svpgs-{entry['run_id']}-{slot}", "slot": slot, "environment": dict(self.left(latest["environment"]), BUDGET_SLOT=slot), "reason": reason, "saved": saved})
 
 
 def follow(follower: Follower) -> list:
@@ -842,7 +864,7 @@ def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("spec", type=Path, help="The round's spec (ROUND.json).")
+    parser.add_argument("spec", type=Path, help="The round's spec (ROUND.json), or with --follow the file of one job that submit.py has submitted.")
     parser.add_argument("--offline", action="store_true", help="Plan without reading the bucket (its checks are skipped).")
     parser.add_argument("--execute", action="store_true", help="Stage, write each run's config and submit the jobs (with --follow: the resubmissions).")
     parser.add_argument("--follow", action="store_true", help="Resubmit each failed job that can resume.")
@@ -855,12 +877,15 @@ def main(argv=None) -> int:
         parser.error("--execute and --follow read the bucket")
     plan = None
     try:
-        spec = read_spec(json.loads(args.spec.read_text(encoding="utf-8")))
+        raw = json.loads(args.spec.read_text(encoding="utf-8"))
+        if "job" in raw and not args.follow:
+            raise RoundError(f"{raw['round']} is submitted already: --follow follows it")
+        spec = raw if "job" in raw else read_spec(raw)
         bucket = os.environ.get("OPS_BUCKET", "")
         if not args.offline and not bucket:
             raise RoundError("OPS_BUCKET names the workspace's ops bucket (or plan --offline)")
         cloud = None if args.offline else Gcloud(bucket, args.execute)
-        plan = build(spec, cloud, args.repository)
+        plan = submitted(spec) if "job" in spec else build(spec, cloud, args.repository)
         if args.follow:
             return watch(plan, cloud, HERE, os.environ.get("PROJECT_ID", ""), os.environ.get("REGION", ""), args.watch, args.state)
         print(render(plan), flush=True)

@@ -9,7 +9,7 @@ from numba.core.typing import signature
 from numba.extending import intrinsic
 
 from sv_pgs.compiled import compiled
-from sv_pgs.eight_lanes import BITS, NUMBER, NUMBERS, WORDS, constant, larger, size_of, square_root
+from sv_pgs.lanes import BITS, NUMBER, NUMBERS, WORDS, constant, larger, size_of, square_root
 
 _LOWEST = np.float32(np.ceil(np.log(np.finfo(np.float32).tiny)))
 """Below this an exponential counts as this one's, for beside a law's largest weight, near 1, it is nothing."""

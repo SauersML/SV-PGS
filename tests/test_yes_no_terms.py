@@ -7,12 +7,12 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import exponentials, piece_chains, visits, yes_no_terms
+from sv_pgs import exponentials, lanes, piece_chains, visits, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.eight_lanes import LANES, begin, everywhere, put, take, uniform
+from sv_pgs.lanes import LANES, begin, every, uniform, write
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces
@@ -86,9 +86,9 @@ def test_no_likelihood_rises_for_ever(carriers: tuple[int, int], ill: tuple[int,
 @compiled(error_model="numpy")
 def _heights(line, shift, pull, bend, share, square):
     """The log likelihood at the points of the ``line`` in eight lanes, all with the same curve [points, 8]."""
-    none, heights = everywhere(np.float32(0.0)), np.empty(LANES * line.shape[0], dtype=np.float32)
-    lanes = everywhere(np.float32(shift)), everywhere(np.float32(pull)), everywhere(np.float32(bend))
-    visits._reached(line, np.zeros(line.shape[0], dtype=np.float32), 0, line.shape[0], *lanes, np.float32(share), yes_no_terms._scale(bend, share, square), none, heights, none)
+    none, heights = every(np.float32(0.0)), np.empty(LANES * line.shape[0], dtype=np.float32)
+    in_all = every(np.float32(shift)), every(np.float32(pull)), every(np.float32(bend))
+    visits._reached(line, np.zeros(line.shape[0], dtype=np.float32), 0, line.shape[0], *in_all, np.float32(share), yes_no_terms._scale(bend, share, square), none, heights, none)
     return heights.reshape((line.shape[0], LANES))
 
 
@@ -145,12 +145,12 @@ def _visited(own, j, less, shift, draws):
     begin(np.arange(LANES), state)
     first = last = 0
     for draw in range(draws):
-        first, last, total, mean, steep = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], take(less, 0), take(shift, 0), tight, centre, narrow, heights)
+        first, last, total, mean, steep = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), lanes.read(shift, 0), tight, centre, narrow, heights)
         spread, new = visits._own_draw(line, own.close[0, j], first, last, total, mean, tight, centre, narrow, heights, state, places)
-        put(found[0], 0, mean)
-        put(found[1], 0, spread / total)
-        put(found[2], 0, steep)
-        put(drawn[draw], 0, new)
+        write(found[0], 0, mean)
+        write(found[1], 0, spread / total)
+        write(found[2], 0, steep)
+        write(drawn[draw], 0, new)
     return found, first, last, drawn
 
 
@@ -199,8 +199,8 @@ def _random(keys, count):
     state, found = np.empty(4 * LANES, dtype=np.uint32), np.empty((2, count, LANES), dtype=np.float32)
     begin(keys, state)
     for one in range(count):
-        put(found[0, one], 0, uniform(state))
-        put(found[1, one], 0, exponentials.normal(uniform(state), uniform(state)))
+        write(found[0, one], 0, uniform(state))
+        write(found[1, one], 0, exponentials.normal(uniform(state), uniform(state)))
     return found
 
 
@@ -217,8 +217,8 @@ def test_random_numbers_of_a_lane_go_by_its_own_key() -> None:
     # The first four moments of a normal number, each within five of its standard errors.
     for power, moment, spread in ((1, 0.0, 1.0), (2, 1.0, 2.0), (3, 0.0, 15.0), (4, 3.0, 96.0)):
         assert abs(np.mean(normal.astype(np.float64) ** power) - moment) < 5.0 * np.sqrt(spread / normal.size), power
-    lanes = np.corrcoef(normal.T) - np.eye(LANES)
-    assert np.abs(lanes).max() < 5.0 / np.sqrt(count)
+    alike = np.corrcoef(normal.T) - np.eye(LANES)
+    assert np.abs(alike).max() < 5.0 / np.sqrt(count)
 
 
 def _chains_in(tasks: np.ndarray) -> list[int]:
@@ -339,15 +339,15 @@ def _lost_at(far, bend, share, square):
 def _gained(own, other, given):
     """``visits._traded`` for what is ``given`` [8 numbers of a trade, 8]."""
     found = np.empty(LANES, dtype=np.float32)
-    shift_j, shift_i, far_j, far_i, new_j, new_i = take(given[0], 0), take(given[1], 0), take(given[2], 0), take(given[3], 0), take(given[4], 0), take(given[5], 0)
-    put(found, 0, visits._traded(own, other, everywhere(np.float32(1.0)), shift_j, shift_i, given[6, 0], given[7, 0], far_j, far_i, new_j, new_i))
+    shift_j, shift_i, far_j, far_i, new_j, new_i = lanes.read(given[0], 0), lanes.read(given[1], 0), lanes.read(given[2], 0), lanes.read(given[3], 0), lanes.read(given[4], 0), lanes.read(given[5], 0)
+    write(found, 0, visits._traded(own, other, every(np.float32(1.0)), shift_j, shift_i, given[6, 0], given[7, 0], far_j, far_i, new_j, new_i))
     return found
 
 
 @compiled(error_model="numpy")
 def _law_in_lanes(far, node, law, close):
     found, places = np.empty(LANES, dtype=np.float32), np.empty(2 * LANES, dtype=np.float32)
-    put(found, 0, visits._law_at(take(far, 0), take(node, 0), law, close, places))
+    write(found, 0, visits._law_at(lanes.read(far, 0), lanes.read(node, 0), law, close, places))
     return found
 
 
@@ -537,7 +537,7 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
     (own,), (wanted,) = chains._by_trait, fresh._by_trait
     now_there = wanted.tables.table(0)
     np.testing.assert_array_equal(own.tables.table(0), now_there)
-    np.testing.assert_array_equal(own.links[0][2], wanted.links[0][2])
+    np.testing.assert_array_equal(own.links[0][1], wanted.links[0][1])
     assert abs(now_there[0, 1]) < 0.75 * old[0, 0]
     assert np.max(np.abs(chains.states() / (scales / CODES_PER_DOSAGE))) < 10.0
 

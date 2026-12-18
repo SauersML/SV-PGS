@@ -50,7 +50,7 @@ def constant(kind: Any, number: float) -> Any:
 
 
 @intrinsic
-def everywhere(_context, number):
+def every(_context, number):
     """The ``number`` in every lane."""
 
     def code(_context, builder, _kinds, values):
@@ -79,9 +79,9 @@ def _also_for(operation: Any, lanes: Any) -> None:
         if isinstance(a, Eight) and isinstance(b, Eight):
             return lambda a, b: lanes(a, b)
         if isinstance(a, Eight) and isinstance(b, types.Number):
-            return lambda a, b: lanes(a, everywhere(np.float32(b)))
+            return lambda a, b: lanes(a, every(np.float32(b)))
         if isinstance(a, types.Number) and isinstance(b, Eight):
-            return lambda a, b: lanes(everywhere(np.float32(a)), b)
+            return lambda a, b: lanes(every(np.float32(a)), b)
         return None
 
 
@@ -117,13 +117,13 @@ at_most = _of_two(lambda builder, a, b: builder.select(builder.fcmp_ordered("<="
 
 
 @intrinsic
-def where(_context, held, a, b):
-    """a in the lanes where ``held`` is above 0, b in the others."""
+def where(_context, a, b, then, otherwise):
+    """``then`` in the lanes where a > b, ``otherwise`` in the others."""
 
     def code(_context, builder, _kinds, values):
-        return builder.select(builder.fcmp_ordered(">", values[0], constant(NUMBERS, 0.0)), values[1], values[2])
+        return builder.select(builder.fcmp_ordered(">", values[0], values[1]), values[2], values[3])
 
-    return signature(EIGHT, EIGHT, EIGHT, EIGHT), code
+    return signature(EIGHT, EIGHT, EIGHT, EIGHT, EIGHT), code
 
 
 @intrinsic
@@ -147,7 +147,7 @@ def size_of(_context, a):
 
 
 @intrinsic
-def highest(_context, a):
+def largest(_context, a):
     """The largest of the eight."""
 
     def code(_context, builder, _kinds, values):
@@ -162,7 +162,7 @@ def _place(context: Any, builder: Any, kind: Any, array: Any, at: Any, of: Any =
 
 
 @intrinsic
-def take(_context, array, at):
+def read(_context, array, at):
     """array[at : at + 8], of a row of single precision."""
 
     def code(context, builder, kinds, values):
@@ -172,7 +172,7 @@ def take(_context, array, at):
 
 
 @intrinsic
-def put(_context, array, at, value):
+def write(_context, array, at, value):
     """array[at : at + 8] = value."""
 
     def code(context, builder, kinds, values):

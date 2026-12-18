@@ -2,7 +2,8 @@
 
     python -m benchmarks.averages.learn_on_card COHORT STORE OUT [--traits 100] [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--columns in_exon] [--yes_no]
 
-COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the traits are those of ``on_card``, or with ``--yes_no`` its yes/no traits, whose effects are on the log odds. Each trait is learned by
+COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the first trait is the cohort's measured one, and the others
+are the liabilities behind its yes/no traits, taken as measured. With ``--yes_no`` they are the yes/no traits themselves, whose effects are on the log odds. Each trait is learned by
 ``law_learning.learn``, as in a fit, all side by side: their chains are columns of the same reads (``card_fits``).
 
 OUT.npz has the numbers of all laws with their quadratic, from which a law can be made for any records with the same columns. ``r2`` is with the genetic value of the people outside the fit, beyond the
@@ -19,6 +20,7 @@ from typing import Any
 
 import numpy as np
 
+from benchmarks import simulate
 from benchmarks.averages import learn_law
 from benchmarks.averages.learn_on_genotypes import (
     Engine,
@@ -27,13 +29,44 @@ from benchmarks.averages.learn_on_genotypes import (
     opened,
     peak,
 )
-from benchmarks.averages.on_card import scores_of, traits_of
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
-from benchmarks.prior_regions import SEED
+from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of
 from sv_pgs import law_learning
+from sv_pgs.memory_broker import to_host
 from sv_pgs.side_by_side import side_by_side
+
+
+def traits_of(cohort: Path, count: int, yes_no: bool = False) -> tuple[list[str], np.ndarray, np.ndarray]:
+    """The first ``count`` traits' names, their values and their genetic values [trait][person]; with ``yes_no`` the cohort's yes/no traits alone, as zeros and ones."""
+    kept, people = np.load(cohort / "traits.npz"), np.load(cohort / "people.npz")
+    names, values, genetic = ([], [], []) if yes_no else (["quantitative"], [kept["quantitative"]], [kept["genetic"]])
+    if count > len(names):
+        (age, sex), made = people["covariates"][:, :2].T, json.loads((cohort / "summary.json").read_text())
+        for index, fact in enumerate(made["traits"][1 : count + yes_no], 1):
+            names.append(fact["name"])
+            genetic.append(kept[f"genetic_{fact['name']}"].astype(np.float64))
+            if yes_no:
+                values.append(kept[fact["name"]].astype(np.float64))
+                continue
+            values.append(simulate.liability(genetic[-1], age, sex, fact["heritability"], np.random.default_rng([made["seed"], 5, index])))
+            cases = kept[fact["name"]] == 1.0
+            if values[-1][cases].min() < values[-1][~cases].max() - 1e-5:
+                raise ValueError(f"{fact['name']}: its cases are not the people with the largest liability")
+    if len(names) != count:
+        raise ValueError(f"the cohort has {len(names)} traits, not {count}")
+    return names, np.stack(values), np.stack(genetic)
+
+
+def scores_of(cupy: Any, problem: Problem, engine: Engine, means: np.ndarray) -> np.ndarray:
+    """The scores [.][person outside the fit] of the effects' ``means`` [.][record], on the card."""
+    order = np.argsort(engine.rows)
+    effects = cupy.asarray(means, dtype=np.float32)[:, cupy.asarray(order)] / cupy.asarray(engine.scales[order], dtype=np.float32)
+    scores = cupy.zeros((len(means), problem.test.size))
+    for part, codes in codes_of(problem.store, engine.rows[order], problem.test):
+        scores += effects[:, part] @ (cupy.asarray(codes, dtype=np.float32) - np.float32(ZERO_CODE))
+    return to_host(scores)
 
 
 def main() -> None:

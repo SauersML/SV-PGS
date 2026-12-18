@@ -8,7 +8,7 @@ leaves an effect at the record that found it first. Which pair is proposed depen
 is taken by the ratio of the posterior's densities."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 from typing import NamedTuple
 
@@ -16,7 +16,7 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.eight_lanes import LANES, at_most, begin, everywhere, highest, larger, put, smaller, square_root, take, uniform, where
+from sv_pgs.lanes import LANES, at_most, begin, every, larger, largest, read, smaller, square_root, uniform, where, write
 from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm, normal
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
@@ -480,10 +480,10 @@ def _told(curve, units, law):
 @compiled(nogil=True, error_model="numpy")
 def _own_pull(j, products, root, load, moved, way):
     """``_pull`` for eight chains, whose ``products`` have the members' signs."""
-    along = everywhere(np.float32(0.0))
+    along = every(np.float32(0.0))
     for c in range(way.shape[0] // LANES):
-        along = along + load[j, c] * take(way, LANES * c)
-    return take(products, LANES * j) - root[j] * (take(moved, LANES * j) - along)
+        along = along + load[j, c] * read(way, LANES * c)
+    return read(products, LANES * j) - root[j] * (read(moved, LANES * j) - along)
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -494,9 +494,9 @@ def _own_step(j, step, root, table, load, moved, way, row):
     for i in range(row.shape[0]):
         row[i] = np.float32(table[j, i])
     for i in range(row.shape[0]):
-        put(moved, LANES * i, take(moved, LANES * i) + by * row[i])
+        write(moved, LANES * i, read(moved, LANES * i) + by * row[i])
     for c in range(way.shape[0] // LANES):
-        put(way, LANES * c, take(way, LANES * c) + size * load[j, c])
+        write(way, LANES * c, read(way, LANES * c) + size * load[j, c])
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -504,7 +504,7 @@ def _reached(line, mass, first, last, shift, pull, bend, share, scale, base, hei
     """The log weights of the points from ``first`` to ``last`` go into ``heights``: the likelihood there against that of no effect, the ``base``, and the law's mass. The largest so far."""
     for p in range(first, last):
         height = line[p] * pull - scale * _lost_over(bend * (line[p] + shift), share) - base + mass[p]
-        put(heights, LANES * p, height)
+        write(heights, LANES * p, height)
         most = larger(most, height)
     return most
 
@@ -516,43 +516,43 @@ def _weigh_own(line, mass, whole, close, here, less, shift, tight, centre, narro
 
     The points are taken in blocks, from no effect and the likelihood's peaks outwards. Beyond them the likelihood only falls: where it, times all of the law's mass, is ``_NOTHING`` beside the largest weight, nothing
     further out counts. The first block has the points next to all of them and eight more on either side, which nearly every visit needs."""
-    one, half, middle, none = np.float32(1.0), np.float32(0.5), line.shape[0] // 2, everywhere(np.float32(0.0))
+    one, half, middle, none = np.float32(1.0), np.float32(0.5), line.shape[0] // 2, every(np.float32(0.0))
     pull, bend, share, scale = here[0] * less, here[1] * less, here[2], here[3]
     growing = growth(smaller(bend * shift, WIDEST))
     chance = one + share * growing
     steep, bent = pull - here[4] * less * growing / chance, here[5] * less * less * (one + growing) / (chance * chance)
-    most, first, last = everywhere(np.float32(-np.inf)), middle, middle
+    most, first, last = every(np.float32(-np.inf)), middle, middle
     for node in range(close.shape[1]):
         sharp = one / (one + close[1, node] * bent)
         at = close[1, node] * sharp * steep
         height = close[0, node] + half * steep * at
-        put(tight, LANES * node, sharp)
-        put(centre, LANES * node, at)
-        put(narrow, LANES * node, height)
+        write(tight, LANES * node, sharp)
+        write(centre, LANES * node, at)
+        write(narrow, LANES * node, height)
         most = larger(most, height)
     if middle:
         end, away = line.shape[0], here[9] / less - shift
-        right, left = highest(away), highest(none - away)
+        right, left = largest(away), largest(none - away)
         high = middle + np.searchsorted(line[middle:], right) if right > 0.0 else middle
         low = middle - np.searchsorted(line[middle:], left) if left > 0.0 else middle
         first, last = max(min(max(low, 0) // LANES * LANES, middle - LANES) - LANES, 0), min(min(high, end - 1) // LANES * LANES + 2 * LANES, end)
         base = none - scale * _lost_over(bend * shift, share)
         most = _reached(line, mass, first, last, shift, pull, bend, share, scale, base, heights, most)
-        while last < end and highest(take(heights, LANES * (last - 1)) - most) - mass[last - 1] + whole > _NOTHING:
+        while last < end and largest(read(heights, LANES * (last - 1)) - most) - mass[last - 1] + whole > _NOTHING:
             most = _reached(line, mass, last, last + LANES, shift, pull, bend, share, scale, base, heights, most)
             last += LANES
-        while first > 0 and highest(take(heights, LANES * first) - most) - mass[first] + whole > _NOTHING:
+        while first > 0 and largest(read(heights, LANES * first) - most) - mass[first] + whole > _NOTHING:
             most = _reached(line, mass, first - LANES, first, shift, pull, bend, share, scale, base, heights, most)
             first -= LANES
     total = mean = none
     for node in range(close.shape[1]):
-        weight = exponential(take(narrow, LANES * node) - most) * square_root(take(tight, LANES * node))
-        total, mean = total + weight, mean + weight * take(centre, LANES * node)
-        put(narrow, LANES * node, total)
+        weight = exponential(read(narrow, LANES * node) - most) * square_root(read(tight, LANES * node))
+        total, mean = total + weight, mean + weight * read(centre, LANES * node)
+        write(narrow, LANES * node, total)
     for p in range(first, last):
-        weight = exponential(take(heights, LANES * p) - most)
+        weight = exponential(read(heights, LANES * p) - most)
         total, mean = total + weight, mean + weight * line[p]
-        put(heights, LANES * p, total)
+        write(heights, LANES * p, total)
     return first, last, total, mean / total, steep
 
 
@@ -563,37 +563,37 @@ def _own_draw(line, close, first, last, total, mean, tight, centre, narrow, heig
     A node or point is taken where the sum of the weights first goes beyond a uniform number's part of all. So one whose weight rounding hides in the sum is never taken; and as a number of single precision times one
     below 1 is always less than itself, there is always one."""
     nodes, target = close.shape[1], uniform(state) * total
-    spread = before = place = everywhere(np.float32(0.0))
+    spread = before = place = every(np.float32(0.0))
     for node in range(nodes):
-        reached, away = take(narrow, LANES * node), take(centre, LANES * node) - mean
+        reached, away = read(narrow, LANES * node), read(centre, LANES * node) - mean
         weight, before = reached - before, reached
-        spread, place = spread + weight * (away * away + close[1, node] * take(tight, LANES * node)), place + at_most(reached, target)
-        put(narrow, LANES * node, weight)
+        spread, place = spread + weight * (away * away + close[1, node] * read(tight, LANES * node)), place + at_most(reached, target)
+        write(narrow, LANES * node, weight)
     for p in range(first, last):
-        reached, away = take(heights, LANES * p), line[p] - mean
+        reached, away = read(heights, LANES * p), line[p] - mean
         weight, before = reached - before, reached
         spread, place = spread + weight * (away * away), place + at_most(reached, target)
-        put(heights, LANES * p, weight)
-    put(places, 0, place)
-    put(places, LANES, normal(uniform(state), uniform(state)))
+        write(heights, LANES * p, weight)
+    write(places, 0, place)
+    write(places, LANES, normal(uniform(state), uniform(state)))
     for lane in range(LANES):
         at = np.int64(places[lane])
         if at < nodes:
             places[LANES + lane] = centre[LANES * at + lane] + np.sqrt(close[1, at] * tight[LANES * at + lane]) * places[LANES + lane]
         else:
             places[lane], places[LANES + lane] = np.float32(-1.0), line[first + at - nodes]
-    return spread, take(places, LANES)
+    return spread, read(places, LANES)
 
 
 @compiled(nogil=True, error_model="numpy")
 def _own_slope(rates, stretches, slopes, first, last, tight, centre, steep, narrow, heights):
     """How the log evidence changes with one of the law's numbers, times the sum of all weights: by the ``rates`` and ``stretches`` of the narrow nodes, and the ``slopes`` of the points' masses."""
-    one, half, found = np.float32(1.0), np.float32(0.5), everywhere(np.float32(0.0))
+    one, half, found = np.float32(1.0), np.float32(0.5), every(np.float32(0.0))
     for node in range(rates.shape[0]):
-        leaning = take(tight, LANES * node) * (one + steep * take(centre, LANES * node)) - one
-        found = found + take(narrow, LANES * node) * (rates[node] + half * stretches[node] * leaning)
+        leaning = read(tight, LANES * node) * (one + steep * read(centre, LANES * node)) - one
+        found = found + read(narrow, LANES * node) * (rates[node] + half * stretches[node] * leaning)
     for p in range(first, last):
-        found = found + take(heights, LANES * p) * slopes[p]
+        found = found + read(heights, LANES * p) * slopes[p]
     return found
 
 
@@ -601,24 +601,24 @@ def _own_slope(rates, stretches, slopes, first, last, tight, centre, steep, narr
 def _law_at(far, node, law, close, places):
     """The log density of a member's ``law`` [``_OF_LAW``, nodes], with 1 over the variances, at the effects ``far``, each under its ``node`` or, below 0, under all wide ones together. ``places`` [2, 8] is
     filled here."""
-    half, none = np.float32(0.5) * far * far, everywhere(np.float32(0.0))
-    put(places, 0, node)
+    half, none = np.float32(0.5) * far * far, every(np.float32(0.0))
+    write(places, 0, node)
     wide = False
     for lane in range(LANES):
         m = np.int64(places[lane])
         wide |= m < 0
         places[lane], places[LANES + lane] = (law[2, m], law[1, m]) if m >= 0 else (np.float32(0.0), np.float32(0.0))
-    narrow = take(places, 0) - half * take(places, LANES)
+    narrow = read(places, 0) - half * read(places, LANES)
     if not wide:
         return narrow
-    most, total = everywhere(np.float32(-np.inf)), none
+    most, total = every(np.float32(-np.inf)), none
     for m in range(law.shape[1]):
         if close[0, m] == -np.inf:
             most = larger(most, law[2, m] - half * law[1, m])
     for m in range(law.shape[1]):
         if close[0, m] == -np.inf:
             total = total + exponential(law[2, m] - half * law[1, m] - most)
-    return where(at_most(none, node), narrow, most + logarithm(total - np.float32(1.0)))
+    return where(none, node, most + logarithm(total - np.float32(1.0)), narrow)
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -639,12 +639,12 @@ def _trade_own(products, table, load, linked, partners, of_member, law, close, r
     """``_trade`` for eight chains of a yes/no trait, which all propose the same two members, but each has its own effects there and decides for itself. The densities are those of the effects under their narrow nodes,
     or under all wide ones together. Two effects stay where they are if both lie under narrow nodes, where a trade moves nothing that a visit doesn't, or if one's node is narrow for one of the two members and not
     for the other. The same goes for the way back."""
-    none = everywhere(np.float32(0.0))
+    none = every(np.float32(0.0))
     for _proposal in range(linked.shape[0]):
-        put(places, 0, uniform(state))
+        write(places, 0, uniform(state))
         j = linked[np.int64(places[0] * np.float32(linked.shape[0]))]
         i, accepting = _partner(partners[j], np.int64(places[1] * np.float32(_partner_count(partners[j])))), logarithm(none - uniform(state))
-        a, b, may = take(node, LANES * j), take(node, LANES * i), False
+        a, b, may = read(node, LANES * j), read(node, LANES * i), False
         for lane in range(LANES):
             of_j, of_i = np.int64(node[LANES * j + lane]), np.int64(node[LANES * i + lane])
             free = (of_j < 0 or of_i < 0) and (of_j < 0 or close[i, 0, of_j] > -np.inf) and (of_i < 0 or close[j, 0, of_i] > -np.inf)
@@ -652,10 +652,10 @@ def _trade_own(products, table, load, linked, partners, of_member, law, close, r
             may |= free
         if not may:
             continue
-        free, own, other = take(places, 0), of_member[j], of_member[i]
+        free, own, other = read(places, 0), of_member[j], of_member[i]
         link = root[i] * root[j] * (np.float32(table[j, i]) * _UNIT - _along(load[j], load[i, : way.shape[0] // LANES]))
         sign, link_j, link_i = np.float32(1.0 if link > 0.0 else -1.0), np.float32(link * own[8] / other[7]), np.float32(link * other[8] / own[7])
-        held_j, held_i = take(effect, LANES * j), take(effect, LANES * i)
+        held_j, held_i = read(effect, LANES * j), read(effect, LANES * i)
         to_j, to_i = sign * held_i, sign * held_j
         far_j, far_i, new_j, new_i = held_j * own[7] / less, held_i * other[7] / less, to_j * own[7] / less, to_i * other[7] / less
         shift_j = (own[6] - _own_pull(j, products, root, load, moved, way) * own[8]) / less - far_j - link_j * far_i
@@ -664,12 +664,12 @@ def _trade_own(products, table, load, linked, partners, of_member, law, close, r
         change = change + _law_at(new_j, b, law[j], close[j], places) + _law_at(new_i, a, law[i], close[i], places)
         change = change - _law_at(far_j, a, law[j], close[j], places) - _law_at(far_i, b, law[i], close[i], places)
         taken = at_most(accepting, change) * free
-        if highest(taken) > 0.0:
-            to_j, to_i = where(taken, to_j, held_j), where(taken, to_i, held_i)
-            put(effect, LANES * j, to_j)
-            put(effect, LANES * i, to_i)
-            put(node, LANES * j, where(taken, b, a))
-            put(node, LANES * i, where(taken, a, b))
+        if largest(taken) > 0.0:
+            to_j, to_i = where(taken, none, to_j, held_j), where(taken, none, to_i, held_i)
+            write(effect, LANES * j, to_j)
+            write(effect, LANES * i, to_i)
+            write(node, LANES * j, where(taken, none, b, a))
+            write(node, LANES * i, where(taken, none, a, b))
             _own_step(j, to_j - held_j, root, table, load, moved, way, row)
             _own_step(i, to_i - held_i, root, table, load, moved, way, row)
 
@@ -696,27 +696,27 @@ def _own_passes(chains, products, record, signs, table, load, lanes, linked, par
     begin(key, state)
     tight, centre, narrow, heights = np.empty(nodes * LANES, dtype=single), np.empty(nodes * LANES, dtype=single), np.empty(nodes * LANES, dtype=single), np.empty(longest * LANES, dtype=single)
     places, sums, root_here = np.empty(2 * LANES, dtype=single), np.zeros((members, found.shape[1] * LANES), dtype=single), root.astype(single)
-    single_rates, single_stretches, less = rates.astype(single), stretches.astype(single), take(each, 0)
+    single_rates, single_stretches, less = rates.astype(single), stretches.astype(single), read(each, 0)
     for turn in range(before + passes):
         for j in range(members):
-            here, there, was = of_member[j], slice(starts[j], starts[j + 1]), take(held, LANES * j)
+            here, there, was = of_member[j], slice(starts[j], starts[j + 1]), read(held, LANES * j)
             at, reach = _own_pull(j, own_products, root_here, load, moved, way), (starts[j + 1] - starts[j]) // 2
-            shift = (here[6] - at * here[8] - was * here[7]) / less if squares[j] > 0.0 else everywhere(single(0.0))
+            shift = (here[6] - at * here[8] - was * here[7]) / less if squares[j] > 0.0 else every(single(0.0))
             line = own.line[middle - reach : middle + reach]
             first, last, total, mean, steep = _weigh_own(line, own.mass[there], own.whole[row, j], close[j], here, less, shift, tight, centre, narrow, heights)
             spread, new = _own_draw(line, close[j], first, last, total, mean, tight, centre, narrow, heights, state, places)
-            put(node, LANES * j, take(places, 0))
+            write(node, LANES * j, read(places, 0))
             if turn >= before:
                 own_sums = sums[j]
-                put(own_sums, 0, take(own_sums, 0) + mean)
-                put(own_sums, LANES, take(own_sums, LANES) + mean * mean)
-                put(own_sums, 2 * LANES, take(own_sums, 2 * LANES) + spread / total)
-                put(own_sums, 3 * LANES, take(own_sums, 3 * LANES) + at + single(squares[j]) * was)
+                write(own_sums, 0, read(own_sums, 0) + mean)
+                write(own_sums, LANES, read(own_sums, LANES) + mean * mean)
+                write(own_sums, 2 * LANES, read(own_sums, 2 * LANES) + spread / total)
+                write(own_sums, 3 * LANES, read(own_sums, 3 * LANES) + at + single(squares[j]) * was)
                 for number in range(numbers):
                     slope, at_sum = _own_slope(single_rates[number], single_stretches[number], own.slopes[number, there], first, last, tight, centre, steep, narrow, heights), (summed + number) * LANES
-                    put(own_sums, at_sum, take(own_sums, at_sum) + slope / total)
+                    write(own_sums, at_sum, read(own_sums, at_sum) + slope / total)
             new = new * less / here[7]
-            put(held, LANES * j, new)
+            write(held, LANES * j, new)
             _own_step(j, new - was, root_here, table, load, moved, way, whole_row)
         _trade_own(own_products, table, load, linked, partners, of_member, law, close, root_here, less, held, node, moved, way, whole_row, state, places)
     for lane in range(LANES):
@@ -793,22 +793,23 @@ def draw(tasks, products, record, signs, tables, among, loads, lanes, left, link
                 steps[k, j] = np.float64(mine[j]) - steps[k, j]
 
 
-@compiled(nogil=True)
-def _mark(table, least, partners):
-    """Sets bit i of row j of ``partners`` [members, words] where the ``table`` links the two."""
-    for j in range(table.shape[0]):
+@compiled(parallel=True, nogil=True)
+def _link(table, load, per_left, least, partners):
+    """``links``' marks: bit i of row j of ``partners`` [members, words] where the correlation of the two beside the covariates, rounded as a card keeps it, is more than ``least`` of ``_UNIT``."""
+    for j in numba.prange(table.shape[0]):
         for i in range(table.shape[0]):
-            if i != j and abs(np.int64(table[j, i])) > least:
+            along = 0.0
+            for direction in range(load.shape[1]):
+                along += load[j, direction] * load[i, direction]
+            beside = (table[j, i] * _UNIT - along) * per_left[j] * per_left[i]
+            if i != j and abs(np.rint(min(max(beside, -1.0), 1.0) / _UNIT)) > least:
                 partners[j, i // WORD] |= np.uint64(1) << np.uint64(i % WORD)
 
 
-def links(tables: Iterable[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Who may trade places in a piece, by each of its ``tables`` of correlations: the members that have a partner, one table's after the other's, where each table's begin,
-    and each member's partners [tables, members, words], bit i for member i. A row takes the same whoever is linked, so a fit knows it before it has a table; one for a longer
-    stretch than the piece would only have more words."""
-    linked, partners = list[np.ndarray](), list[np.ndarray]()
-    for table in tables:
-        partners.append(np.zeros((table.shape[0], -(-table.shape[0] // WORD)), dtype=np.uint64))
-        _mark(table, int(LINKED / _UNIT), partners[-1])
-        linked.append(np.flatnonzero(partners[-1].any(axis=1)))
-    return np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.stack(partners)
+def links(table: np.ndarray, load: np.ndarray, left: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Who may trade places in a piece, by its ``table`` of correlations without what the covariates explain of each, which follows from the members' ``load`` along them and what is ``left`` of the
+    members: those that have a partner, and each member's partners [members, words], bit i for member i. Of whom nothing is left is linked to nobody. A row takes the same whoever is linked, so a fit
+    knows it before it has a table; one for a longer stretch than the piece would only have more words."""
+    partners = np.zeros((table.shape[0], -(-table.shape[0] // WORD)), dtype=np.uint64)
+    launch(_link, table, load.astype(np.float64), np.where(left > _UNIT, 1.0 / np.sqrt(left), 0.0), int(LINKED / _UNIT), partners)
+    return np.flatnonzero(partners.any(axis=1)), partners
