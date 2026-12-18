@@ -81,7 +81,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('gatksv_store_rows.py', 'PHRED_SCALE'): ('definitional', frozenset({10.0}), 'the phred scale of a genotype quality: Q = -10 log10 P(miscall) (Ewing and Green 1998, Genome Res 8:186)'),
     ('direct_sv.py', '_MERGED_COPIES'): ('derived', frozenset({3}), "byte accounting of a merged code block: the imputed rows read, the direct rows read and the block itself, one byte per entry each"),
     ('effects.py', 'LENGTH_DECADE'): ('definitional', frozenset({10}), 'decades of SV length from the 50 bp SV definition: the effects summary display bins, never a fit input'),
-    ('held_out.py', 'BOOTSTRAP_RESAMPLES'): ('spec', frozenset({2000}), 'Efron and Tibshirani, An Introduction to the Bootstrap (1993), section 19.3: 1,000 to 2,000 resamples for a percentile interval'),
     ('effects.py', 'CONFIDENCE_LEVEL'): ('definitional', frozenset({0.95}), 'the two-sided 95% interval every reported interval is'),
     ('effects.py', 'JACKKNIFE_BLOCKS'): ('spec', frozenset({200}), "LD score regression's 200-block jackknife (Bulik-Sullivan et al. 2015, Nat Genet 47:291)"),
     ('effects.py', 'FREQUENCY_EDGES'): ('definitional', frozenset({0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2}), 'minor allele frequency display bins of the effects summary at 1-2-5 steps per decade up to 0.5, never a fit input'),

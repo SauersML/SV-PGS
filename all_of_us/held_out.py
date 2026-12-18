@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import logging
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence, TypeAlias
+from typing import Any, Mapping, Sequence, TypeAlias
 
 import numpy as np
 from scipy import stats
@@ -13,7 +13,7 @@ from scipy import stats
 from all_of_us import held_out_comparison
 from all_of_us.config import ARMS
 from all_of_us.effects import CONFIDENCE_LEVEL, with_interval
-from all_of_us.held_out_comparison import residualized
+from all_of_us.held_out_comparison import Measured, covariance, partial_r2s, residualized, weighted_sum
 from all_of_us.output_tables import (
     HETEROGENEITY,
     META_ANALYSIS,
@@ -123,9 +123,6 @@ def evaluated_counts(selected: Sequence[I64Array], targets: F64Array, binary: bo
     return sum(rows.shape[0] for rows in selected), int(sum(targets[rows].sum() for rows in selected)) if binary else None
 
 
-BOOTSTRAP_RESAMPLES = 2000
-"""The resamples behind every held-out partial r^2 interval and paired difference (``partial_r2_tables``): Efron and
-Tibshirani's 1,000 to 2,000 for a percentile interval (An Introduction to the Bootstrap, 1993, section 19.3)."""
 STACKING_SPLITS = 5
 """The parts a held-out fold's families are dealt into for a stacked score (``stacked_scores``): each part's weights are
 fitted on the other four, so every weight trains on 80% of the fold's held-out people and never on the person it
@@ -204,16 +201,8 @@ class _ReadCell:
     folds: Sequence[I64Array]
 
 
-@dataclass(frozen=True, slots=True)
-class _Resampled:
-    """A named estimate and its value on each resample, NaN on one that has none."""
-
-    name: str
-    estimate: float
-    values: F64Array
-
-
-_Keyed: TypeAlias = list[tuple[tuple[str, ...], _Resampled]]
+_Keyed: TypeAlias = list[tuple[tuple[str, ...], tuple[str, Measured]]]
+"""Named estimates, each under what it is of."""
 
 
 def _read_cells(trait: HeldOutTrait, folds: I64Array, ancestry: Sequence[str]) -> list[_ReadCell]:
@@ -234,71 +223,24 @@ def _read_cells(trait: HeldOutTrait, folds: I64Array, ancestry: Sequence[str]) -
     return read
 
 
-def _resampled_partial_r2(
-    trait: HeldOutTrait, methods: Sequence[str], cells: Sequence[_ReadCell], clusters: I64Array, cluster_folds: I64Array, seed: int,
-    resamples: int, chunk: int,
-) -> list[tuple[F64Array, F64Array]]:
-    """Each cell's partial r^2 of every method [methods] and its value on every resample [resamples, methods]: each
-    fold's, read with that fold's covariates, weighted by the fold's rows. The resamples are those of
-    ``cluster_bootstrap_counts``, ``chunk`` at a time."""
+def _partial_r2s(trait: HeldOutTrait, methods: Sequence[str], cell: _ReadCell, families: I64Array) -> dict[str, Measured]:
+    """Each method's partial r^2 in ``cell``: each fold's, read with that fold's covariates, weighted by the fold's rows."""
     scores = np.vstack([np.asarray(trait.scores[method], dtype=np.float64) for method in methods])
-
-    def weighted(weights: Callable[[I64Array], F64Array], selected: Sequence[I64Array]) -> F64Array:
-        total, mass = 0.0, 0.0
-        for rows in selected:
-            fold_weights = weights(rows)
-            total = total + fold_weights.sum(axis=1)[:, None] * held_out_comparison.weighted_partial_r2(
-                fold_weights, trait.covariates[rows], trait.targets[rows], scores[:, rows]
-            )
-            mass = mass + fold_weights.sum(axis=1)[:, None]
-        # A resample that draws none of a small cell's families has no partial r^2 there (NaN).
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.asarray(total / mass)
-
-    points = [weighted(lambda rows: np.ones((1, rows.shape[0])), cell.folds)[0] for cell in cells]
-    resampled = [np.empty((resamples, len(methods))) for _cell in cells]
-    generator = np.random.default_rng(seed)
-    for start in range(0, resamples, chunk):
-        counts = held_out_comparison.cluster_bootstrap_counts(cluster_folds, min(chunk, resamples - start), generator)
-        for cell, values in zip(cells, resampled):
-            values[start : start + counts.shape[0]] = weighted(lambda rows: counts[:, clusters[rows]], cell.folds)
-    return list(zip(points, resampled))
+    counts = np.array([rows.shape[0] for rows in cell.folds], dtype=np.float64)
+    folds = [partial_r2s(trait.targets[rows], scores[:, rows], trait.covariates[rows], families[rows]) for rows in cell.folds]
+    return {method: weighted_sum(found, counts / counts.sum()) for method, found in zip(methods, zip(*folds))}
 
 
-def _spread(values: F64Array) -> tuple[F64Array, float, float, float]:
-    """The finite ones of an estimate's resampled ``values``, their standard deviation and the ends of their
-    CONFIDENCE_LEVEL interval, NaN where too few are finite."""
-    finite = values[np.isfinite(values)]
-    deviation = float(np.std(finite, ddof=1)) if finite.shape[0] > 1 else float("nan")
-    low, high = np.quantile(finite, [(1.0 - CONFIDENCE_LEVEL) / 2.0, (1.0 + CONFIDENCE_LEVEL) / 2.0]) if finite.shape[0] else (np.nan, np.nan)
-    return finite, deviation, low, high
-
-
-def _difference_row(
-    keys: Sequence[str], counts: tuple[str, str], difference: _Resampled, baseline: float, baseline_resampled: F64Array, single_fold: bool
-) -> tuple[tuple[Any, ...], bool]:
-    """PAIRED_DIFFERENCES' row of ``difference`` from a ``baseline``'s partial r^2, and whether it holds a test, which only
-    a ``single_fold``'s does."""
-    finite, standard_error, low, high = _spread(difference.values)
-    count = finite.shape[0]
-    z_score = held_out_comparison.comparison_from_estimate(difference.estimate, standard_error).z_score
-    bootstrap_p = min(1.0, 2.0 * min(np.sum(finite <= 0.0) + 1, np.sum(finite >= 0.0) + 1) / (count + 1)) if count else np.nan
-    with np.errstate(divide="ignore", invalid="ignore"):
-        relative = (np.divide(difference.estimate, baseline), *_spread(difference.values / baseline_resampled)[2:])
-    test = (z_score, 2.0 * stats.norm.sf(abs(z_score)), bootstrap_p) if single_fold else ("", "", "")
-    row = PAIRED_DIFFERENCES.row(*keys, *counts, difference.estimate, standard_error, low, high, *test, *relative, count, PARTIAL_R2_INFERENCE[single_fold])
-    return row, single_fold and bool(np.isfinite(z_score)) and standard_error > 0.0
-
-
-def _combined(entries: Sequence[_Resampled]) -> tuple[held_out_comparison.MetaAnalysis, F64Array] | None:
-    """The meta-analysis of ``entries`` and their covariance over the resamples every one of them has, or None with fewer
-    than two entries or resamples."""
-    resampled = np.vstack([entry.values for entry in entries])
-    complete = resampled[:, np.all(np.isfinite(resampled), axis=0)]
-    if len(entries) < 2 or complete.shape[1] < 2:
-        return None
-    covariance = np.atleast_2d(np.cov(complete))
-    return held_out_comparison.meta_analysis(np.array([entry.estimate for entry in entries]), covariance), covariance
+def _difference_row(keys: Sequence[str], counts: tuple[str, str], candidate: Measured, baseline: Measured, single_fold: bool) -> tuple[tuple[Any, ...], Measured | None]:
+    """PAIRED_DIFFERENCES' row of a ``candidate`` and a ``baseline``, and their difference where the row holds a test, which only a
+    ``single_fold``'s does."""
+    difference = weighted_sum((candidate, baseline), (1.0, -1.0))
+    estimate, standard_error, *ends = with_interval(difference.estimate, difference.standard_error)
+    z_score = held_out_comparison.comparison_from_estimate(estimate, standard_error).z_score
+    test = (z_score, 2.0 * stats.norm.sf(abs(z_score))) if single_fold else ("", "")
+    relative = held_out_comparison.relative_gain(candidate, baseline, CONFIDENCE_LEVEL)
+    row = PAIRED_DIFFERENCES.row(*keys, *counts, estimate, standard_error, *ends, *test, *relative, PARTIAL_R2_INFERENCE[single_fold])
+    return row, difference if single_fold and np.isfinite(z_score) and standard_error > 0.0 else None
 
 
 def _complete_methods(trait: HeldOutTrait, cells: Sequence[_ReadCell]) -> list[str]:
@@ -311,13 +253,10 @@ def _complete_methods(trait: HeldOutTrait, cells: Sequence[_ReadCell]) -> list[s
     return methods
 
 
-def _partial_r2_rows(
-    trait: HeldOutTrait, methods: Sequence[str], cells: Sequence[_ReadCell], estimates: Iterable[tuple[F64Array, F64Array]]
-) -> tuple[Rows, Rows, _Keyed]:
-    """One trait's rows of PARTIAL_R2 and of PAIRED_DIFFERENCES, and its tested differences by (candidate, baseline, cell, level).
-    ``estimates`` are ``_resampled_partial_r2``'s for the cells that are read."""
+def _partial_r2_rows(trait: HeldOutTrait, methods: Sequence[str], cells: Sequence[_ReadCell], families: I64Array) -> tuple[Rows, Rows, _Keyed]:
+    """One trait's rows of PARTIAL_R2 and of PAIRED_DIFFERENCES, and its tested differences by (candidate, baseline, cell, level)."""
     partial, paired, tested = [], [], []
-    pairs, read = method_pairs(methods), iter(estimates)
+    pairs = method_pairs(methods)
     for cell in cells:
         place = (cell.cell, cell.level)
         if not cell.folds:
@@ -325,66 +264,55 @@ def _partial_r2_rows(
             paired += [PAIRED_DIFFERENCES.row(trait.name, *pair, *place, *cell.counts) for pair in pairs]
             continue
         single = len(cell.folds) == 1
-        point, resampled = next(read)
-        for index, method in enumerate(methods):
-            finite, *spread = _spread(resampled[:, index])
-            partial.append(PARTIAL_R2.row(trait.name, method, *place, *cell.counts, point[index], *spread, finite.shape[0], PARTIAL_R2_INFERENCE[single]))
-        for pair in pairs:
-            first, second = map(methods.index, pair)
-            difference = _Resampled(trait.name, float(point[first] - point[second]), resampled[:, first] - resampled[:, second])
-            row, holds_test = _difference_row((trait.name, *pair, *place), cell.counts, difference, point[second], resampled[:, second], single)
+        found = _partial_r2s(trait, methods, cell, families)
+        for method, one in found.items():
+            ends = held_out_comparison.partial_r2_interval(one, CONFIDENCE_LEVEL)
+            partial.append(PARTIAL_R2.row(trait.name, method, *place, *cell.counts, one.estimate, one.standard_error, *ends, PARTIAL_R2_INFERENCE[single]))
+        for candidate, baseline in pairs:
+            row, difference = _difference_row((trait.name, candidate, baseline, *place), cell.counts, found[candidate], found[baseline], single)
             paired.append(row)
-            if holds_test:
-                tested.append(((*pair, *place), difference))
+            if difference is not None:
+                tested.append(((candidate, baseline, *place), (trait.name, difference)))
     return partial, paired, tested
 
 
-def _across_traits(key: Sequence[str], entries: Sequence[_Resampled]) -> tuple[Rows, Rows, _Resampled | None]:
+def _across_traits(key: Sequence[str], entries: Mapping[str, Measured]) -> tuple[Rows, Rows, Measured | None]:
     """The rows of META_ANALYSIS and of TRAIT_COVARIANCE for the traits' ``entries`` of one (candidate, baseline, cell, level), and
-    their fixed effect, named by the level, None where it has none."""
-    found = _combined(entries)
-    if found is None:
+    their fixed effect, None where it has none."""
+    if len(entries) < 2:
         return [], [], None
-    result, covariance = found
-    names = [entry.name for entry in entries]
+    names, differences = list(entries), list(entries.values())
+    between = covariance(differences)
+    result = held_out_comparison.meta_analysis(np.array([difference.estimate for difference in differences]), between)
     meta = [
         META_ANALYSIS.row(
             *key, model, ";".join(names), *with_interval(effect.estimate, effect.standard_error), effect.z_score, 2.0 * stats.norm.sf(abs(effect.z_score)),
-            result.heterogeneity_q, result.heterogeneity_p, result.i_squared, tau_squared, result.positive, "joint_bootstrap",
+            result.heterogeneity_q, result.heterogeneity_p, result.i_squared, tau_squared, result.positive,
         )
         for model, effect, tau_squared in (("fixed", result.fixed, ""), ("random", result.random, result.tau_squared))
     ]
     pairs = [
-        TRAIT_COVARIANCE.row(*key, names[first], names[second], covariance[first, second])
+        TRAIT_COVARIANCE.row(*key, names[first], names[second], between[first, second])
         for first in range(len(names)) for second in range(first, len(names))
     ]
     if not np.isfinite(result.fixed.estimate):
         return meta, pairs, None
-    precision = np.linalg.pinv(covariance, hermitian=True)
-    weights = precision.sum(axis=1) / precision.sum()
-    return meta, pairs, _Resampled(key[-1], result.fixed.estimate, weights @ np.vstack([entry.values for entry in entries]))
+    precision = np.linalg.pinv(between, hermitian=True).sum(axis=1)
+    return meta, pairs, weighted_sum(differences, precision / precision.sum())
 
 
-def _by_key(entries: _Keyed) -> dict[tuple[str, ...], list[_Resampled]]:
-    grouped: dict[tuple[str, ...], list[_Resampled]] = {}
-    for key, entry in entries:
-        grouped.setdefault(key, []).append(entry)
+def _by_key(entries: _Keyed) -> dict[tuple[str, ...], dict[str, Measured]]:
+    grouped: dict[tuple[str, ...], dict[str, Measured]] = {}
+    for key, (name, one) in entries:
+        grouped.setdefault(key, {})[name] = one
     return grouped
 
 
-def partial_r2_tables(
-    traits: Sequence[HeldOutTrait], families: I64Array, folds: I64Array, ancestry: Sequence[str], seed: int, resamples: int, working_bytes: int,
-) -> tuple[dict[str, Rows], list[str]]:
+def partial_r2_tables(traits: Sequence[HeldOutTrait], families: I64Array, folds: I64Array, ancestry: Sequence[str]) -> tuple[dict[str, Rows], list[str]]:
     """The rows of PARTIAL_R2, PAIRED_DIFFERENCES, META_ANALYSIS, TRAIT_COVARIANCE and HETEROGENEITY by file name, and each
-    "trait: method" left out because the baseline has no score for a held-out row its cells read. Every method and trait is read
-    on the same bootstrap resamples of each fold's families, so differences keep the methods' correlation and the meta-analysis
-    the traits'. The fitted models are fixed: across several folds an interval is descriptive, with no z or p."""
-    # The resampled clusters: a fold's members of one family (the kinship folds keep a family in one fold, so these are
-    # the families), each in its fold's stratum.
-    span = int(families.max(initial=0)) + 1
-    keys, clusters = np.unique(np.asarray(folds, dtype=np.int64) * span + families, return_inverse=True)
-    cluster_folds = keys // span
-    chunk = max(1, min(resamples, working_bytes // (np.dtype(np.float64).itemsize * (cluster_folds.shape[0] + 2 * families.shape[0]))))
+    "trait: method" left out because the baseline has no score for a held-out row its cells read. Every error is the sum of what each
+    family adds to it (``Measured``), so a difference keeps the methods' correlation and the meta-analysis the traits'. The fitted
+    models are fixed: across several folds an interval is descriptive, with no z or p."""
     tables: dict[str, Rows] = {table.name: [] for table in (PARTIAL_R2, PAIRED_DIFFERENCES, META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY)}
     incomplete: list[str] = []
     tested: _Keyed = []
@@ -393,25 +321,24 @@ def partial_r2_tables(
         cells = _read_cells(trait, folds, ancestry)
         methods = _complete_methods(trait, cells)
         incomplete += [f"{trait.name}: {method}" for method in trait.scores if method not in methods]
-        estimates = _resampled_partial_r2(trait, methods, [cell for cell in cells if cell.folds], clusters, cluster_folds, seed, resamples, chunk)
-        partial, paired, differences = _partial_r2_rows(trait, methods, cells, estimates)
+        partial, paired, differences = _partial_r2_rows(trait, methods, cells, families)
         tables[PARTIAL_R2.name] += partial
         tables[PAIRED_DIFFERENCES.name] += paired
         tested += differences
-        levels += [((trait.name, *key[:-1]), replace(difference, name=key[-1])) for key, difference in differences]
+        levels += [((trait.name, *key[:-1]), (key[-1], difference)) for key, (_name, difference) in differences]
     for key, entries in _by_key(tested).items():
-        meta, covariance, fixed = _across_traits(key, entries)
+        meta, pairs, fixed = _across_traits(key, entries)
         tables[META_ANALYSIS.name] += meta
-        tables[TRAIT_COVARIANCE.name] += covariance
+        tables[TRAIT_COVARIANCE.name] += pairs
         if fixed is not None:
-            levels.append((("combined", *key[:-1]), fixed))
+            levels.append((("combined", *key[:-1]), (key[-1], fixed)))
     # A grouping's levels against each other, for each trait and for the traits' fixed effect; the cell "all" has one level.
     for key, entries in _by_key(levels).items():
-        found = _combined(entries)
-        if found is not None:
+        if len(entries) > 1:
+            estimates = [one.estimate for one in entries.values()]
+            found = held_out_comparison.meta_analysis(np.array(estimates), covariance(list(entries.values())))
             tables[HETEROGENEITY.name].append(HETEROGENEITY.row(
-                *key, ";".join(entry.name for entry in entries), ";".join(number_text(entry.estimate) for entry in entries),
-                found[0].heterogeneity_q, len(entries) - 1, found[0].heterogeneity_p,
+                *key, ";".join(entries), ";".join(map(number_text, estimates)), found.heterogeneity_q, len(entries) - 1, found.heterogeneity_p,
             ))
     return tables, incomplete
 

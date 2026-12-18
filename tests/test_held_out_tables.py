@@ -45,7 +45,7 @@ def _held_out_traits(generator: np.random.Generator, rows: int) -> tuple[np.ndar
     return families, folds, ancestry.astype(str), {"target": target, "covariates": covariates, "scores": scores, "structural": 0.5 * structural}
 
 
-def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_families(tmp_path: Path) -> None:
+def test_the_partial_r2_tables_read_every_method_and_trait_on_the_same_families(tmp_path: Path) -> None:
     generator = np.random.default_rng(15)
     rows = 3000
     families, folds, ancestry, data = _held_out_traits(generator, rows)
@@ -58,9 +58,9 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
         scores |= stacked_scores(targets, data["covariates"], scores, np.where(held, data["structural"], np.nan), families, folds, trait_folds, 7)
         return HeldOutTrait(name, False, data["target"], data["covariates"], scores, trait_folds)
 
-    # "ldl_again" is ldl on the same people: a meta-analysis that knows they were resampled together counts it once.
+    # "ldl_again" is ldl on the same people: a meta-analysis that knows their families counts it once.
     traits = [trait("ldl", (0,)), trait("ldl_again", (0,)), trait("crossfit", (0, 1))]
-    tables, incomplete = partial_r2_tables(traits, families, folds, list(ancestry), 7, 400, 1 << 26)
+    tables, incomplete = partial_r2_tables(traits, families, folds, list(ancestry))
     partial, paired, meta = tables["partial_r2.tsv"], tables["paired_differences.tsv"], tables["meta_analysis.tsv"]
     assert incomplete == []
     partial_rows = {line[:4]: dict(zip(output_tables.PARTIAL_R2.columns, line, strict=True)) for line in partial}
@@ -70,11 +70,14 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
         row = partial_rows["ldl", method, "all", "all"]
         point = partial_r2(data["target"][held], score[held], data["covariates"][held])
         assert row["n"] == str(held.shape[0]) and float(row["partial_r2"]) == pytest.approx(point, rel=1e-5)
-        # The bootstrap error of a squared correlation is about its delta-method 2 r (1 - r^2) / sqrt(n).
-        assert float(row["standard_error"]) == pytest.approx(2.0 * np.sqrt(point) * (1.0 - point) / np.sqrt(held.shape[0]), rel=0.3)
+        # A squared correlation's error is about 2 r (1 - r^2) / sqrt(n).
+        assert float(row["standard_error"]) == pytest.approx(2.0 * np.sqrt(point) * (1.0 - point) / np.sqrt(held.shape[0]), rel=0.15)
         assert float(row["ci_low"]) < point < float(row["ci_high"]) and row["inference"] == "conditional_on_fitted_models"
     gain = paired_rows["ldl", "with_sv", "snv_indel", "all", "all"]
-    assert float(gain["estimate"]) > 0.0 and float(gain["ci_low"]) > 0.0 and float(gain["p_value"]) < 0.01 and float(gain["p_bootstrap"]) < 0.01
+    assert float(gain["estimate"]) > 0.0 and float(gain["ci_low"]) > 0.0 and float(gain["p_value"]) < 0.01
+    # Over the baseline's: the gain's own interval, wider for the baseline's error.
+    relative = [float(gain[column]) for column in ("relative_ci_low", "relative_estimate", "relative_ci_high")]
+    assert relative == sorted(relative) and relative[1] == pytest.approx(float(gain["estimate"]) / float(partial_rows["ldl", "snv_indel", "all", "all"]["partial_r2"]), rel=1e-4)
     estimate = float(partial_rows["ldl", "with_sv", "all", "all"]["partial_r2"]) - float(partial_rows["ldl", "snv_indel", "all", "all"]["partial_r2"])
     assert float(gain["estimate"]) == pytest.approx(estimate, rel=1e-4, abs=1e-6)
     stacks = ("ldpred2_auto+with_sv", "ldpred2_auto+structural")
@@ -96,10 +99,10 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
     ]
     assert float(cross["partial_r2"]) == pytest.approx(sum(count * value for count, value in fold_values) / rows, rel=1e-5)
     assert cross["inference"] == "descriptive_cross_fit" and paired_rows["crossfit", "with_sv", "snv_indel", "all", "all"]["p_value"] == ""
-    # The meta-analysis reads the two copies' covariance from the shared resamples: its error is one copy's, not 1/sqrt(2) of it.
+    # The meta-analysis reads the two copies' covariance from their shared families: its error is one copy's, not 1/sqrt(2) of it.
     meta_rows = {line[:5]: dict(zip(output_tables.META_ANALYSIS.columns, line, strict=True)) for line in meta}
     fixed = meta_rows["with_sv", "snv_indel", "all", "all", "fixed"]
-    assert fixed["traits"] == "ldl;ldl_again" and fixed["covariance"] == "joint_bootstrap" and fixed["positive_traits"] == 2
+    assert fixed["traits"] == "ldl;ldl_again" and fixed["positive_traits"] == 2
     assert float(fixed["estimate"]) == pytest.approx(float(gain["estimate"]), rel=1e-5)
     assert float(fixed["standard_error"]) == pytest.approx(float(gain["standard_error"]), rel=1e-4)
     assert ("with_sv", "snv_indel", "ancestry", "eur", "fixed") in meta_rows and ("with_sv", "snv_indel", "ancestry", "afr", "fixed") not in meta_rows
@@ -108,15 +111,11 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
     assert covariance["with_sv", "snv_indel", "all", "all", "ldl", "ldl_again"] == pytest.approx(float(gain["standard_error"]) ** 2, rel=1e-4)
     # One ancestry group shown: no test of a difference between groups.
     assert tables["heterogeneity.tsv"] == []
-    # The same seed draws the same resamples.
-    assert partial_r2_tables(traits[:1], families, folds, list(ancestry), 7, 400, 1 << 26)[0]["partial_r2.tsv"] == [
-        line for line in partial if line[0] == "ldl"
-    ]
     assert not output_tables.write_tables(tmp_path, tables)["not_exportable"]
     # Without the amr people, the afr and eur groups are both shown, and their SV gains are tested for a difference,
     # for the trait and for the traits combined.
     grouped = np.where(ancestry == "amr", "eur", ancestry)
-    tables, _incomplete = partial_r2_tables(traits[:2], families, folds, list(grouped), 7, 400, 1 << 26)
+    tables, _incomplete = partial_r2_tables(traits[:2], families, folds, list(grouped))
     heterogeneity = {line[:4]: dict(zip(output_tables.HETEROGENEITY.columns, line, strict=True)) for line in tables["heterogeneity.tsv"]}
     row = heterogeneity["ldl", "with_sv", "snv_indel", "ancestry"]
     assert row["levels"] == "afr;eur" and row["degrees"] == 1 and 0.0 <= float(row["p_value"]) <= 1.0
@@ -125,12 +124,12 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
     # people, and so is any stack on it; an arm without one is an error.
     partial_scores = dict(traits[0].scores)
     partial_scores["ldpred2_auto"] = np.where(np.arange(rows) == held[0], np.nan, partial_scores["ldpred2_auto"])
-    lines = partial_r2_tables([dataclasses.replace(traits[0], scores=partial_scores)], families, folds, list(ancestry), 7, 20, 1 << 26)
+    lines = partial_r2_tables([dataclasses.replace(traits[0], scores=partial_scores)], families, folds, list(ancestry))
     assert lines[1] == ["ldl: ldpred2_auto"] and {line[1] for line in lines[0]["partial_r2.tsv"]} == {*ARMS, *stacks}
     assert {(line[1], line[2]) for line in lines[0]["paired_differences.tsv"]} == {("with_sv", "snv_indel")}
     partial_scores["with_sv"] = partial_scores["ldpred2_auto"]
     with pytest.raises(ValueError, match="with_sv genetic score is missing"):
-        partial_r2_tables([dataclasses.replace(traits[0], scores=partial_scores)], families, folds, list(ancestry), 7, 20, 1 << 26)
+        partial_r2_tables([dataclasses.replace(traits[0], scores=partial_scores)], families, folds, list(ancestry))
 
 
 def test_a_group_with_too_few_cases_on_its_read_folds_shows_no_count_beside_the_accuracy_table(tmp_path: Path) -> None:
@@ -147,64 +146,13 @@ def test_a_group_with_too_few_cases_on_its_read_folds_shows_no_count_beside_the_
     covariates = np.column_stack([np.ones(targets.shape[0]), generator.normal(size=targets.shape[0])])
     scores = {arm: targets + generator.normal(size=targets.shape[0]) for arm in ARMS}
     trait = HeldOutTrait("t2d", True, targets, covariates, scores, (0, 1, 2))
-    tables, _incomplete = partial_r2_tables([trait], np.arange(targets.shape[0]), folds, ancestry.tolist(), 7, 20, 1 << 26)
+    tables, _incomplete = partial_r2_tables([trait], np.arange(targets.shape[0]), folds, ancestry.tolist())
     assert not output_tables.write_tables(tmp_path, tables)["not_exportable"]
     for table in (output_tables.PARTIAL_R2, output_tables.PAIRED_DIFFERENCES):
         rows = {row["level"]: row for row in (dict(zip(table.columns, line)) for line in tables[table.name])}
         assert {level: (row["n"], row["cases"]) for level, row in rows.items()} == {
             "all": ("1343", "382"), "eur": ("1000", "300"), "mid": ("suppressed", "suppressed"), "sas": ("200", "60"),
         }
-
-
-def _small_cell_tables(with_sv_noise: float, seed: int, resamples: int) -> tuple[dict[str, dict[str, object]], np.ndarray, np.ndarray]:
-    """partial_r2_tables on one fold of 43 people in 40 families (three pairs) with 21 covariates, the report's smallest
-    shown ancestry group, whose with_sv score is the target plus ``with_sv_noise`` noise: the all cell's partial r^2 rows
-    and paired difference row by method (the pair's under "pair"), each score's resampled partial r^2 as the tables draw
-    it (each family a cluster of the one fold, in one chunk), and which resamples have one."""
-    generator = np.random.default_rng(4)
-    rows = 43
-    age, female = generator.uniform(25.0, 80.0, rows), generator.integers(0, 2, rows).astype(np.float64)
-    pcs = generator.normal(0.02, 0.003, (rows, 16)) * generator.uniform(0.2, 2.0, 16)
-    covariates = np.column_stack([np.ones(rows), age, age**2, age * female, female, pcs])
-    target = 130.0 + 0.3 * age + 20.0 * generator.normal(size=rows)
-    scores = {"snv_indel": target / 20.0 + 2.0 * generator.normal(size=rows), "with_sv": target / 20.0 + with_sv_noise * generator.normal(size=rows)}
-    families = np.r_[np.arange(6) // 2, 3 + np.arange(rows - 6)].astype(np.int64)
-    trait = HeldOutTrait("ldl", False, target, covariates, scores, (0,))
-    tables, _incomplete = partial_r2_tables([trait], families, np.zeros(rows, dtype=np.int64), ["mena"] * rows, seed, resamples, 1 << 26)
-    rows_of = {line[1]: dict(zip(output_tables.PARTIAL_R2.columns, line)) for line in tables["partial_r2.tsv"] if line[2] == "all"}
-    rows_of["pair"] = next(dict(zip(output_tables.PAIRED_DIFFERENCES.columns, line)) for line in tables["paired_differences.tsv"] if line[3] == "all")
-    weights = held_out_comparison.cluster_bootstrap_counts(np.zeros(families.max() + 1, dtype=np.int64), resamples, np.random.default_rng(seed))[:, families]
-    values = held_out_comparison.weighted_partial_r2(weights, covariates, target, np.vstack([scores["snv_indel"], scores["with_sv"]]))
-    defined = np.array([drawn.sum() - np.linalg.matrix_rank(covariates[drawn]) >= 2 for drawn in weights > 0.0])
-    return rows_of, values, defined
-
-
-def test_a_partial_r2_row_counts_the_resamples_its_interval_is_read_from() -> None:
-    # About 1 in 60 resamples of 43 people draws too few of them for 21 covariates and has no partial r^2: each row
-    # says how many it read, and its error and interval are theirs.
-    rows_of, values, defined = _small_cell_tables(1.0, 11, 2000)
-    used = int(defined.sum())
-    assert 0 < 2000 - used < 100 and np.all(np.isfinite(values[defined])) and np.all(np.isnan(values[~defined]))
-    for index, method in enumerate(("snv_indel", "with_sv")):
-        row = rows_of[method]
-        assert row["resamples"] == used
-        assert float(row["standard_error"]) == pytest.approx(np.std(values[defined, index], ddof=1), rel=1e-5) and float(row["standard_error"]) <= 0.5
-        assert float(row["ci_low"]) == pytest.approx(np.quantile(values[defined, index], 0.025), rel=1e-5)
-        assert 0.0 <= float(row["ci_low"]) < float(row["ci_high"]) <= 1.0
-    pair = rows_of["pair"]
-    assert pair["resamples"] == used
-    assert float(pair["standard_error"]) == pytest.approx(np.std(values[defined, 1] - values[defined, 0], ddof=1), rel=1e-5)
-
-
-def test_the_bootstrap_p_of_a_difference_every_resample_finds_positive_is_two_over_its_resamples_plus_one() -> None:
-    # with_sv is the target up to noise a millionth of its size and snv_indel mostly noise, so every resample with a
-    # partial r^2 finds the gain positive, even one whose two residual dimensions put snv_indel's near 1: the two-sided
-    # tail p is at its floor, the estimate itself counted on each side.
-    rows_of, values, defined = _small_cell_tables(1e-6, 12, 2000)
-    assert np.all(values[defined, 1] > values[defined, 0])
-    pair = rows_of["pair"]
-    assert pair["resamples"] == int(defined.sum()) < 2000
-    assert float(pair["p_bootstrap"]) == pytest.approx(2.0 / (pair["resamples"] + 1), rel=1e-5) and float(pair["ci_low"]) > 0.0
 
 
 def test_method_pairs_and_the_stacks_scored_from_weights_fitted_on_other_families() -> None:

@@ -26,12 +26,14 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from all_of_us.held_out_comparison import PairedComparison, cluster_bootstrap_counts, meta_analysis, weighted_partial_r2
+from all_of_us.held_out_comparison import PairedComparison, meta_analysis
+from sv_pgs.column_space import column_space
 
 GROUPS = ("eur", "afr", "amr")
 """The ancestry groups pooled across traits (the three largest in the held-out sets)."""
 RESAMPLES = 2000
-"""Joint bootstrap resamples behind the observed statistics (the report's BOOTSTRAP_RESAMPLES)."""
+"""Joint bootstrap resamples behind the observed statistics: Efron and Tibshirani's 1,000 to 2,000 for a percentile interval (An Introduction
+to the Bootstrap, 1993, section 19.3)."""
 PERMUTATIONS = 1000
 """Family arm swaps behind the primary's permutation p (SV_GAIN_PRESPEC.txt)."""
 PERMUTATION_RESAMPLES = 200
@@ -74,6 +76,51 @@ def shown(count: int) -> str:
     another: everybody less the ancestry groups printed, or a run's own tables less the people left after an exclusion.
     From a rounded one such a difference is known only to a range that holds 0 or a number above 20."""
     return f"<{MINIMUM_SHOWN}" if count < MINIMUM_SHOWN else f"~{COUNT_UNIT * round(count / COUNT_UNIT)}"
+
+
+def cluster_bootstrap_counts(cluster_strata: np.ndarray, resamples: int, generator: np.random.Generator) -> np.ndarray:
+    """[resamples, clusters]: how often each family is drawn when every stratum's families (``cluster_strata``) are drawn
+    with replacement, as many as it holds. A fold is a stratum, so a fold's own model still scores only its own fold. One
+    draw for the whole cohort weights every trait's people together, so the traits' statistics are resampled jointly."""
+    strata = np.asarray(cluster_strata)
+    counts = np.zeros((resamples, strata.shape[0]))
+    for stratum in np.unique(strata):
+        members = np.flatnonzero(strata == stratum)
+        draws = generator.integers(0, members.shape[0], size=(resamples, members.shape[0]))
+        # One bincount over every resample: resample r's draws offset by r times the stratum's size.
+        offsets = draws + members.shape[0] * np.arange(resamples)[:, None]
+        counts[:, members] = np.bincount(offsets.ravel(), minlength=resamples * members.shape[0]).reshape(resamples, members.shape[0])
+    return counts
+
+
+def weighted_partial_r2(weights: np.ndarray, covariates: np.ndarray, target: np.ndarray, scores: np.ndarray) -> np.ndarray:
+    """[resamples, scores]: each score's partial r^2 with the target given the covariates (whose span holds the
+    intercept), the rows of resample r weighted by ``weights[r]``. NaN where the rows drawn exceed the covariates' rank by
+    fewer than two, or where the target or the score keeps no variance beyond rounding: r^2 is then 1 or noise, as in up to
+    2% of the resamples of 43 people with 21 covariates. A value can pass 1 by rounding; a clip would hide a larger excess too."""
+    # The residuals' cross-product is S = D - B'A^+B, from the weighted Gram [[A, B], [B', D]] of [Q, target and scores]. With
+    # an orthonormal Q, A stays near the identity times the total weight, whatever the covariates' scales.
+    basis = column_space(covariates)[0]
+    data = np.column_stack([basis, np.asarray(target, dtype=np.float64), np.atleast_2d(np.asarray(scores, dtype=np.float64)).T])
+    weights = np.atleast_2d(np.asarray(weights, dtype=np.float64))
+    size, width = data.shape[1], basis.shape[1]
+    # A Gram entry sums n rows, so its rounding error is of order n eps times its terms (Higham, Accuracy and Stability of
+    # Numerical Algorithms, 2nd ed., section 3.1): eigenvalues of A and residual variances below that share are rounding.
+    rounding = data.shape[0] * np.finfo(np.float64).eps
+    gram = (weights @ (data[:, :, None] * data[:, None, :]).reshape(data.shape[0], size * size)).reshape(-1, size, size)
+    eigenvalues, eigenvectors = np.linalg.eigh(gram[:, :width, :width])
+    kept = eigenvalues > rounding * eigenvalues.max(axis=1, initial=0.0)[:, None]
+    # C: B in A's kept eigenvectors, each coordinate over its eigenvalue's square root, so B'A^+B = C'C.
+    coordinates = np.where(kept[:, :, None], np.swapaxes(eigenvectors, 1, 2) @ gram[:, :width, width:], 0.0)
+    coordinates = coordinates / np.sqrt(np.where(kept, eigenvalues, 1.0))[:, :, None]
+    own = gram[:, width:, width:]
+    residual = own - np.swapaxes(coordinates, 1, 2) @ coordinates
+    variance = np.diagonal(residual, axis1=1, axis2=2)
+    defined = (variance > rounding * np.diagonal(own, axis1=1, axis2=2)) & (np.sum(weights > 0.0, axis=1) - np.sum(kept, axis=1) >= 2)[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        result = residual[:, 0, 1:] ** 2 / (variance[:, :1] * variance[:, 1:])
+    result[~(defined[:, :1] & defined[:, 1:])] = np.nan
+    return result
 
 
 def union_clusters(memberships: Sequence[tuple[np.ndarray, np.ndarray]], size: int) -> np.ndarray:

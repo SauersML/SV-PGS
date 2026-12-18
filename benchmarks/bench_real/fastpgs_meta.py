@@ -25,9 +25,9 @@ from collections.abc import Sequence
 import numpy as np
 from scipy import stats
 
-from all_of_us.held_out_comparison import auc_components, cluster_bootstrap_counts, paired_delta_auc, residualized
+from all_of_us.held_out_comparison import auc_components, paired_delta_auc, residualized
 from benchmarks.bench_real.sv_gain_meta import (
-    MINIMUM_GROUP_PEOPLE, OPS, PERMUTATIONS, PRELIMINARY, RESAMPLES, UPPER, PairedTrait, analyse, gains, normal, pooled, report, shown,
+    MINIMUM_GROUP_PEOPLE, OPS, PERMUTATIONS, PRELIMINARY, RESAMPLES, UPPER, PairedTrait, analyse, cluster_bootstrap_counts, gains, normal, pooled, report, shown,
     union,
 )
 

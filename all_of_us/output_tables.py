@@ -68,27 +68,27 @@ UNCERTIFIED = Table("uncertified.tsv", "trait uncertified_fits")
 """Each reported trait with a fit that missed certification, with its arms and their fatal codes."""
 PANEL = Table("panel.tsv", "trait", PEOPLE, labels="metric", values="estimate standard_error z p_one_sided p_hommel", notes="weight", cell=("fold", ""))
 """Each trait's pre-registered test on the panel's primary fold, then the panel's weighted z."""
-PARTIAL_R2 = Table("partial_r2.tsv", "trait method cell level", PEOPLE, values="partial_r2 standard_error ci_low ci_high resamples inference")
+PARTIAL_R2 = Table("partial_r2.tsv", "trait method cell level", PEOPLE, values="partial_r2 standard_error ci_low ci_high inference")
 """The held-out partial r^2 of a method's genetic score: its squared correlation with the outcome (a disease's 0/1) after both are
-residualized on the trait's covariates; the interval is a family-clustered bootstrap's over ``resamples``."""
+residualized on the trait's covariates, with a family-clustered error (``held_out_comparison.partial_r2s``)."""
 PAIRED_DIFFERENCES = Table(
     "paired_differences.tsv", "trait candidate baseline cell level", PEOPLE,
-    values=f"{_INTERVAL} z p_value p_bootstrap relative_estimate relative_ci_low relative_ci_high resamples inference",
+    values=f"{_INTERVAL} z p_value relative_estimate relative_ci_low relative_ci_high inference",
 )
-"""The candidate's partial r^2 less the baseline's on the same people and resamples: the two-sided normal p of z, and the
-bootstrap's own (twice the smaller share of resampled differences on either side of 0)."""
+"""The candidate's partial r^2 less the baseline's on the same people, with the two-sided normal p of z; and that over the baseline's, whose
+interval has no ends where the baseline's own partial r^2 may be 0 (``held_out_comparison.relative_gain``)."""
 META_ANALYSIS = Table(
     "meta_analysis.tsv",
-    f"candidate baseline cell level model traits {_INTERVAL} z p_value heterogeneity_q heterogeneity_p i_squared tau_squared positive_traits covariance",
+    f"candidate baseline cell level model traits {_INTERVAL} z p_value heterogeneity_q heterogeneity_p i_squared tau_squared positive_traits",
 )
 """Each pair's differences combined over the traits whose single test fold gives them a p-value
-(``held_out_comparison.meta_analysis``), fixed and random effects, under the joint resamples' covariance."""
+(``held_out_comparison.meta_analysis``), fixed and random effects, under the traits' covariance."""
 TRAIT_COVARIANCE = Table("trait_covariance.tsv", "candidate baseline cell level trait other_trait covariance")
-"""The joint-resample covariance of every two traits' differences behind each meta-analysis, so a meta-analysis across
+"""The covariance of every two traits' differences behind each meta-analysis, so a meta-analysis across
 runs keeps each run's own correlations."""
 HETEROGENEITY = Table("heterogeneity.tsv", "trait candidate baseline cell levels estimates q degrees p_value")
 """Whether a pair's difference differs between a grouping's levels, per trait and ``combined``: Cochran's Q under the levels'
-joint-resample covariance, over the levels whose difference is shown with a p-value."""
+covariance, over the levels whose difference is shown with a p-value."""
 EFFECTS_BY_CLASS = Table(
     "effects_by_class.tsv", "trait arm variant_class length_bin", "variants", "positive_mean negative_mean",
     values="expected_positive expected_negative mean_absolute_effect median_absolute_effect root_mean_square_effect",

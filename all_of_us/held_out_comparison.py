@@ -73,17 +73,96 @@ def _correlation_influence(outcome: NDArray, score: NDArray) -> tuple[float, NDA
     return correlation, influence
 
 
-def clustered_standard_error(influence: NDArray, clusters: NDArray | None, rank: int) -> float:
-    """The standard error of an estimate from its per-sample ``influence`` (summing to its error), summed within each
-    family: sqrt(sum_c T_c^2 C / (C - 1) (n - 1) / (n - rank)). ``rank`` is the dimension of the span projected out of the
-    outcome and the scores, 1 for their means alone; without it the error is too small by a factor of about
-    sqrt(1 - rank / n), 0.7 for 43 people and 21 covariates. NaN with one family or no direction left."""
+def _family_shares(influence: NDArray, clusters: NDArray | None, rank: int) -> NDArray:
+    """What each family adds to the error of an estimate, from its per-sample ``influence`` (summing to that error): the family's sum
+    times sqrt(C / (C - 1) (n - 1) / (n - rank)) for its C families and n samples. ``rank`` is the dimension of the span projected out of
+    the outcome and the scores, 1 for their means alone; without it the error is too small by a factor of about sqrt(1 - rank / n), 0.7
+    for 43 people and 21 covariates. NaN with one family or no direction left."""
     samples = influence.shape[0]
+    totals = cluster_totals(influence, clusters)
     families = samples if clusters is None else np.unique(clusters).shape[0]
     if families < 2 or samples <= rank:
-        return math.nan
-    totals = cluster_totals(influence, clusters)
-    return math.sqrt(float(totals @ totals) * families / (families - 1) * (samples - 1) / (samples - rank))
+        return np.full_like(totals, math.nan)
+    return totals * math.sqrt(families / (families - 1) * (samples - 1) / (samples - rank))
+
+
+def clustered_standard_error(influence: NDArray, clusters: NDArray | None, rank: int) -> float:
+    """The standard error of an estimate from its per-sample ``influence``, whose families are independent (``_family_shares``)."""
+    return float(np.linalg.norm(_family_shares(influence, clusters, rank)))
+
+
+@dataclass(frozen=True, slots=True)
+class Measured:
+    """An estimate and what each of the ``families`` it was read on (their codes, ascending) adds to its error. Families are independent,
+    so the estimate's variance is the sum of its shares' squares, and two estimates' covariance the sum of their products over the
+    families that both have (``covariance``). Whatever is linear in estimates has the same combination of their shares."""
+
+    estimate: float
+    families: NDArray
+    shares: NDArray
+
+    @property
+    def standard_error(self) -> float:
+        return float(np.linalg.norm(self.shares))
+
+
+def weighted_sum(measured: Sequence[Measured], weights: Sequence[float] | NDArray) -> Measured:
+    """The sum of ``measured``, each times its weight."""
+    families, place = np.unique(np.concatenate([one.families for one in measured]), return_inverse=True)
+    shares = np.concatenate([weight * one.shares for one, weight in zip(measured, weights, strict=True)])
+    return Measured(float(np.dot(weights, [one.estimate for one in measured])), families, np.bincount(place, weights=shares, minlength=families.size))
+
+
+def covariance(measured: Sequence[Measured]) -> NDArray:
+    """The covariance of the estimates of ``measured``."""
+    families = np.unique(np.concatenate([one.families for one in measured]))
+    shares = np.zeros((len(measured), families.size))
+    for row, one in zip(shares, measured):
+        row[np.searchsorted(families, one.families)] = one.shares
+    return shares @ shares.T
+
+
+def partial_r2s(outcome: NDArray, scores: NDArray, covariates: NDArray, clusters: NDArray) -> list[Measured]:
+    """Each score's [scores, rows] partial R^2 with ``outcome`` given ``covariates`` (whose span holds the intercept). NaN where the rows
+    exceed the covariates' rank by fewer than two, or where the outcome or the score keeps no variance beyond rounding: R^2 is then 1 or
+    noise."""
+    basis = column_space(covariates)[0]
+    samples, rank = basis.shape
+    values = np.vstack([outcome, scores])
+    residuals = values - (values @ basis) @ basis.T
+    # A sum of n squares has a rounding error of order n eps (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., section 3.1).
+    variance, own = np.sum(residuals**2, axis=1), np.sum(values**2, axis=1)
+    residuals[(variance <= samples * np.finfo(np.float64).eps * own) | (samples - rank < 2)] = 0.0
+    families, place = np.unique(clusters, return_inverse=True)
+    found = []
+    for score in residuals[1:]:
+        correlation, influence = _correlation_influence(residuals[0], score)
+        found.append(Measured(correlation**2, families, _family_shares(2.0 * correlation * influence / samples, place, rank)))
+    return found
+
+
+def partial_r2_interval(measured: Measured, level: float) -> tuple[float, float]:
+    """The ends of a partial R^2's interval at ``level``: those of its correlation on Fisher's scale (1921), squared, so they stay within 0
+    and 1, and the lower one is 0 where the correlation may be."""
+    correlation = np.sqrt(measured.estimate)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        half = stats.norm.ppf((1.0 + level) / 2.0) * measured.standard_error / (2.0 * correlation * (1.0 - correlation**2))
+        low, high = np.tanh(np.arctanh(correlation) - half), np.tanh(np.arctanh(correlation) + half)
+    return float(np.maximum(low, 0.0) ** 2), float(high**2)
+
+
+def relative_gain(candidate: Measured, baseline: Measured, level: float) -> tuple[float, float, float]:
+    """The candidate's estimate over the baseline's, less 1, and the ends of its interval at ``level``: the ratios that the two estimates'
+    errors don't rule out (Fieller 1954). They have no ends, NaN here, where the baseline's own estimate may be 0."""
+    squared = stats.norm.ppf((1.0 + level) / 2.0) ** 2
+    (candidate_variance, shared), (_shared, baseline_variance) = covariance((candidate, baseline))
+    first, second = candidate.estimate, baseline.estimate
+    # (first - ratio second)^2 <= squared Var(first - ratio second), a quadratic in the ratio.
+    leading, middle, last = second**2 - squared * baseline_variance, first * second - squared * shared, first**2 - squared * candidate_variance
+    if not leading > 0.0:
+        return (first / second - 1.0 if second > 0.0 else math.nan), math.nan, math.nan
+    root = math.sqrt(max(middle**2 - leading * last, 0.0))
+    return first / second - 1.0, (middle - root) / leading - 1.0, (middle + root) / leading - 1.0
 
 
 def residualized(values: NDArray, covariates: NDArray) -> NDArray:
@@ -247,51 +326,6 @@ def panel_z(per_trait_z: NDArray, weights: NDArray, correlation: NDArray) -> flo
         raise ValueError("panel weights must be non-negative")
     spread = float(weights @ correlation @ weights)
     return float(weights @ per_trait_z) / math.sqrt(spread)
-
-
-def cluster_bootstrap_counts(cluster_strata: NDArray, resamples: int, generator: np.random.Generator) -> NDArray:
-    """[resamples, clusters]: how often each family is drawn when every stratum's families (``cluster_strata``) are drawn
-    with replacement, as many as it holds. A fold is a stratum, so a fold's own model still scores only its own fold. One
-    draw for the whole cohort weights every trait's people together, so the traits' statistics are resampled jointly."""
-    strata = np.asarray(cluster_strata)
-    counts = np.zeros((resamples, strata.shape[0]))
-    for stratum in np.unique(strata):
-        members = np.flatnonzero(strata == stratum)
-        draws = generator.integers(0, members.shape[0], size=(resamples, members.shape[0]))
-        # One bincount over every resample: resample r's draws offset by r times the stratum's size.
-        offsets = draws + members.shape[0] * np.arange(resamples)[:, None]
-        counts[:, members] = np.bincount(offsets.ravel(), minlength=resamples * members.shape[0]).reshape(resamples, members.shape[0])
-    return counts
-
-
-def weighted_partial_r2(weights: NDArray, covariates: NDArray, target: NDArray, scores: NDArray) -> NDArray:
-    """[resamples, scores]: each score's partial r^2 with the target given the covariates (whose span holds the
-    intercept), the rows of resample r weighted by ``weights[r]``. NaN where the rows drawn exceed the covariates' rank by
-    fewer than two, or where the target or the score keeps no variance beyond rounding: r^2 is then 1 or noise, as in up to
-    2% of the resamples of 43 people with 21 covariates. A value can pass 1 by rounding; a clip would hide a larger excess too."""
-    # The residuals' cross-product is S = D - B'A^+B, from the weighted Gram [[A, B], [B', D]] of [Q, target and scores]. With
-    # an orthonormal Q, A stays near the identity times the total weight, whatever the covariates' scales.
-    basis = column_space(covariates)[0]
-    data = np.column_stack([basis, np.asarray(target, dtype=np.float64), np.atleast_2d(np.asarray(scores, dtype=np.float64)).T])
-    weights = np.atleast_2d(np.asarray(weights, dtype=np.float64))
-    size, width = data.shape[1], basis.shape[1]
-    # A Gram entry sums n rows, so its rounding error is of order n eps times its terms (Higham, Accuracy and Stability of
-    # Numerical Algorithms, 2nd ed., section 3.1): eigenvalues of A and residual variances below that share are rounding.
-    rounding = data.shape[0] * np.finfo(np.float64).eps
-    gram = (weights @ (data[:, :, None] * data[:, None, :]).reshape(data.shape[0], size * size)).reshape(-1, size, size)
-    eigenvalues, eigenvectors = np.linalg.eigh(gram[:, :width, :width])
-    kept = eigenvalues > rounding * eigenvalues.max(axis=1, initial=0.0)[:, None]
-    # C: B in A's kept eigenvectors, each coordinate over its eigenvalue's square root, so B'A^+B = C'C.
-    coordinates = np.where(kept[:, :, None], np.swapaxes(eigenvectors, 1, 2) @ gram[:, :width, width:], 0.0)
-    coordinates = coordinates / np.sqrt(np.where(kept, eigenvalues, 1.0))[:, :, None]
-    own = gram[:, width:, width:]
-    residual = own - np.swapaxes(coordinates, 1, 2) @ coordinates
-    variance = np.diagonal(residual, axis1=1, axis2=2)
-    defined = (variance > rounding * np.diagonal(own, axis1=1, axis2=2)) & (np.sum(weights > 0.0, axis=1) - np.sum(kept, axis=1) >= 2)[:, None]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        result = residual[:, 0, 1:] ** 2 / (variance[:, :1] * variance[:, 1:])
-    result[~(defined[:, :1] & defined[:, 1:])] = np.nan
-    return result
 
 
 @dataclass(frozen=True)

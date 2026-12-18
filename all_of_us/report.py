@@ -13,7 +13,6 @@ from scipy import stats
 from all_of_us import held_out_comparison, probability_calibration
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.held_out import (
-    BOOTSTRAP_RESAMPLES,
     HeldOutCell,
     HeldOutTrait,
     STACKING_SPLITS,
@@ -314,7 +313,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
     baselines, refused_baselines = baseline_scores(run, cohort)
     held_out_tables, incomplete = partial_r2_tables(
         [_held_out_trait(run, cohort, trait, readings[trait], scores.held_out_structural, baselines) for trait in reported],
-        cohort.families, cohort.folds, cohort.ancestry, run.config.seed, BOOTSTRAP_RESAMPLES, run.budget.host_bytes // 2,
+        cohort.families, cohort.folds, cohort.ancestry,
     )
     tables = {
         ACCURACY.name: [row for accuracy, _comparison in rows for row in accuracy],
@@ -340,8 +339,8 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
             "shared-training covariance is not estimated, so combined z and p-values are omitted."
         ),
         "partial_r2_inference": (
-            f"{BOOTSTRAP_RESAMPLES} family-clustered bootstrap resamples of the held-out people within each fold, every method "
-            "and trait on the same resamples; conditional on the fitted models and on each stacked score's weights, which are "
+            "Errors are summed within each family of the held-out people, for every method and trait on the same people; conditional "
+            "on the fitted models and on each stacked score's weights, which are "
             f"cross-fitted over {STACKING_SPLITS} parts of each fold's held-out families and never fitted on the person scored."
         ),
     }

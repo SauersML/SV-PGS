@@ -14,8 +14,8 @@ from all_of_us import output_tables
 from all_of_us import report
 from all_of_us.config import ARMS
 from all_of_us.held_out_comparison import (
-    auc_components, cluster_bootstrap_counts, cross_fitted_stack, logistic_recalibration_coefficients, meta_analysis,
-    paired_delta_auc, paired_delta_r2, weighted_partial_r2,
+    auc_components, covariance, cross_fitted_stack, logistic_recalibration_coefficients, meta_analysis, paired_delta_auc,
+    paired_delta_r2, partial_r2_interval, partial_r2s, relative_gain, weighted_sum,
 )
 from all_of_us.output_tables import read_table
 from all_of_us.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
@@ -156,47 +156,55 @@ def test_logistic_recalibration_terminates_at_the_same_maximum_for_small_offset_
             assert value >= reference - 2.0 * count * unit_roundoff / (1.0 - count * unit_roundoff) * magnitude
 
 
-def _residual_r2(target: NDArray, score: NDArray, covariates: NDArray) -> float:
-    """The partial r^2 by residualizing both on the covariates with least squares, row by row."""
-    residuals = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (target, score)]
-    return float(np.corrcoef(*residuals)[0, 1] ** 2)
+def _two_scores(rng: np.random.Generator, people: int, columns: int, partial_r2: float) -> tuple[NDArray, NDArray, NDArray, NDArray]:
+    """An outcome, two scores that correlate at 0.8 and have ``partial_r2`` with it each, covariates, and families, a fifth of the people in pairs."""
+    families = np.r_[np.arange(people // 5) // 2, np.arange(people // 5, people)]
+
+    def normal() -> NDArray:
+        return np.sqrt(0.5) * rng.standard_normal(people)[families] + np.sqrt(0.5) * rng.standard_normal(people)
+
+    covariates = np.column_stack([np.ones(people), rng.standard_normal((people, columns - 1))])
+    shared = np.sqrt(0.8) * normal()
+    scores = np.vstack([shared + np.sqrt(0.2) * normal() for _score in range(2)])
+    weight = np.sqrt(partial_r2) / 1.8
+    outcome = weight * scores.sum(axis=0) + np.sqrt(1.0 - 2.0 * weight * np.sqrt(partial_r2)) * normal() + covariates[:, 1]
+    return outcome, scores, covariates, families
 
 
-def _short_of_two_residual_dimensions(weights: NDArray, covariates: NDArray) -> NDArray:
-    """Per resample, whether its drawn rows exceed the rank of their covariates by fewer than two."""
-    return np.array([drawn.sum() - np.linalg.matrix_rank(covariates[drawn]) < 2 for drawn in np.atleast_2d(weights) > 0.0])
+def test_partial_r2s_are_the_least_squares_ones_and_their_differences_are_the_paired_comparison() -> None:
+    outcome, scores, covariates, families = _two_scores(np.random.default_rng(3), 500, 6, 0.05)
+    baseline, candidate = partial_r2s(outcome, scores, covariates, families)
+    residuals = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (outcome, *scores)]
+    assert [baseline.estimate, candidate.estimate] == pytest.approx([np.corrcoef(residuals[0], score)[0, 1] ** 2 for score in residuals[1:]], rel=1e-10)
+    difference, paired = weighted_sum((candidate, baseline), (1.0, -1.0)), paired_delta_r2(outcome, *scores, covariates, families)
+    assert (difference.estimate, difference.standard_error) == pytest.approx((paired.estimate, paired.standard_error), rel=1e-10)
+    # The same people in two halves: each half's families are its own, so their numbers are independent and a mean's variance is a quarter of the sum.
+    halves = [partial_r2s(outcome[rows], scores[:1, rows], covariates[rows], families[rows])[0] for rows in (np.arange(250), np.arange(250, 500))]
+    between = covariance(halves)
+    assert between[0, 1] == 0.0 and weighted_sum(halves, (0.5, 0.5)).standard_error ** 2 == pytest.approx(np.trace(between) / 4.0, rel=1e-12)
+    # A score that is one number, or that the covariates give, has no partial r^2.
+    assert all(np.isnan(found.estimate) for found in partial_r2s(outcome, np.vstack([np.full(500, 0.3), covariates @ np.arange(6.0)]), covariates, families))
 
 
-def test_a_weighted_partial_r2_is_the_least_squares_one_on_the_repeated_rows_wherever_two_residual_dimensions_remain():
-    rng = np.random.default_rng(6)
-    rows = 30
-    # Nine columns on 30 rows (an age-like column and its square, principal-component-like columns, a 0/1 column of
-    # two rows) and resamples from all rows drawn to only a few: some drop the 0/1 column's rows, some saturate.
-    age = rng.uniform(20.0, 80.0, rows)
-    rare = np.zeros(rows)
-    rare[:2] = 1.0
-    covariates = np.column_stack([np.ones(rows), age, age**2, rng.normal(0.0, 0.01, (rows, 5)), rare])
-    target = 0.02 * age + rare + rng.normal(size=rows)
-    scores = np.vstack([target * 0.4 + rng.normal(size=rows), rng.normal(size=rows)])
-    weights = rng.integers(0, 4, size=(400, rows)) * (rng.random((400, rows)) < rng.uniform(0.2, 1.0, (400, 1)))
-    values = weighted_partial_r2(weights, covariates, target, scores)
-    short = _short_of_two_residual_dimensions(weights, covariates)
-    assert short.any() and (~short).sum() > 200 and np.any(weights[~short, :2].sum(axis=1) == 0.0)
-    assert np.all(np.isnan(values[short]))
-    for weight, value in zip(weights[~short], values[~short]):
-        copies = np.repeat(np.arange(rows), weight)
-        np.testing.assert_allclose(value, [_residual_r2(target[copies], score[copies], covariates[copies]) for score in scores], rtol=0.0, atol=1e-10)
-
-
-def test_cluster_bootstrap_counts_draw_each_stratum_s_clusters_as_many_times_as_it_holds():
-    strata = np.array([0, 0, 0, 1, 1, 2, 2, 2, 2, 2])
-    counts = cluster_bootstrap_counts(strata, 500, np.random.default_rng(5))
-    assert counts.shape == (500, strata.shape[0]) and np.all(counts >= 0) and np.all(counts == np.round(counts))
-    for stratum in range(3):
-        np.testing.assert_array_equal(counts[:, strata == stratum].sum(axis=1), np.sum(strata == stratum))
-    # Each cluster is drawn once per resample on average, and the same seed draws the same resamples.
-    np.testing.assert_allclose(counts.mean(axis=0), 1.0, atol=0.15)
-    np.testing.assert_array_equal(counts, cluster_bootstrap_counts(strata, 500, np.random.default_rng(5)))
+@pytest.mark.parametrize("people, columns, partial_r2", [(1000, 6, 0.0), (1000, 6, 0.004), (1000, 6, 0.1), (43, 21, 0.0), (43, 21, 0.2)])
+def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int, columns: int, partial_r2: float) -> None:
+    """At 95 % of the time, 0 included, where the score predicts nothing; and the ratio of two equally good scores is 1."""
+    rng, held, ratios = np.random.default_rng(11), [], []
+    for _ in range(1000):
+        outcome, scores, covariates, families = _two_scores(rng, people, columns, partial_r2)
+        baseline, candidate = partial_r2s(outcome, scores, covariates, families)
+        low, high = partial_r2_interval(baseline, 0.95)
+        assert 0.0 <= low <= baseline.estimate <= high <= 1.0
+        held.append(low <= partial_r2 <= high)
+        gain, smallest, largest = relative_gain(candidate, baseline, 0.95)
+        if np.isfinite(smallest):
+            assert smallest <= gain <= largest
+            ratios.append(smallest <= 0.0 <= largest)
+    assert np.mean(held) == pytest.approx(0.95, abs=0.03)
+    if partial_r2 == 0.1:
+        assert len(ratios) > 900 and np.mean(ratios) == pytest.approx(0.95, abs=0.03)
+    # A baseline that may predict nothing bounds no ratio.
+    assert partial_r2 > 0.0 or len(ratios) < 50
 
 
 def test_meta_analysis_is_inverse_variance_and_dersimonian_laird_on_independent_estimates():
