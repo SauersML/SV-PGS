@@ -590,8 +590,7 @@ class PieceChains:
             self._asked[trait] = Asked.about(self._about[trait], self._covariates[:, self.models[place].adjusted.columns])
         found = terms_of(genotypes.codes, self._asked[trait]).of(genotypes.record, self._sign[members])
         self._squares[place][members] = found.square
-        for into, name in zip(self._own[trait], OWN_TERMS, strict=True):
-            into[members] = getattr(found, name)
+        self._own[trait][:, members] = found.own
         self._told[trait][here] = True
         if self._told[trait].all():
             del self._asked[trait]
