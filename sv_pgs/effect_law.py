@@ -217,19 +217,25 @@ class Posterior:
     """Each column's chance to matter."""
 
 
+# Chosen by hand: 20 sweeps. A step from the widest prior to the narrowest and back costs four or five of double precision's sixteen digits, so what is left after so many is far finer than the chance in the widths.
+_ANEW = 20
+"""After so many sweeps over the widths the covariance is made anew from the information; between, each new width changes it."""
+
+
 @compiled(nogil=True, error_model="numpy")
 def _over_widths(matrix, pull, precision, learned, widths, matters, rng, burn, total, chosen_often, draws):
     """``burn`` sweeps and one more for each of the ``draws`` [draws, numbers] over the widths of the ``learned`` columns, each drawn with all numbers integrated out. ``precision`` [numbers]:
     1 / variance of each number's prior, in place; ``total`` gets the sum of the numbers' means and ``chosen_often`` [columns] how often a column mattered."""
     size, columns, choices = pull.size, chosen_often.size, widths.size
     share, at, log = 0.5, np.full(columns, choices // 2), np.empty(choices)
-    square = widths**2
+    square, covariance, mean = widths**2, np.empty((size, size)), np.empty(size)
     for turn in range(-burn, draws.shape[0]):
-        within = matrix.copy()
-        for number in range(size):
-            within[number, number] += precision[number]
-        covariance = np.linalg.inv(within)
-        mean = covariance @ pull
+        if (turn + burn) % _ANEW == 0:
+            within = matrix.copy()
+            for number in range(size):
+                within[number, number] += precision[number]
+            covariance[:] = np.linalg.inv(within)
+            mean[:] = covariance @ pull
         for column in learned:
             # 4, 1e-9: the four numbers of TRAIT that stand before the columns'; and 1e-9 keeps the logarithms of the share finite, which with a thousand
             # columns comes so near 0 or 1 once in a million draws.
