@@ -1,23 +1,26 @@
 """A fit that is stopped goes on where it was (``sv_pgs.fit_journal``) and ends as one that never was, to the bit."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 import gc
 import hashlib
+import itertools
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import numba
 import numpy as np
 import pytest
 
 from sv_pgs import fit_journal, law_learning, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian
-from sv_pgs.finished import Unit
+from sv_pgs.finished import Unit, discard
 from sv_pgs.fit_journal import Journal, carried, keeping, kept, named, once, pause, recorded, tell
 from sv_pgs.fit_model import fit
 from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
@@ -330,6 +333,76 @@ def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: p
     expected = run("undisturbed")
     found, stops = stopped_at_every_save(tmp_path / "around", lambda: run("stopped"), monkeypatch, every=EVERY)
     assert stops * EVERY > law_learning.ROUNDS and _bits(found) == _bits(expected)
+
+
+@contextlib.contextmanager
+def _another_processor(monkeypatch: pytest.MonkeyPatch, threads: int) -> Iterator[None]:
+    """So many ``threads``, and singular vectors that all have the other sign."""
+    svd, before = np.linalg.svd, numba.get_num_threads()
+
+    def turned(*arguments: Any, **options: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        left, singular, right = svd(*arguments, **options)
+        return -left, singular, -right
+
+    numba.set_num_threads(threads)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(np.linalg, "svd", turned)
+            yield
+    finally:
+        numba.set_num_threads(before)
+
+
+def _measured_with_two_covariates(tmp_path: Path) -> Callable[[str], tuple[Any, ...]]:
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    training, covariates = np.arange(store.n_samples) < TRAINING, np.column_stack([covariate, np.random.default_rng(2).standard_normal(store.n_samples)])
+
+    def run(folder: str) -> tuple[Any, ...]:
+        fitted = fit(trait_request(
+            store, covariate, trait, training, tmp_path / folder, covariates=covariates, covariate_names=("one", "two"), covariate_columns=np.ones((1, 2), dtype=bool),
+        ))
+        return fitted.scoring, fitted.hyperparameters, fitted.certificate
+
+    return run
+
+
+def test_a_fit_goes_on_on_another_type_of_processor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every other machine is of another type. The covariates' columns and the products with them stay those that the fit began with."""
+    run, machines, made, products = _measured_with_two_covariates(tmp_path), itertools.count(1), [], stage2_wiring.compute_product_statistics
+
+    def noted(*arguments: Any, **options: Any) -> Any:
+        made.append(arguments)
+        return products(*arguments, **options)
+
+    def on_the_next() -> Any:
+        with _another_processor(monkeypatch, 1) if next(machines) % 2 == 0 else contextlib.nullcontext():
+            return run("stopped")
+
+    expected = run("undisturbed")
+    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", noted)
+    found, stops = stopped_at_every_save(tmp_path / "around", on_the_next, monkeypatch, every=5 * EVERY)
+    assert stops > 1 and len(made) == 2 and _bits(found) == _bits(expected)
+
+
+def test_a_fit_does_not_go_on_with_other_columns_of_its_covariates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The mirror has a save but not the columns it is for, and the next machine makes them with other signs."""
+    run = _measured_with_two_covariates(tmp_path)
+
+    def stopping(journal: Journal, waits: bool = False, save: Callable[..., None] = Journal.save) -> None:
+        save(journal, waits=True)
+        raise _Stop
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Journal, "_is_time", lambda _journal: True)
+        patched.setattr(Journal, "save", stopping)
+        with pytest.raises(_Stop):
+            run("stopped")
+    discard(tmp_path / "stopped" / "restart" / "model0" / "covariates")
+    with _another_processor(monkeypatch, numba.get_num_threads()):
+        found = run("stopped")
+    told = "".join(capsys.readouterr())
+    assert "changed: basis" in told and "goes on after" not in told
+    assert _bits(found) == _bits(run("undisturbed"))
 
 
 def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
