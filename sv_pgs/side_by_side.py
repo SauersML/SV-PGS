@@ -40,8 +40,7 @@ from sv_pgs.fit_journal import carried
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.memory_broker import HOST, begin, current_broker
 from sv_pgs.own_process import OwnProcess
-from sv_pgs.phase_timer import timing
-from sv_pgs.progress import log
+from sv_pgs.progress import log, timing
 from sv_pgs.shared_codes import HeldRecords
 
 

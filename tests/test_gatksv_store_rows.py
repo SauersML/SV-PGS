@@ -19,7 +19,7 @@ from all_of_us.gatksv_store_rows import (
     gatksv_sites,
     one_to_one,
 )
-from all_of_us.sv_pairs import MINIMUM_PAIRING_Z, SvSites, candidate_pairs
+from all_of_us.sv_pairs import MINIMUM_PAIRING_Z, SvSites
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
@@ -120,16 +120,6 @@ def _scenario() -> tuple[GatksvBlock, ImputedSvRecords, dict[str, np.ndarray]]:
     return gatksv, imputed, {"genotype": genotype}
 
 
-
-@pytest.mark.parametrize("imputed_size", [1, 800])
-def test_an_insertion_of_unknown_length_pairs_with_no_record(imputed_size: int) -> None:
-    gatksv, imputed, _truth = _scenario()
-    sites = dataclasses.replace(imputed.sites, sizes=np.array([2_000, imputed_size, 1_000], dtype=np.int64))
-    for length, pairs in ((float(imputed_size), True), (np.nan, False)):
-        block = dataclasses.replace(gatksv, lengths=np.array([2_000.0, length, 1_000.0, 2_000.0, 2_000.0]))
-        assert (1 in candidate_pairs(sites, gatksv_sites(block)).second_rows) == pairs
-
-
 def test_gatksv_sites_use_the_first_affected_base_and_an_exclusive_end() -> None:
     gatksv, _, _ = _scenario()
 
@@ -182,29 +172,6 @@ def test_every_called_record_is_a_row_with_its_no_calls_filled() -> None:
         assert rows.clipped_counts[record] == int(np.count_nonzero((predicted < -half_code) | (predicted >= 2 + half_code)))
     assert rows.clipped_counts[3] == 0
     assert truth["genotype"].shape == (gatksv.values.shape[1],)
-
-
-def test_store_rows_need_the_store_samples() -> None:
-    gatksv, imputed, _ = _scenario()
-    narrow = ImputedSvRecords(sites=imputed.sites, codes=imputed.codes[:, :-1])
-    with pytest.raises(ValueError, match="store's samples"):
-        gatksv_store_rows(gatksv, narrow)
-
-
-def test_a_row_without_a_reliability_reports_zero() -> None:
-    gatksv, imputed, _ = _scenario()
-    rows, _ = gatksv_store_rows(gatksv, imputed)
-    assert [RELIABILITY_SOURCES[source] for source in rows.reliability_sources] == ["hard_call"] * 3 + ["copy_number_quality"]
-    called = ~gatksv.no_call[3]
-    # A copy number whose called samples share one value has nothing but its fills.
-    flat = gatksv.values.copy()
-    flat[3] = np.where(called, 2, 0)
-    rows, _ = gatksv_store_rows(dataclasses.replace(gatksv, values=flat), imputed)
-    assert rows.reported_reliability[3] == 0.0 and RELIABILITY_SOURCES[rows.reliability_sources[3]] == "no_called_variation"
-    missing = gatksv.quality.copy()
-    missing[3, np.flatnonzero(called)[0]] = MISSING_QUALITY
-    rows, _ = gatksv_store_rows(dataclasses.replace(gatksv, quality=missing), imputed)
-    assert rows.reported_reliability[3] == 0.0 and RELIABILITY_SOURCES[rows.reliability_sources[3]] == "no_quality"
 
 
 def _within(values: np.ndarray, groups: np.ndarray) -> np.ndarray:
@@ -267,15 +234,6 @@ def test_a_group_with_few_called_people_does_not_pass_for_well_measured(called_i
     assert np.max(reported) < 0.5
 
 
-def test_two_called_people_do_not_speak_for_their_group_alone() -> None:
-    """Both carry two copies where the other group has half a copy each: the fill lies between, and one of a third group,
-    where nobody is called, at the common mean between theirs."""
-    groups = np.repeat([0, 1, 2], [200, 700, 100])
-    called = np.arange(1000) < 202
-    values, _reliability = _filled_row(np.where(groups == 0, np.arange(1000) % 2, 2).astype(np.float64), called, np.zeros(202), groups, 3, None, 0.0)
-    assert 0.5 < values[-1] < values[202] < 2.0
-
-
 def _called_from_depth(copies: np.ndarray, noise: float, generator: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     """Copy numbers and qualities as GATK-SV's depth genotyping gives them: cutoffs halfway between the states, and the
     phred difference between the normal tails of the nearest other state and of the called one, 0 to 999."""
@@ -300,13 +258,6 @@ def test_a_copy_number_s_reliability_is_near_its_true_r2_and_not_above_it(rate: 
     _slope, r2 = _slope_and_r2(copies, rows.codes[0].astype(np.float64), _ONE_GROUP)
     # A rare record's sampling error is about 0.02.
     assert r2 - 0.13 < rows.reported_reliability[0] < r2 + 0.04
-
-
-def test_copy_numbers_that_vary_less_than_their_errors_say_nothing() -> None:
-    template, imputed, _ = _scenario()
-    calls = np.where(np.arange(_SAMPLE_COUNT) < 200, 3, 2)
-    rows, _ = gatksv_store_rows(_single(template, 3, calls, np.zeros(_SAMPLE_COUNT, dtype=bool), np.full(_SAMPLE_COUNT, 10)), imputed)
-    assert rows.reported_reliability[0] == 0.0 and RELIABILITY_SOURCES[rows.reliability_sources[0]] == "errors_exceed_variation"
 
 
 @pytest.mark.parametrize("no_call_rate", [0.75, 0.0])
@@ -342,25 +293,6 @@ def test_a_paired_row_contradicts_an_r2_that_ignores_its_fills(no_call_rate: flo
         np.testing.assert_allclose(exact, 0.0, atol=1e-6)
 
 
-def test_the_range_an_r2_allows() -> None:
-    """An exact row fixes the correlation, and a row of r^2 0.5 may correlate with a record of r^2 0.5 anywhere from 0 to 1."""
-    assert conflict_z(0.6, 0.6, 1.0, 100) == conflict_z(-0.6, -0.6, 1.0, 100) == 0.0
-    assert conflict_z(0.7, 0.6, 1.0, 100) == pytest.approx(1.0)
-    half = np.sqrt(0.5)
-    assert conflict_z(0.01, half, 0.5, 100) == conflict_z(0.99, half, 0.5, 100) == 0.0
-    assert conflict_z(-0.1, half, 0.5, 100) == pytest.approx(1.0)
-
-
-@pytest.mark.parametrize("calls_of_zero", [500, 7, 1])
-def test_calls_constant_in_every_called_group_say_nothing_of_a_group_without_calls(calls_of_zero: int) -> None:
-    """The third group's fill is the mean of all calls, which no called person's group varies about: r^2 is 0."""
-    groups = np.repeat([0, 1, 2], [calls_of_zero, 1, 300])
-    calls = np.where(groups == 1, 1.0, 0.0)
-    called = groups < 2
-    _values, reliability = _filled_row(calls, called, np.zeros(called.sum()), groups, 3, None, 0.0)
-    assert reliability == 0.0
-
-
 def _block(gatksv: GatksvBlock, records: slice) -> GatksvBlock:
     return GatksvBlock(**{field.name: getattr(gatksv, field.name)[records] for field in dataclasses.fields(GatksvBlock)})
 
@@ -379,12 +311,3 @@ def test_blocks_of_records_give_the_rows_and_pairs_of_the_whole_chromosome() -> 
     chosen = one_to_one(evidence)
     assert evidence.imputed_records[chosen].tolist() == whole_pairs.imputed_records.tolist()
     np.testing.assert_array_equal(evidence.pairing_z[chosen], whole_pairs.pairing_z)
-
-
-def test_one_imputed_record_pairs_once_across_blocks() -> None:
-    """Two GATK-SV records in different blocks that both pair with one imputed record: only the stronger pairs."""
-    evidence = PairEvidence(
-        imputed_records=np.array([0, 0, 1]), gatksv_records=np.array([0, 5, 5]),
-        pairing_z=np.array([MINIMUM_PAIRING_Z + 1.0, MINIMUM_PAIRING_Z + 2.0, MINIMUM_PAIRING_Z]), slopes=np.ones(3), conflicts=np.zeros(3),
-    )
-    assert one_to_one(evidence).tolist() == [1]

@@ -102,7 +102,7 @@ maximum likelihood.
 
 - **On main none of the ten ends at no effect,** and 7 of them converge. r2 is at most 0.0004 below the exact fit's. The first stage does it: without it six still
   end at no effect ([`first_stage`](../first_stage)). But the 90% intervals hold only 72% of the people on average, against 84% for the exact fit.
-- **At `d8ded4db` they ended at no effect, not at a huge one.** `learned_variance` in `fits.tsv` is 200,000 to 26 million times the true one in these
+- **At `d8ded4db` they ended at no effect, not at a huge one.** The variance that the prior learned is 200,000 to 26 million times the true one in these
   fits, but a tail of the density with next to no weight carries it. Nearly all of the density is at the smallest variance.
 - **A certificate can hide it.** At `66a2022b` the last stage of the fit with one density to annotated, 0.007, seed 4 was certified,
   after an earlier stage that wasn't. The columns `last_stage_certified` and `converged` keep the two apart.
@@ -124,31 +124,7 @@ In traits without any signal the full prior ends at no effect in all 8 fits, as 
 
 ## Make it again
 
-The ten, from the public files to the table. It ends with status 1 as long as one of the ten doesn't converge or finds nothing:
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it. `fits.tsv`, with a row for each fit, is at the commit in its first line.
 
-    uv run python -m benchmarks.prior_study.convergence FOLDER
-
-On main it took 12 minutes on 16 cores, from the download to the table: a fit takes 21 to 197 s on 4 cores and at most 3.8 GB. As many run at a time as the processors allow.
-
-The fresh traits, each number of people with a run of its own:
-
-    uv run python -m benchmarks.prior_study.convergence FOLDER --people 10000 --hours 1.5 --jobs 4
-    uv run python -m benchmarks.prior_study.convergence FOLDER --people 30000 --hours 2 --jobs 4
-
-On main that took 41 minutes and 2 hours 17 minutes on 16 cores, at most 5.2 and 6.1 GB a fit. For a commit that isn't in main, here the one start, the study
-is that of `7b2dfff0` and only the package is taken from the commit:
-
-    git checkout 7b2dfff0
-    git fetch origin tag experiment/convergence/22f9c7f3 && git checkout 22f9c7f3 -- sv_pgs
-
-The five seeds at the older commit, on the people and traits made at the present one, for each `ARM` of `oracle`, `full`, `one_density`,
-`one_gaussian` and `full_sparse_start`:
-
-    uv run python -m benchmarks.prior_study.cohort small COHORTS
-    uv run python -m benchmarks.prior_study.traits --cohort COHORTS/small
-    git fetch origin tag experiment/convergence/66a2022b
-    git checkout experiment/convergence/66a2022b
-    export UV_PYTHON=3.12
-    uv run python -m benchmarks.prior_study.arms fit --cohort COHORTS/small --arm ARM --train 5000 --scenarios infinitesimal sparse --out OUT
-
-After new rows in `fits.tsv`: `uv run python -m benchmarks.summarize`.
+The ten took 12 minutes on 16 cores, from the download to the table: a fit takes 21 to 197 s on 4 cores and at most 3.8 GB. The fresh traits took 41 minutes with 10,000 people and
+2 hours 17 minutes with 30,000, on 16 cores, at most 5.2 and 6.1 GB a fit.

@@ -1,0 +1,141 @@
+"""``sv-pgs import``: the same genotypes give the same store from every kind of file, and new people get the records of the store that a model was fitted on."""
+from __future__ import annotations
+
+import struct
+import zlib
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sv_pgs import genotype_files
+from sv_pgs.artifact import sites_digest
+from sv_pgs.config import InputError, VariantClass
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore
+from sv_pgs.genotype_files import SITES_FILE, import_genotypes
+
+PEOPLE = [f"P{person}" for person in range(37)]
+SITES = [("chr1", 100, "a", "A", "G"), ("chr1", 100, "b", "A", "T"), ("chr1", 900, "sv", "N", "<DEL>"), ("chr2", 50, "c", "CT", "C"), ("chr22", 7, "d", "G", "C")]
+LENGTH = 4_000
+
+
+def _genotypes() -> np.ndarray:
+    """ALT alleles [records, people], NaN where somebody has no call."""
+    rng = np.random.default_rng(3)
+    values = rng.binomial(2, 0.3, (len(SITES), len(PEOPLE))).astype(float)
+    values[1, 4] = values[3, 36] = np.nan
+    return values
+
+
+def _vcf(path: Path, sites: list, values: np.ndarray, people: list[str]) -> Path:
+    lines = [
+        "##fileformat=VCFv4.2", *(f"##contig=<ID=chr{number}>" for number in (1, 2, 22)), '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="t">',
+        '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="l">', '##INFO=<ID=END,Number=1,Type=Integer,Description="e">', '##FORMAT=<ID=GT,Number=1,Type=String,Description="g">',
+        "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *people]),
+    ]
+    for (chromosome, position, name, ref, alt), row in zip(sites, values, strict=True):
+        facts = f"SVTYPE=DEL;SVLEN=-{LENGTH};END={position + LENGTH}" if alt == "<DEL>" else "."
+        calls = ["./." if np.isnan(value) else ("0/0", "0/1", "1/1")[int(value)] for value in row]
+        lines.append("\t".join([chromosome, str(position), name, ref, alt, ".", ".", facts, "GT", *calls]))
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _plink(path: Path, sites: list, values: np.ndarray, people: list[str]) -> Path:
+    path.with_suffix(".bim").write_text("".join(f"{chromosome[3:]} {name} 0 {position} {alt} {ref}\n" for chromosome, position, name, ref, alt in sites))
+    path.with_suffix(".fam").write_text("".join(f"0 {name} 0 0 0 -9\n" for name in people))
+    bits = np.where(np.isnan(values), 1, np.array([3, 2, 0])[np.nan_to_num(values).astype(int)])
+    padded = np.pad(bits, ((0, 0), (0, -len(people) % 4))).reshape(len(sites), -1, 4)
+    path.write_bytes(b"\x6c\x1b\x01" + (padded << np.array([0, 2, 4, 6])).sum(axis=2).astype(np.uint8).tobytes())
+    return path
+
+
+def _bgen(path: Path, sites: list, values: np.ndarray, people: list[str]) -> Path:
+    def text(size: str, value: str) -> bytes:
+        return struct.pack(size, len(value)) + value.encode()
+
+    names = b"".join(text("<H", name) for name in people)
+    samples = struct.pack("<II", 8 + len(names), len(people)) + names
+    records = []
+    for (chromosome, position, name, ref, alt), row in zip(sites, values, strict=True):
+        known = ~np.isnan(row)
+        chances = np.stack([(row == 0) & known, (row == 1) & known], axis=1).astype(np.uint8) * 255
+        block = struct.pack("<IHBB", len(people), 2, 2, 2) + np.where(known, 2, 0x82).astype(np.uint8).tobytes() + b"\x00\x08" + chances.tobytes()
+        packed = zlib.compress(block)
+        records.append(text("<H", name) + text("<H", name) + text("<H", chromosome[3:]) + struct.pack("<IH", position, 2) + text("<I", ref) + text("<I", alt) + struct.pack("<II", len(packed) + 4, len(block)) + packed)
+    header = struct.pack("<III4sI", 20, len(sites), len(people), b"bgen", 1 | 2 << 2 | 1 << 31)
+    path.write_bytes(struct.pack("<I", 20 + len(samples)) + header + samples + b"".join(records))
+    return path
+
+
+def _import(files: list[Path], store: Path, svs: Path | None = None, like: Path | None = None, threads: int = 1) -> tuple[np.ndarray, DosageStore]:
+    import_genotypes(files, store, svs, like, threads, 1 << 30)
+    opened = DosageStore.open(store)
+    return np.array(opened.read_codes(0, opened.n_variants)), opened
+
+
+def test_the_same_genotypes_give_the_same_store_from_vcf_plink_and_bgen(tmp_path: Path) -> None:
+    values = _genotypes()
+    (tmp_path / "svs.tsv").write_text(f"id\ttype\tlength\nsv\tDEL\t{LENGTH}\n")
+    codes = np.nan_to_num(values) * CODES_PER_DOSAGE
+    for row, own in enumerate(values):
+        codes[row, np.isnan(own)] = np.rint(np.nanmean(own) * CODES_PER_DOSAGE)
+    kinds = [VARIANT_CLASSES.index(kind) for kind in (VariantClass.SNV, VariantClass.SNV, VariantClass.DELETION)]
+    for ending, write in (("vcf", _vcf), ("bed", _plink), ("bgen", _bgen)):
+        found, store = _import([write(tmp_path / f"all.{ending}", SITES, values, PEOPLE)], tmp_path / ending, None if ending == "vcf" else tmp_path / "svs.tsv")
+        np.testing.assert_array_equal(found, codes)
+        table = store.variant_table
+        assert table.position.tolist() == [100, 100, 900, 50, 7] and table.chromosome.tolist() == [1, 1, 1, 2, 22]
+        assert table.variant_class.tolist()[:3] == kinds and table.annotations["sv_length"][2] == LENGTH
+        assert [name for half in store.half_samples() for name in half.names] == PEOPLE and store.half_samples()[0].namespace == "sample_name"
+
+
+def test_several_files_are_put_together_by_variant_for_the_people_they_share(tmp_path: Path) -> None:
+    values, other = _genotypes(), PEOPLE[::-1][:30]
+    first = _vcf(tmp_path / "small.vcf", SITES[:2] + SITES[3:], values[[0, 1, 3, 4]], PEOPLE)
+    second = _plink(tmp_path / "svs.bed", SITES[2:3], values[2:3, ::-1][:, :30], other)
+    alone, _store = _import([_vcf(tmp_path / "all.vcf", SITES, values, PEOPLE)], tmp_path / "alone")
+    found, store = _import([first, second], tmp_path / "both", threads=2)
+    assert store.half_samples()[0].names == tuple(PEOPLE[7:]) and store.variant_table.position.tolist() == [100, 100, 900, 50, 7]
+    whole = [0, 2, 4]  # in the others somebody's call is missing, and the mean is of other people
+    np.testing.assert_array_equal(found[whole], alone[whole][:, 7:])
+    with pytest.raises(InputError, match="nobody is in all of the files"):
+        import_genotypes([first, _plink(tmp_path / "strangers.bed", SITES[2:3], values[2:3], [f"Q{person}" for person in range(37)])], tmp_path / "none", None, None, 1, 1 << 30)
+
+
+def test_new_people_get_the_records_of_the_store_that_was_fitted(tmp_path: Path) -> None:
+    """The new file has the records in another order, one with REF and ALT the other way round, one of its own, and lacks one."""
+    values = _genotypes()
+    trained, own = _import([_vcf(tmp_path / "all.vcf", SITES, values, PEOPLE)], tmp_path / "store")
+    new = np.random.default_rng(4).binomial(2, 0.5, (5, 6)).astype(float)
+    sites = [SITES[4], ("chr1", 100, "x", "G", "A"), ("chr1", 555, "y", "A", "C"), SITES[1], SITES[2]]
+    found, store = _import([_vcf(tmp_path / "new.vcf", sites, new, [f"N{person}" for person in range(6)])], tmp_path / "new", like=tmp_path / "store")
+    expected = np.stack([2 - new[1], new[3], new[4], np.full(6, trained[3].mean() / CODES_PER_DOSAGE), new[0]]) * CODES_PER_DOSAGE
+    np.testing.assert_array_equal(found, np.rint(expected))
+    assert sites_digest(tmp_path / "new") == sites_digest(tmp_path / "store")
+    assert (tmp_path / "new" / SITES_FILE).read_bytes() == (tmp_path / "store" / SITES_FILE).read_bytes()
+    with pytest.raises(InputError, match="same genome build"):
+        _import([_vcf(tmp_path / "far.vcf", [("chr3", 1, "z", "A", "C")], new[:1], [f"N{person}" for person in range(6)])], tmp_path / "far", like=tmp_path / "store")
+
+
+def test_a_stopped_import_goes_on_and_ends_with_the_same_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(genotype_files, "PIECE_RECORDS", 2)
+    file = _plink(tmp_path / "all.bed", SITES, _genotypes(), PEOPLE)
+    _import([file], tmp_path / "at_once")
+    read, pieces = genotype_files._read_piece, []
+
+    def stopping(work: genotype_files._Work) -> None:
+        if len(pieces) == 1:
+            pieces.append(None)
+            raise KeyboardInterrupt
+        pieces.append(work.piece)
+        read(work)
+
+    monkeypatch.setattr(genotype_files, "_read_piece", stopping)
+    with pytest.raises(KeyboardInterrupt):
+        _import([file], tmp_path / "stopped")
+    assert not (tmp_path / "stopped").exists()
+    _import([file], tmp_path / "stopped")
+    assert len(pieces) == 4  # one before the stop, the stop, and the two others
+    files = {path.relative_to(tmp_path / "at_once") for path in (tmp_path / "at_once").rglob("*") if path.is_file()}
+    assert files and all((tmp_path / "at_once" / path).read_bytes() == (tmp_path / "stopped" / path).read_bytes() for path in files)

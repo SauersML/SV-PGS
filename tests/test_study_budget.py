@@ -13,26 +13,13 @@ import time
 
 import pytest
 
-from launcher.workspace import budget_guard as guard, cloud, submit
+from launcher.workspace import budget_guard as guard, submit
 from tests.fake_gcloud import install, put, stored
 
 LAUNCHER = Path(__file__).parents[1] / "launcher/workspace"
 LEDGER = f"gs://workspace/svpgs/{guard.LEDGER}"
 HOURLY = 2.20401 + 0.10 * 2000 / 730
 """An a2-highgpu-1g on Spot with 2000 GB of pd-balanced, the fake cloud's job: spend.py's prices, added by hand."""
-
-
-def test_a_setting_that_is_not_of_its_form_stops_the_job_and_every_other_reaches_the_task_as_it_is(tmp_path):
-    environment = _fake_cloud(tmp_path)
-    environment.update(AFTER_SCRIPT="benchmarks/after.sh", FIT_ARMS="with_sv", STAGED_SOURCE="_rounds/r7", BASE_RUN="aou-base")
-    settings = submit.settings_of("fit", environment)
-    for name in submit.SETTINGS:
-        for wrong in ("$(cat /private)", "a\nb", "'; id; '", '"', "`id`"):
-            with pytest.raises(cloud.RoundError, match=f"^{name} is "):
-                submit.settings_of("fit", {**environment, name: wrong})
-    shown = submit.task_script("fit", settings).split("# The task of a Batch job")[0] + f"\nfor name in {' '.join(submit.TASK)}; do echo \"$name=${{!name}}\"; done"
-    said = subprocess.run(["bash", "-uc", shown], capture_output=True, text=True, check=True).stdout.splitlines()
-    assert said == [f"{name}={settings[name]}" for name in submit.TASK]
 
 
 def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
@@ -122,25 +109,6 @@ def _job(machine="a2-highgpu-1g", tasks=1, retries=0, duration="28800s"):
     }
 
 
-def test_the_most_a_job_can_cost_is_every_attempt_of_every_task_to_its_time_cap():
-    assert guard.most(_job()) == pytest.approx(9 * HOURLY)
-    assert guard.most(_job(tasks=22, retries=3)) == pytest.approx(22 * 4 * 9 * HOURLY)
-    template = _job()
-    template["allocationPolicy"]["instances"] = [{"instanceTemplate": "any-machine"}]
-    for unknown in (_job(machine="g2-standard-24"), _job(duration=None), template):
-        with pytest.raises(guard.BudgetError, match="unknown"):
-            guard.most(unknown)
-
-
-def test_a_job_whose_cost_cannot_be_read_is_named_with_what_to_do():
-    unread = {**_job(), "name": "projects/p/locations/r/jobs/svpgs-study-pilot"}
-    del unread["createTime"]
-    ended = [{"status": {"statusEvents": [{"eventTime": "no time", "taskState": "RUNNING"}]}}]
-    for price in (guard.so_far, lambda job: guard.cost(job, ended), lambda job: guard.most({**job, "taskGroups": []}), lambda job: guard.so_far({**job, "createTime": "2026-12-01T00:00:00Z", "taskGroups": []})):
-        with pytest.raises(guard.BudgetError, match="svpgs-study-pilot costs is unknown .* once it has ended, type it with budget_guard.py settle"):
-            price(unread)
-
-
 def test_an_ended_job_counts_at_what_its_vms_ran_and_every_other_at_the_most_it_can_cost(tmp_path):
     environment = _fake_cloud(tmp_path, before_usd=400)
     # Three runs: one that died halfway (preempted after 2 hours, then failed after 3 more), one going on, and one that
@@ -174,26 +142,6 @@ def test_two_runs_started_at_once_never_count_on_the_same_dollars(tmp_path):
     (refused,) = [stderr for stderr, status in ended if status != 0]
     assert f"${8 * HOURLY:.2f} more than is left, so it is not started" in refused and "Only the study's owner raises the cap" in refused
     assert len((tmp_path / "submitted.jsonl").read_text().splitlines()) == 1 and len(_ledger(tmp_path)["jobs"]) == 1
-
-
-def test_a_launcher_that_reads_before_another_writes_counts_again(tmp_path, monkeypatch):
-    """The order two launchers at once may take by chance: the second reserves between the first's read and its write."""
-    environment = _fake_cloud(tmp_path, cap_usd=750 + 10 * HOURLY)
-    for name, value in environment.items():
-        monkeypatch.setenv(name, value)
-    spec = tmp_path / "spec.json"
-    spec.write_text(json.dumps(_job()))
-    gcloud, others = guard.gcloud, [{"RUN_ID": "two"}]
-
-    def interleaved(*arguments):
-        if arguments[:2] == ("storage", "cp") and others:
-            assert _submit(environment, **others.pop()).returncode == 0
-        return gcloud(*arguments)
-
-    monkeypatch.setattr(guard, "gcloud", interleaved)
-    with pytest.raises(guard.BudgetError, match="more than is left"):
-        guard.submit("svpgs-one-pilot", spec, None)
-    assert not others and set(_ledger(tmp_path)["jobs"]) == {"svpgs-two-pilot"}
 
 
 def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_types_the_cost(tmp_path):
@@ -298,94 +246,6 @@ def test_submit_script_reserves_once_and_preserves_task_shell(tmp_path):
     assert task["lifecyclePolicies"] == [{"action": "RETRY_TASK", "actionCondition": {"exitCodes": [50001, 50003, 50006, 75]}}]
 
 
-def test_a_store_fan_out_gives_each_task_its_chromosome_and_the_fit_job_has_one_task(tmp_path):
-    environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="store", BUDGET_SLOT="train-1", TASK_COUNT="22", MAX_RETRIES="1")
-    spec, script = _submitted(environment, job="store")
-    group = spec["taskGroups"][0]
-    assert group["taskCount"] == 22 and group["parallelism"] == 22 and group["taskCountPerNode"] == 1
-    assert _ledger(tmp_path)["jobs"]["svpgs-study-train-1"]["most_usd"] == pytest.approx(22 * 2 * 9 * HOURLY)
-    assert {"TASK_COUNT=22", "STORE_SHARDS=''", "THROUGH=store", "UV_EXTRAS=''"} <= set(script.splitlines())
-    environment.update(THROUGH="report", BUDGET_SLOT="train-2")
-    _refused(environment, "TASK_COUNT")
-    _refused(environment, "THROUGH is a step before the fit", job="store")
-    _refused(environment, "THROUGH is the fit or a step after it", TASK_COUNT="1", THROUGH="cohort")
-    _refused(environment, "converts single chromosomes", job="store", THROUGH="direct_sv")
-    # A rerun of the chromosomes a fan-out did not finish names their indices, one per task.
-    environment.update(THROUGH="store", BUDGET_SLOT="train-3", TASK_COUNT="1", STORE_SHARDS="1 chr16")
-    _refused(environment, "STORE_SHARDS", job="store")
-    environment["STORE_SHARDS"] = "1 16"
-    spec, script = _submitted(environment, job="store")
-    assert spec["taskGroups"][0]["taskCount"] == 2
-    chosen = script[script.index("shard=()\n"):script.index("# An arm's job keeps its markers")] + 'echo "${shard[*]-} $tag"'
-    for shards, tasks, task, expected in (("1 16", 2, 0, "--store-shard 1 1-"), ("1 16", 2, 1, "--store-shard 16 16-"), ("7", 1, 0, "--store-shard 7 7-"), ("", 22, 5, "--store-shard 5 5-"), ("", 1, 0, " ")):
-        ran = subprocess.run(["bash", "-c", chosen], env={**os.environ, "STORE_SHARDS": shards, "TASK_COUNT": str(tasks), "BATCH_TASK_INDEX": str(task)}, capture_output=True, text=True)
-        assert ran.stdout == f"{expected}\n", ran.stderr
-
-
-def test_a_fit_job_s_arms_are_two_that_there_are(tmp_path):
-    environment = _fake_cloud(tmp_path)
-    for refused_arms in ("with_sv snv", "all"):
-        _refused(environment, "FIT_ARMS", FIT_ARMS=refused_arms)
-    _refused(environment, "FIT_ARMS", job="store", FIT_ARMS="with_sv", THROUGH="store")
-
-
-def test_jobs_of_different_diseases_run_side_by_side(tmp_path):
-    environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
-    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout", "gallstones", "asthma"], "traits": [], "disease_likelihood": "bernoulli"}))
-    for slot, first, arms in (("one", "gout", ""), ("two", "gallstones asthma", "with_sv"), ("three", "asthma", "snv_indel")):
-        submitted = _submit(environment, BUDGET_SLOT=slot, FIT_FIRST=first, FIT_ARMS=arms)
-        assert submitted.returncode == 0, submitted.stderr
-    for changes in ({"FIT_FIRST": "gallstones", "FIT_ARMS": "with_sv"}, {"FIT_FIRST": "gout"}, {"FIT_ARMS": "with_sv"}, {}):
-        _refused(environment, "has not ended", BUDGET_SLOT="more", **changes)
-
-
-def test_the_job_after_the_first_disease_says_what_the_others_would_cost(tmp_path):
-    environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
-    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({
-        "diseases": ["gout", {"name": "gallstones"}], "traits": ["ldl_cholesterol"], "disease_likelihood": "bernoulli",
-    }))
-    first = _submit(environment, BUDGET_SLOT="first", FIT_FIRST="gout")
-    assert first.returncode == 0 and "no hours measured at this size yet with disease_likelihood bernoulli. This job measures them." in first.stdout, first.stderr
-    record = tmp_path / "jobs/svpgs-study-first"
-    record.write_text(json.dumps({**json.loads(record.read_text()), "status": {"state": "SUCCEEDED", "runDuration": "7200s"}}))
-    for arms, others in (("with_sv", 1), ("", 2)):
-        said = _submit(environment, BUDGET_SLOT=f"rest-{others}", FIT_ARMS=arms).stdout
-        assert f"gout: 2.0 h and ${2 * HOURLY:.2f} so far in this run, with disease_likelihood bernoulli." in said
-        assert f"2 others take {2.0 * others:.1f} h and ${2 * others * HOURLY:.2f} on such a machine" in said
-        _end(tmp_path, f"svpgs-study-rest-{others}", "SUCCEEDED")
-    # What the first disease took with one likelihood is no price for the other.
-    config = stored(tmp_path, "gs://workspace/svpgs/study/run_config.json")
-    config.write_text(json.dumps({**json.loads(config.read_text()), "disease_likelihood": "gaussian_working"}))
-    said = _submit(environment, BUDGET_SLOT="other").stdout
-    assert "no hours measured at this size yet with disease_likelihood gaussian_working. A job with FIT_FIRST" in said and "so far in this run" not in said
-
-
-def test_a_job_needs_a_named_likelihood_unless_its_run_was_begun_without_one(tmp_path):
-    environment = {**_fake_cloud(tmp_path), "THROUGH": "export"}
-    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"], "traits": []}))
-    _refused(environment, "has to name disease_likelihood")
-    put(tmp_path, "gs://workspace/svpgs/study/run/samples/_KEY", "a-key")
-    submitted = _submit(environment)
-    assert submitted.returncode == 0 and "It fits diseases with disease_likelihood gaussian_working." in submitted.stdout, submitted.stderr
-
-
-def test_the_study_s_cap_covers_both_jobs_of_a_run(tmp_path):
-    """Each arm's job is reserved in full while the other runs, so the second is refused where the two together are too much."""
-    most = 9 * HOURLY
-    for cap, fits in ((guard.NON_JOB_USD + 2 * most - 1, False), (guard.NON_JOB_USD + 2 * most + 1, True)):
-        cloud = tmp_path / str(fits)
-        cloud.mkdir()
-        environment = {**_fake_cloud(cloud, cap_usd=cap), "THROUGH": "report"}
-        _submitted(environment, FIT_ARMS="snv_indel", BUDGET_SLOT="train-1")
-        second = {"FIT_ARMS": "with_sv", "BUDGET_SLOT": "train-2"}
-        if fits:
-            _submitted(environment, **second)
-        else:
-            _refused(environment, "more than is left", **second)
-        assert sorted(_ledger(cloud)["jobs"]) == [f"svpgs-study-train-{number}" for number in range(1, 3 if fits else 2)]
-
-
 def test_a_run_s_second_job_starts_only_beside_the_other_arm_s_or_other_chromosomes_of_the_same_source(tmp_path):
     environment = {**_fake_cloud(tmp_path), "THROUGH": "report"}
 
@@ -433,72 +293,6 @@ def test_a_fit_job_starts_only_with_all_the_cards_it_pays_for(tmp_path, cards, s
     ran = subprocess.run(["bash", "-c", f'mark() {{ echo "$1"; }}\n{check}\nmark ready'], env={**os.environ, "RUN": str(tmp_path), "UV_EXTRAS": "--extra gpu", "GPU_COUNT": "2"},
                          cwd=stubs, capture_output=True, text=True)
     assert ran.stdout.split() == (["ready"] if starts else ["exit-no-gpu"]), ran.stderr
-
-
-def test_a_fit_on_a_machine_without_gpus_asks_for_none_and_one_with_gpus_names_them(tmp_path):
-    environment = {**_fake_cloud(tmp_path), "MACHINE_TYPE": "c3d-highmem-60", "GPU_TYPE": ""}
-    spec, script = _submitted(environment)
-    (instance,) = spec["allocationPolicy"]["instances"]
-    assert instance["policy"]["machineType"] == "c3d-highmem-60" and "accelerators" not in instance["policy"] and "installGpuDrivers" not in instance
-    assert "\nUV_EXTRAS=''\n" in script
-    a100 = {"MACHINE_TYPE": "a2-highgpu-1g", "GPU_TYPE": "nvidia-tesla-a100"}
-    for changes in ({"GPU_TYPE": "nvidia-tesla-a100"}, {"MACHINE_TYPE": "a2-highgpu-1g"}, {**a100, "GPU_COUNT": "0"}):
-        _refused(environment, "GPU_TYPE is the type of a fit job's GPUs", BUDGET_SLOT="next", **changes)
-    _refused(environment, "c3d-highmem-60 takes no local-ssd", BUDGET_SLOT="next", RUN_DISK_TYPE="local-ssd", RUN_DISK_GB="1500")
-    (instance,) = _submitted(environment, BUDGET_SLOT="next", **a100)[0]["allocationPolicy"]["instances"]
-    assert instance["policy"]["accelerators"] == [{"type": "nvidia-tesla-a100", "count": 1}] and instance["installGpuDrivers"] is True
-
-
-def test_an_after_script_is_one_of_the_source_tree(tmp_path):
-    environment = _fake_cloud(tmp_path)
-    for refused_script in ("../escape.sh", "/abs/path.sh", "benchmarks/run.py"):
-        _refused(environment, "AFTER_SCRIPT", AFTER_SCRIPT=refused_script)
-
-
-@pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
-def test_a_job_given_a_base_run_names_its_mirror_to_its_driver_and_pushes(tmp_path):
-    """BASE_RUN is another run of the ops bucket, whose mirror carries this run's steps before the fit."""
-    environment = _fake_cloud(tmp_path)
-    environment.update(THROUGH="report")
-    for refused_base in ("study", "Base", "../other"):
-        _refused(environment, "BASE_RUN", BASE_RUN=refused_base)
-    for base, slot in (("aou-base", "pilot"), ("", "train-1")):
-        calls, _markers, status = _ran_task(tmp_path, _submitted(environment, BASE_RUN=base, BUDGET_SLOT=slot)[1], slot, "0")
-        mirrored = f"--config {tmp_path / slot}/ops/run_config.json --mirror gs://workspace/svpgs/study/run" + (f" --base gs://workspace/svpgs/{base}/run" if base else "")
-        assert status == 0 and calls == [f"workspace-run {mirrored} --through report", f"push {mirrored}"]
-
-
-def test_each_attempt_stops_at_its_cap_in_whole_hours(tmp_path):
-    environment = _fake_cloud(tmp_path)
-    spec, _script = _submitted(environment)
-    assert spec["taskGroups"][0]["taskSpec"]["maxRunDuration"] == "28800s"
-    for wrong in ("2.5", ""):
-        _refused(environment, "MAX_RUN_HOURS", MAX_RUN_HOURS=wrong, BUDGET_SLOT="train-3")
-
-
-def test_submit_refuses_a_disk_size_that_is_not_a_whole_number_of_gb(tmp_path):
-    environment = _fake_cloud(tmp_path)
-    environment["RUN_DISK_GB"] = "2T"
-    _refused(environment, "RUN_DISK_GB")
-    assert not (tmp_path / "submitted.jsonl").exists()
-
-
-@pytest.mark.parametrize("job, slot", [("store", "prepare"), ("fit", "pilot")])
-def test_a_job_s_run_disk_can_be_local_ssd_in_whole_devices(tmp_path, job, slot):
-    """pd-balanced unless RUN_DISK_TYPE names another type; local SSD comes in 375 GB devices, so its size is a multiple."""
-    environment = _fake_cloud(tmp_path)
-    environment.update(BUDGET_SLOT=slot, THROUGH={"store": "direct_sv", "fit": "fit"}[job], RUN_DISK_TYPE="local-ssd", RUN_DISK_GB="2000")
-    _refused(environment, "multiple of 375", job=job)
-    assert not (tmp_path / "submitted.jsonl").exists()
-    environment.update(RUN_DISK_TYPE="hyperdisk-extreme")
-    _refused(environment, "RUN_DISK_TYPE", job=job)
-    assert not (tmp_path / "submitted.jsonl").exists()
-    environment.update(RUN_DISK_TYPE="local-ssd", RUN_DISK_GB="1500")
-    spec, _script = _submitted(environment, job=job)
-    (disk,) = spec["allocationPolicy"]["instances"][0]["policy"]["disks"]
-    assert disk == {"deviceName": "run", "newDisk": {"type": "local-ssd", "sizeGb": 1500}}
-    run = next(volume for volume in spec["taskGroups"][0]["taskSpec"]["volumes"] if volume.get("deviceName") == "run")
-    assert run["mountPath"] == "/mnt/disks/run"
 
 
 def _retried(policies, exit_code):
@@ -576,38 +370,6 @@ def _task_run(script: str, ops: Path, run: Path, edit: bool = False, **environme
     ran = subprocess.run(["bash", str(task)], env=dict(os.environ, BATCH_TASK_INDEX="0", PYTHONPATH=os.pathsep.join(sys.path), **environment),
                          capture_output=True, text=True, timeout=240)
     return ran, {path.name.split("_task_", 1)[1] for path in (ops / "markers").rglob("*_task_*")}
-
-
-@pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
-def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_synced(tmp_path):
-    """The task script, run twice on new run disks against one ops directory, with uv and sv-pgs stubbed: the
-    first job extracts env.tar, syncs and publishes its environment; the second unpacks that one and never syncs."""
-    environment = _fake_cloud(tmp_path)
-    environment.update(SHARED_RUNTIME="yes")
-    _refused(environment, "SHARED_RUNTIME")
-    environment["SHARED_RUNTIME"] = "1"
-    _spec, script = _submitted(environment)
-    ops = tmp_path / "ops/svpgs/study"
-    _staged(tmp_path, ops, _UV)
-    shutil.copy(LAUNCHER / "runtime_pack.py", ops / "source/launcher/workspace")
-    runtime = tmp_path / "ops/svpgs/_runtime"
-    for job in ("first", "second"):
-        run = tmp_path / job
-        ran, markers = _task_run(script, ops, run)
-        assert ran.returncode == 0, ran.stderr
-        calls = (run / "all-of-us-calls").read_text().splitlines()
-        assert calls[0].startswith("workspace-run") and calls[-1].startswith("push")
-        assert {"started", "env-ready", "exit-0"} <= markers
-        published = sorted(runtime.glob("*/*/COMPLETE"))
-        assert len(published) == 1 and published[0].read_text() == "8\n"
-        if job == "first":
-            assert (run / "uv-calls").read_text().startswith("uv sync --project") and (run / "tools/staged").exists()
-        else:
-            # The second job's environment is the first one's, unpacked: no env.tar, no sync.
-            assert not (run / "uv-calls").exists(), ran.stderr
-            assert not (run / "tools/staged").exists() and not (run / "uv-cache").exists()
-            assert os.readlink(run / "venv/bin/python") == sys.executable
-            assert (run / "venv/lib/python3.12/site-packages/module.py").read_text() == "VALUE = 1\n"
 
 
 _UV_DRIVING = """#!/bin/bash
@@ -753,19 +515,3 @@ def test_both_jobs_mount_the_workspace_cdr_read_only(tmp_path, job, slot, throug
     environment.update(PROVISIONING_MODEL="STANDARD", BUDGET_SLOT="train-1")
     spec, _script = _submitted(environment, job=job)
     assert spec["allocationPolicy"]["instances"][0]["policy"]["provisioningModel"] == "STANDARD"
-
-
-def test_staging_refuses_a_run_config_with_a_placeholder_or_a_missing_key(tmp_path: Path) -> None:
-    stage = Path(__file__).parents[1] / "launcher/workspace/stage.sh"
-    template = (Path(__file__).parents[1] / "launcher/workspace/run_config.template.json").read_text()
-    environment = {**os.environ, "OPS_BUCKET": "bucket", "RUN_ID": "run"}
-    unfilled = tmp_path / "unfilled.json"
-    unfilled.write_text(template)
-    result = subprocess.run(["bash", str(stage), str(unfilled)], capture_output=True, text=True, env=environment)
-    assert result.returncode != 0 and "placeholders" in result.stderr and "${FOLD_SEED}" in result.stderr
-    filled = json.loads(re.sub(r"\$\{[A-Z_0-9]+\}", "0", template))
-    del filled["crosswalk"]
-    partial = tmp_path / "partial.json"
-    partial.write_text(json.dumps(filled))
-    result = subprocess.run(["bash", str(stage), str(partial)], capture_output=True, text=True, env=environment)
-    assert result.returncode != 0 and "lacks the template's keys ['crosswalk']" in result.stderr

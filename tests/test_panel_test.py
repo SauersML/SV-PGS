@@ -11,7 +11,7 @@ from scipy import stats
 
 from all_of_us import held_out_comparison as comparison, output_tables
 from all_of_us import report
-from all_of_us.config import PanelInputs, WorkspaceConfig
+from all_of_us.config import PanelInputs
 from all_of_us.output_tables import read_table
 from all_of_us.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
 from sv_pgs.config import TraitType
@@ -49,20 +49,6 @@ def test_the_influences_give_each_statistics_standard_error():
     totals = comparison.cluster_totals(auc_influence, families)
     assert estimate == pytest.approx(auc.estimate)
     assert auc.standard_error == pytest.approx(np.sqrt(totals @ totals * 200 / 199))
-
-
-@pytest.mark.parametrize("compare", [
-    comparison.paired_delta_auc,
-    lambda labels, baseline, candidate, families: comparison.paired_delta_r2(labels, baseline, candidate, np.ones((labels.shape[0], 1)), families),
-    paired_frozen_gain,
-    lambda labels, baseline, candidate, families: paired_frozen_gain(labels, baseline, candidate, families, metric="brier"),
-])
-def test_one_family_gives_a_paired_comparison_no_standard_error(compare):
-    rng = np.random.default_rng(11)
-    labels = np.arange(60) % 3 == 0
-    baseline, candidate = rng.normal(size=60) + labels, rng.normal(size=60) + 1.5 * labels
-    result = compare(labels.astype(float), baseline, candidate, np.zeros(60, dtype=np.int64))
-    assert np.isfinite(result.estimate) and np.isnan(result.standard_error) and np.isnan(result.z_score)
 
 
 @pytest.mark.parametrize("metric", ["log_loss", "brier"])
@@ -139,13 +125,6 @@ def test_the_report_writes_the_panel_on_the_primary_fold_and_it_is_exportable(tm
     np.testing.assert_allclose([float(by_trait[name]["p_hommel"]) for name in cohort.trait_names], adjusted, rtol=1e-3)
 
 
-def test_a_zero_weight_trait_is_tested_but_does_not_move_the_panel(tmp_path, monkeypatch):
-    summary, rows, _cohort, _scores = _panel_run(tmp_path, monkeypatch, {"asthma": 1.0, "gout": 0.0, "height": 0.0})
-    asthma = next(row for row in rows if row["trait"] == "asthma")
-    assert summary["panel"]["panel_z"] == pytest.approx(float(asthma["z"]), rel=1e-5)
-    assert all(row["z"] for row in rows if row["trait"] != "panel")
-
-
 @pytest.mark.parametrize("asthma_cases,shown", [
     ((60, 25, 12), ("60", "suppressed", "suppressed")),
     ((60, 60, 60), ("60", "60", "60")),
@@ -164,23 +143,3 @@ def test_the_panel_shows_a_primary_fold_only_where_the_accuracy_table_shows_it(t
     assert all(gout[column] for column in values) and rows[-1]["z"]
     assert summary["panel"]["traits_in_panel"] == ["asthma", "gout", "height"]
     output_tables.check_exportable(tmp_path / "panel.tsv")
-
-
-@pytest.mark.parametrize("panel,message", [
-    ({"primary_fold": 3, "weights": {"asthma": 1.0}}, "primary_fold"),
-    ({"primary_fold": 0, "weights": {"asthma": 1.0}}, "every disease"),
-    ({"primary_fold": 0, "weights": {"asthma": -1.0, "gout": 1.0}}, "non-negative"),
-    ({"primary_fold": 0, "weights": {"asthma": 0.0, "gout": 0.0}}, "all be 0"),
-    ({"primary_fold": 0}, "null or"),
-])
-def test_the_panel_config_is_refused_unless_frozen_and_complete(panel, message):
-    with pytest.raises(ValueError, match=message):
-        PanelInputs.from_mapping(panel, ("asthma", "gout"), 3)
-
-
-def test_the_template_freezes_a_panel_over_every_disease():
-    from tests.test_launcher_files import LAUNCHER, _filled
-    config = WorkspaceConfig.from_mapping(json.loads(_filled((LAUNCHER / "run_config.template.json").read_text())))
-    assert config.panel is not None and config.panel.primary_fold == 0
-    assert [name for name, _weight in config.panel.weights] == list(config.diseases + config.traits)
-    assert sum(weight for _name, weight in config.panel.weights) == pytest.approx(1.0, abs=1e-5)

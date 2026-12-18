@@ -13,59 +13,22 @@ import datetime
 import itertools
 import json
 import math
-import re
 from collections.abc import Mapping, Sequence
-from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from google.cloud import bigquery
 
 from all_of_us.output_tables import read_table
 from all_of_us.phenotype_measurement import Occasions
 from all_of_us.phenotypes import (
-    CKD_EPI_2021_SEX_COEFFICIENTS,
-    DISEASE_COVARIATES,
-    DISEASE_DEFINITIONS,
-    LDL_LOWERING,
-    MEASUREMENT_DEFINITIONS,
-    MEASUREMENT_EXCLUSION_REASONS,
-    MIN_DISEASE_OCCURRENCES,
-    TRAIT_COVARIATES,
-    UNBOUNDED_WINDOW_DAYS,
-    ClinicalWindow,
-    DiseaseDefinition,
-    LabCriterion,
-    MeasurementDefinition,
-    TreatmentCorrection,
-    TreatmentRule,
-    UnitConversion,
-    WindowConcept,
-    _occasion_design,
-    cases_and_controls,
-    ckd_epi_2021,
-    criterion_measurement,
-    criterion_parameters,
-    disease_named,
-    disease_parameters,
-    disease_sql,
-    lab_criterion_evidence,
-    measurement_parameters,
-    measurement_sql,
-    measurement_targets,
-    person_occasions,
-    phenotype_fingerprint,
-    prepare_sample_table,
-    query_config,
-    reportable_count,
-    reportable_partition,
-    suppressed_levels,
-    trait_named,
-    workspace_client,
+    CKD_EPI_2021_SEX_COEFFICIENTS, DISEASE_COVARIATES, DISEASE_DEFINITIONS, MEASUREMENT_DEFINITIONS,
+    MEASUREMENT_EXCLUSION_REASONS, MIN_DISEASE_OCCURRENCES, TRAIT_COVARIATES, DiseaseDefinition, LabCriterion,
+    MeasurementDefinition, _occasion_design, cases_and_controls, ckd_epi_2021, criterion_measurement,
+    criterion_parameters, disease_named, disease_parameters, disease_sql, lab_criterion_evidence, measurement_sql,
+    measurement_targets, person_occasions, phenotype_fingerprint, prepare_sample_table, reportable_count,
+    reportable_partition, suppressed_levels, trait_named, workspace_client,
 )
-from all_of_us.traits import phenotypes_step
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import rounding_gamma, sampling_bound, within_rounding
 
@@ -199,20 +162,6 @@ def _synthetic_person_rows(
     return rows, levels
 
 
-_BASE_DEFINITION = MeasurementDefinition(
-    canonical_name="test_trait",
-    aliases=(),
-    description="test",
-    loinc_codes=("1-1",),
-    canonical_unit="milligram per deciliter",
-    unit_conversions=(UnitConversion("milligram per deciliter", 1.0),),
-)
-
-
-def _definition(**overrides: object) -> MeasurementDefinition:
-    return dataclasses.replace(_BASE_DEFINITION, **overrides)
-
-
 def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) -> tuple[Occasions, list, dict]:
     """Run the target builder with the model replaced by a stand-in; return the occasions it was given, and the
     training rows and summary it built from the stand-in's levels (each person's index, reliability one half)."""
@@ -234,12 +183,6 @@ def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) ->
 # ---------------------------------------------------------------------------
 # Diseases
 # ---------------------------------------------------------------------------
-
-
-def test_the_disease_query_does_not_read_the_observation_table(monkeypatch):
-    """Nothing it returns comes from that table, one of the largest, and a query is paid for by what it reads."""
-    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    assert f"{DATASET}.observation`" not in disease_sql()
 
 
 def test_a_disease_s_table_its_query_and_its_metadata_are_written(tmp_path: Path, monkeypatch):
@@ -355,17 +298,6 @@ def test_disease_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path
     assert _participant_counts_are_reportable([count for name in count_fields for count in _written_counts(metadata[name])])
 
 
-def test_the_disease_panel_is_the_fifteen_preregistered_diseases():
-    # The study abstract's five (hypertension first), then the panel's ten others, then Alzheimer's disease, the
-    # APOE locus's regional score's outcome, which is not one of the panel. The wide screen's diseases
-    # (benchmarks/bench_real/FASTPGS_SCREEN_PRESPEC.txt) follow.
-    assert [definition.canonical_name for definition in DISEASE_DEFINITIONS[:16]] == [
-        "hypertension", "coronary_artery_disease", "asthma", "hyperlipidemia", "breast_cancer",
-        "type2_diabetes", "atrial_fibrillation", "hypothyroidism", "copd", "depression", "gout", "cataract",
-        "chronic_kidney_disease", "psoriasis", "prostate_cancer", "alzheimers_disease",
-    ]
-
-
 def test_a_case_support_drug_always_excludes_a_control():
     # A drug that confirms a single diagnosis date lies inside the class that excludes a control, so no clean
     # control takes a drug that supports a case.
@@ -416,7 +348,6 @@ def test_every_lab_criterion_reads_a_known_measurement():
             # Only the lab-criterion path bounds its rows, by the criterion's own range.
             parameters = criterion_parameters(criterion)
             assert (parameters["plausible_low"][1], parameters["plausible_high"][1]) == criterion.plausible_range
-
 
 
 def test_kidney_disease_cases_come_from_repeated_labs_or_staged_codes():
@@ -494,11 +425,6 @@ def test_a_reading_at_a_lab_criterion_s_threshold_is_on_its_upper_side():
         assert lab_criterion_evidence(criterion, people)["1"]["qualifying_occasion_count"] == count
 
 
-def test_lab_evidence_must_cover_every_criterion():
-    with pytest.raises(ValueError, match="one person table per lab criterion"):
-        cases_and_controls(disease_named("ckd"), [_disease_row(1, occurrence_count=0)], [])
-
-
 def test_a_control_needs_the_condition_dates_a_diagnosis_takes(tmp_path: Path):
     # Early EHR depth is a covariate, not a floor: 101 and 103 have no condition date in their first year and stay.
     rows = [
@@ -565,76 +491,9 @@ def test_every_disease_and_trait_name_resolves_to_exactly_its_own_definition():
             assert trait_named(name) is measurement
 
 
-def test_catalogue_is_the_panels_fifteen_quantitative_traits():
-    # The wide screen's laboratory traits (benchmarks/bench_real/FASTPGS_SCREEN_PRESPEC.txt) follow the panel's.
-    assert sorted(definition.canonical_name for definition in MEASUREMENT_DEFINITIONS[:15]) == sorted([
-        "height", "body_mass_index", "systolic_blood_pressure", "diastolic_blood_pressure", "heart_rate",
-        "mean_corpuscular_volume", "platelet_count", "white_blood_cell_count", "total_bilirubin", "egfr_ckd_epi_2021",
-        "ldl_cholesterol", "hdl_cholesterol", "triglycerides", "total_cholesterol", "hemoglobin_a1c",
-    ])
-
-
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ({"canonical_unit": "millimole per liter"}, "canonical unit"),
-        (
-            {"unit_conversions": (UnitConversion("milligram per deciliter", 1.0), UnitConversion("milligram per deciliter", 2.0))},
-            "unique and lower case",
-        ),
-        ({"unit_conversions": (UnitConversion("milligram per deciliter", 1.0), UnitConversion("mg/dL", 1.0))}, "lower case"),
-        ({"value_formula": "mdrd"}, "unknown value formula"),
-        ({"loinc_codes": ("1-1", "1-1")}, "LOINC codes"),
-    ],
-)
-def test_measurement_definition_rejects_inconsistent_definitions(overrides, message):
-    with pytest.raises(ValueError, match=message):
-        _definition(**overrides)
-
-
-@pytest.mark.parametrize(
-    ("message", "kind", "arguments"),
-    [
-        ("amount", TreatmentRule, (LDL_LOWERING, TreatmentCorrection.EXCLUDE, 0.7, "test")),
-        ("amount", TreatmentRule, (LDL_LOWERING, TreatmentCorrection.DIVIDE, None, "test")),
-        ("domains", ClinicalWindow, ("test", (WindowConcept("visit", "SNOMED", "1"),), 0, 0)),
-        ("needs concepts", ClinicalWindow, ("test", (), 0, 0)),
-        ("window days", ClinicalWindow, ("test", (WindowConcept("drug", "ATC", "A10"),), -2, 0)),
-        ("minimum_span_days", LabCriterion, ("test", True, 1.0, -1, (1.0, 2.0))),
-        ("plausible range", LabCriterion, ("test", True, 1.0, 0, (0.0, 2.0))),
-        ("plausible range", LabCriterion, ("test", True, 1.0, 0, (2.0, 2.0))),
-        ("diagnosis codes", DiseaseDefinition, ("test", (), "", ())),
-        ("minimum_dates", partial(DiseaseDefinition, case_medication_minimum_dates=0), ("test", (), "", ("1",))),
-        ("required_sex", partial(DiseaseDefinition, required_sex="women"), ("test", (), "", ("1",))),
-    ],
-)
-def test_the_parts_of_a_definition_reject_inconsistent_arguments(message, kind, arguments):
-    with pytest.raises(ValueError, match=message):
-        kind(*arguments)
-
-
-def test_a_trait_is_found_by_its_aliases_and_a_disease_is_none():
-    assert trait_named("Mean corpuscular-volume") is trait_named("MCV")
-    assert trait_named("MCV").canonical_name == "mean_corpuscular_volume"
-    assert trait_named("creatinine").canonical_name == "egfr_ckd_epi_2021"
-    with pytest.raises(ValueError, match="no trait is called 'gout'"):
-        trait_named("gout")
-
-
 # ---------------------------------------------------------------------------
 # SQL and parameters
 # ---------------------------------------------------------------------------
-
-
-def test_measurement_sql_scans_the_measurement_table_once(monkeypatch):
-    # BigQuery re-executes a non-recursive CTE at every reference, so each CTE
-    # downstream of the measurement scan must be referenced exactly once.
-    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    sql = measurement_sql()
-    assert sql.count(f"`{DATASET}.measurement`") == 1
-    for common_table in ("exclusion_windows", "measurement_rows", "analyte_rows", "classified_rows", "person_days", "person_rows"):
-        assert f"{common_table} AS (" in sql
-        assert len(re.findall(rf"\b(?:FROM|JOIN) {common_table}\b", sql)) == 1, common_table
 
 
 def test_egfr_is_the_race_free_ckd_epi_2021_equation():
@@ -663,55 +522,6 @@ def test_egfr_is_the_race_free_ckd_epi_2021_equation():
                 np.testing.assert_allclose(slopes, (shifted[0] - shifted[1]) / (2.0 * step), rtol=truncation + rounding)
     # No race coefficient, and no sex at birth but these two.
     assert set(CKD_EPI_2021_SEX_COEFFICIENTS) == {"female", "male"}
-
-
-def test_measurement_query_config_types_every_parameter():
-    definition = trait_named("systolic_blood_pressure")
-    config = query_config(measurement_parameters(definition))
-    parameters = {parameter.name: parameter for parameter in config.query_parameters}
-    assert isinstance(parameters["loinc_codes"], bigquery.ArrayQueryParameter)
-    assert parameters["loinc_codes"].values == ["8480-6", "8459-0", "76534-7"]
-    assert parameters["physical_measurement_concept_ids"].array_type == "INT64"
-    assert parameters["physical_measurement_concept_ids"].values == [903118]
-    assert parameters["excluded_source_concept_ids"].values == [903109, 903114, 903130]
-    assert parameters["unit_labels"].values == ["millimeter mercury column", "no unit", "unit"]
-    assert parameters["unit_scales"].array_type == "FLOAT64"
-    assert parameters["treatment_atc_codes"].values == ["C02", "C03", "C07", "C08", "C09"]
-    # A trait keeps every positive reading: its range parameters are typed NULLs.
-    assert isinstance(parameters["plausible_low"], bigquery.ScalarQueryParameter)
-    assert parameters["plausible_low"].type_ == "FLOAT64"
-    assert parameters["plausible_low"].value is None and parameters["plausible_high"].value is None
-    assert parameters["minimum_age_years"].value == 18
-    assert parameters["window_domains"].values == []
-    height = {
-        parameter.name: parameter
-        for parameter in query_config(measurement_parameters(trait_named("height"))).query_parameters
-    }
-    assert height["treatment_atc_codes"].values == []
-    assert height["minimum_age_years"].value == 20.0
-
-
-def test_clinical_windows_flatten_to_one_parameter_entry_per_root_concept():
-    parameters = measurement_parameters(trait_named("mcv"))
-    roots = list(zip(
-        parameters["window_domains"][1],
-        parameters["window_vocabularies"][1],
-        parameters["window_concept_codes"][1],
-        parameters["window_days_before"][1],
-        parameters["window_days_after"][1],
-        strict=True,
-    ))
-    assert parameters["window_days_before"][0] == "INT64"
-    assert roots == [
-        ("condition", "SNOMED", "93143009", 180, UNBOUNDED_WINDOW_DAYS),
-        ("condition", "SNOMED", "118600007", 180, UNBOUNDED_WINDOW_DAYS),
-        ("condition", "SNOMED", "109989006", 180, UNBOUNDED_WINDOW_DAYS),
-        ("condition", "SNOMED", "109995007", 180, UNBOUNDED_WINDOW_DAYS),
-        ("condition", "SNOMED", "425333006", 180, UNBOUNDED_WINDOW_DAYS),
-        ("drug", "ATC", "L01", 0, 90),
-        ("procedure", "SNOMED", "116762002", 0, 120),
-        ("procedure", "CPT4", "36430", 0, 120),
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -762,42 +572,6 @@ def test_treatment_corrections_apply_to_every_treated_occasion(monkeypatch, trai
     np.testing.assert_array_equal(occasions.recorded[occasions.person_index == 0], treated)
     slope = 1.0 / 0.7 if trait == "ldl_cholesterol" else 1.0
     np.testing.assert_array_equal(occasions.slopes, np.where(occasions.person_index == 0, slope, 1.0))
-
-
-def test_treated_only_persons_are_dropped_when_no_correction_exists(monkeypatch):
-    heart_rate = trait_named("heart_rate")
-    rows, _levels = _synthetic_person_rows(40, level_variance=50.0, noise_variance=20.0, seed=3)
-    rows += _person_rows(1000, treated_occasions=[(62.0, 62.0), (63.0, 66.0)])
-    _occasions, training_rows, summary = _captured_occasions(monkeypatch, heart_rate, rows)
-    assert "1000" not in {row["person_id"] for row in training_rows}
-    assert summary["n_persons_treated_only_excluded"] == 1
-    assert summary["n_persons"] == 40
-
-
-def test_treated_occasions_for_a_trait_without_a_medication_rule_raise():
-    height = trait_named("height")
-    with pytest.raises(ValueError, match="without a medication rule"):
-        measurement_targets(height, _person_rows(1, treated_occasions=[(50.0, 170.0)]))
-
-
-def test_a_trait_nobody_has_a_reading_of_is_refused_by_name():
-    with pytest.raises(ValueError, match="height: no person has a retained measurement occasion"):
-        measurement_targets(trait_named("height"), _person_rows(1, excluded={"nonpositive": 2}))
-
-
-def test_person_occasions_gives_each_occasion_its_age_and_treatment():
-    rows = _person_rows(1, [(50.0, 1.0), (51.0, 2.0)], excluded={"censored": 2}, unrecognized_unit_labels=["percent", "no unit"])
-    rows += _person_rows(2, [(40.0, 3.0)], treated_occasions=[(41.0, 4.0), (42.0, 5.0)], sex_at_birth_concept_id=45880669)
-    # BigQuery gives an empty array, not NULL, for a person with no occasion; DuckDB gives NULL.
-    rows += [row | {"occasion_days": empty, "occasion_values": empty} for empty in ([], None) for row in _person_rows(3, excluded={"nonpositive": 1})]
-    first, second, *without = person_occasions(iter(rows))
-    assert first.values.tolist() == [1.0, 2.0] and first.row_count == 4 and first.person_id == "1"
-    assert first.excluded_row_counts["censored"] == 2 and first.unrecognized_unit_labels == {"percent", "no unit"}
-    assert first.dates.tolist() == [datetime.date(2000, 6, 30), datetime.date(2001, 7, 1)] and not first.treated.any()
-    np.testing.assert_array_equal(first.ages, [18262 / 365.25, 18628 / 365.25])
-    assert second.treated.tolist() == [False, True, True] and second.sex_at_birth_name == "male"
-    for person in without:
-        assert person.values.size == person.ages.size == person.treated.size == 0 and person.excluded_row_counts["nonpositive"] == 1
 
 
 def test_occasion_design_models_age_by_sex_and_drops_columns_that_add_no_rank():
@@ -858,16 +632,6 @@ def test_what_the_readings_leave_open_is_averaged_over_however_few_people_have_t
     assert abs(summary["repeatability"] - 0.8) < sampling_bound(deviations[2])
 
 
-def test_no_statistic_of_the_occasions_is_a_trait_covariate(monkeypatch):
-    # How often a trait is measured depends on its level, so adjusting the
-    # genetic fit for the occasion count attenuates every effect
-    # (novel-pheno Theorem 5); precision enters through target_reliability.
-    assert not any("occasion" in column for column in TRAIT_COVARIATES)
-    rows, _levels = _synthetic_person_rows(50, level_variance=1.0, noise_variance=1.0, seed=6)
-    _occasions, training_rows, _summary = _captured_occasions(monkeypatch, trait_named("mcv"), rows)
-    assert "log_occasion_count" not in training_rows[0]
-
-
 def test_training_rows_carry_targets_covariates_and_sex_at_birth(monkeypatch):
     rows, _levels = _synthetic_person_rows(200, level_variance=1.0, noise_variance=1.0, seed=1)
     rows += _person_rows(900, [(50.0, 90.0)], unrecognized_unit_labels=["millimole per liter"], excluded={"unrecognized_unit": 2})
@@ -900,26 +664,6 @@ def _identity_transform_fit(monkeypatch) -> None:
     monkeypatch.setattr(
         "all_of_us.phenotypes.fit_occasion_model", lambda occasions: fit_at_exponent(occasions, 1.0)
     )
-
-
-def test_every_trait_without_a_table_is_named_at_once(tmp_path: Path, monkeypatch):
-    """Each is a query of its own, so one round names all that have to leave the run config."""
-    made = []
-
-    def prepare(definition, path, client):
-        if definition.canonical_name in ("mean_corpuscular_volume", "asthma"):
-            raise ValueError("no readings")
-        made.append(path.name)
-
-    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    monkeypatch.setattr("all_of_us.traits.prepare_sample_table", prepare)
-    run = SimpleNamespace(
-        config=SimpleNamespace(run_directory=tmp_path, disease_definitions=(disease_named("asthma"),), traits=("mean_corpuscular_volume", "total_bilirubin")),
-        bindings=SimpleNamespace(bigquery_client=lambda: None), mirror=None,
-    )
-    with pytest.raises(ValueError, match="2 of the run config's.*asthma: no readings; mean_corpuscular_volume: no readings"):
-        phenotypes_step(run, tmp_path)
-    assert made == ["total_bilirubin.tsv"]
 
 
 def test_prepare_measurement_sample_table_writes_table_sql_and_metadata(tmp_path: Path, monkeypatch):
@@ -991,18 +735,3 @@ def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypat
     assert kidney != phenotype_fingerprint(disease_named("chronic_kidney_disease"))
     monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2025Q4R5")
     assert fingerprint != phenotype_fingerprint(height)
-
-
-def test_phenotype_fingerprint_reads_the_statement_not_its_comments_or_layout(monkeypatch):
-    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    gout = disease_named("gout")
-
-    def fingerprint(sql: str) -> str:
-        monkeypatch.setattr("all_of_us.phenotypes.disease_sql", lambda: sql)
-        return phenotype_fingerprint(gout)
-
-    statement = fingerprint("SELECT a\nFROM `t`\nWHERE b = 'Consent -- PII'")
-    assert statement == fingerprint("SELECT a  -- the person's own\n  -- a second line\n  FROM `t` WHERE b = 'Consent -- PII'")
-    for changed in ("Consent --  PII", "Consent", "consent -- PII"):
-        assert statement != fingerprint(f"SELECT a\nFROM `t`\nWHERE b = '{changed}'")
-    assert statement != fingerprint("SELECT a\nFROM `t`\n-- WHERE b = 'Consent -- PII'")

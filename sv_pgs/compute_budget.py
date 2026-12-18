@@ -22,7 +22,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError
 from sv_pgs.progress import log, process_bytes
 
 _CGROUP_V1_UNLIMITED = (2**63 - 1) // os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PAGE_SIZE")

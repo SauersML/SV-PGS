@@ -71,8 +71,6 @@ other methods over `full` is larger than in traits chosen at random.
 
 ## Make it again
 
-    uv run python -m benchmarks.prior_study.convergence FOLDER --arms exact_oracle oracle full full_near_start one_gaussian
-    cp FOLDER/fits.tsv benchmarks/results/weak_signal/
-    uv run python -m benchmarks.summarize
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it. `fits.tsv`, with a row for each fit, is at the commit in its first line.
 
 A fit took 3 to 83 minutes on 4 cores and at most 3.9 GB, an exact one with the true prior up to 111 minutes and 11.2 GB.

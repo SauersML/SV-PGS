@@ -7,9 +7,10 @@ import numpy as np
 
 from sv_pgs.artifact import load_model
 from sv_pgs.cli import main
+from sv_pgs.code_arrays import code_sums
 from sv_pgs.config import VariantClass
 from sv_pgs.copy_number import allele_count_decode, copy_number_codes_per_unit, modal_copy_numbers
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VariantTable, code_sums, write_dosage_store
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VariantTable, write_dosage_store
 
 PEOPLE, TRAINED, SILENT = 300, 240, 60
 SNV, MIRRORED, ABSENT, IMPUTED, COPIES = range(5)

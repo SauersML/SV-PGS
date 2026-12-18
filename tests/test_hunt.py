@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from benchmarks import drivers, hunt
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError
 from tests.test_drivers import haplotypes  # noqa: F401  a fixture
 
 SMALL = hunt.MIDDLE | {"people": 1_000, "records": 500, "causal": 0.5}

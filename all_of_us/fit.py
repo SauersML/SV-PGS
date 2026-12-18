@@ -27,7 +27,7 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, 
 from sv_pgs.finished import Unit, clean, empty, facts, places
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import acceptance, unscorable_codes
-from sv_pgs.phase_timer import GB, timing
+from sv_pgs.progress import GB, timing
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 LOGGER = logging.getLogger(__name__)

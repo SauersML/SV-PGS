@@ -20,8 +20,8 @@ import numpy as np
 from cyvcf2 import VCF
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, U8Array, U16Array
+from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import VariantClass
-from sv_pgs.dosage_store import MAXIMUM_CODE
 from sv_pgs.variant_typing import variant_class_and_length
 
 PASSING_FILTER = "PASS"
