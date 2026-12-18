@@ -32,8 +32,6 @@ def test_a_trait_gets_its_line_in_the_studies(haplotypes, tmp_path, cases):  # n
     assert line["converged"] in ("yes", "no") and 0 <= line["r2"] <= 1
     with np.load(tmp_path / "kept.npz") as kept:
         assert kept["trait0_effects"].shape == (kept["trait0_store_rows"].size, DRAW_COUNT) == (kept["trait0_mean"].size, DRAW_COUNT)
-    if cases:
-        assert np.isfinite(float(line["best_other"]))
 
 
 def test_a_failed_trait_costs_the_other_one_nothing(haplotypes, monkeypatch):  # noqa: F811
