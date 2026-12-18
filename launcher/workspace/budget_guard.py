@@ -185,10 +185,15 @@ def left(ledger: dict) -> tuple:
                        f"${NON_JOB_USD} kept for storage and queries, ${remaining:.2f} left of the study's ${ledger['cap_usd']:.2f}")
 
 
-def submit(name: str, spec: Path, upload) -> None:
-    """The job reserved in the ledger, ``upload``'s file copied to its URL, and the job submitted. The reservation is
-    taken back only where the submission failed and Batch says it has no such job."""
-    entry = {"most_usd": most(json.loads(spec.read_text(encoding="utf-8"))), "reserved_at": time.time(), "id": uuid.uuid4().hex}
+def within(costs: list, cap_usd: float) -> bool:
+    """Whether jobs that cost so much, or can at most, stay within a cap. Their sum is rounded once, so their order changes nothing."""
+    return math.fsum(costs) <= cap_usd
+
+
+def submit(name: str, spec: Path, upload, shared: str, cap_usd: float) -> None:
+    """The job reserved in the ledger, ``upload``'s file copied to its URL, and the job submitted, unless the jobs of ``shared``, its round, can cost more
+    than ``cap_usd`` with it. The reservation is taken back only where the submission failed and Batch says it has no such job."""
+    entry = {"most_usd": most(json.loads(spec.read_text(encoding="utf-8"))), "reserved_at": time.time(), "id": uuid.uuid4().hex, "round": shared}
 
     def reserve(ledger: dict) -> None:
         bring_up_to_date(ledger)
@@ -199,6 +204,10 @@ def submit(name: str, spec: Path, upload) -> None:
         if remaining < 0:
             raise BudgetError(f"{name} can cost ${entry['most_usd']:.2f}, ${-remaining:.2f} more than is left, so it is not started. With it: {shown}. "
                               "Only the study's owner raises the cap (budget_guard.py cap)")
+        costs = [job.get("cost_usd", job["most_usd"]) for job in ledger["jobs"].values() if job.get("round") == shared]
+        if not within(costs, cap_usd):
+            raise BudgetError(f"{name} can cost ${entry['most_usd']:.2f}, ${math.fsum(costs) - cap_usd:.2f} more than is left of the ${cap_usd:.2f} for {shared} (spend_cap_usd), "
+                              "so it is not started. A job that goes on counts at the most it can cost, and one that has ended at what it did")
 
     def release(ledger: dict) -> None:
         if ledger["jobs"].get(name) == entry:
