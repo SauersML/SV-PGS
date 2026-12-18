@@ -26,9 +26,9 @@ from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.piece_chains import chains_bytes, explained_bytes, widest_set
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
-from sv_pgs.product_statistics import BLOCK_RECORDS
 from sv_pgs.progress import GB
 from sv_pgs.shared_rows import sums_bytes
+from sv_pgs.store_block_source import BLOCK_RECORDS
 from sv_pgs.trait_data import trait_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -137,7 +137,7 @@ def coming_bytes(size: FitSize) -> int:
 
 
 def held_genotypes_bytes(size: FitSize) -> int:
-    """What a fit asks the ledger for to have its genotypes (``training_codes``)."""
+    """What a fit asks the ledger for to have its genotypes (``TrainingCodes``)."""
     return size.places + (size.genotypes if size.on_memory else 0)
 
 

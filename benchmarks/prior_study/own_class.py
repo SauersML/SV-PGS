@@ -30,6 +30,7 @@ from pathlib import Path
 import numba
 import numpy as np
 
+from benchmarks.machine import processor
 from benchmarks.prior_study.arms import Cohort, accuracy
 from benchmarks.prior_study.ceiling import (
     ALL_GIVEN,
@@ -37,7 +38,6 @@ from benchmarks.prior_study.ceiling import (
     conditional_terms,
     linked,
     posterior_mean,
-    processor,
     read_trait,
     sweep_once,
 )

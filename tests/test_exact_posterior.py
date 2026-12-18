@@ -12,10 +12,9 @@ from sv_pgs.binary_likelihood import BernoulliSites, bernoulli_ascent
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField
-from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, scale_mixture_prior
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes
+from sv_pgs.shared_codes import TrainingCodes
+from sv_pgs.store_block_source import StoreGenotypeBlockSource, compute_product_statistics
 from tests.budgets import cpu_budget
 from tests.test_binary_likelihood import _dense_step, _weak_prior
 from tests.stores import all_codes, write_store

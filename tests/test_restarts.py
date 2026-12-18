@@ -11,7 +11,7 @@ import pytest
 from sv_pgs import fit_model, full_data_fit, null_fit, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.finished import RECORD
-from sv_pgs.genotype_statistics import STATISTICS, load_statistics, save_statistics
+from sv_pgs.store_block_source import STATISTICS, load_statistics, save_statistics
 from tests.stores import trait_request, trait_store, training_statistics
 
 

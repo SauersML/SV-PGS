@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sv_pgs import effect_law, law_learning, piece_chains, product_statistics
+from sv_pgs import effect_law, law_learning, piece_chains, store_block_source
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.law_learning import CHAINS, NUMBERS, PASSES, STARTS, Learned, Starts, learn
@@ -43,7 +43,7 @@ class Made:
         write_store(root, [milli])
         store, self.covariates = DosageStore.open(root), np.column_stack([np.ones(SAMPLES), covariate])
         self.target, self.training = target, np.arange(SAMPLES) < TRAINING
-        self.statistics = product_statistics.compute_product_statistics(store, all_codes(store), self.covariates, target[:, None], 1, cpu_budget(), WORKSPACE_BYTES)
+        self.statistics = store_block_source.compute_product_statistics(store, all_codes(store), self.covariates, target[:, None], 1, cpu_budget(), WORKSPACE_BYTES)
         everywhere, rows = np.concatenate(list(foreign.values())), self.statistics.active_rows
         self.foreign = everywhere[rows]
         # A column that is the same for a record of the trait's own whatever stands beside it.
@@ -72,7 +72,7 @@ class Made:
 
 @pytest.mark.parametrize("yes_no", [False, True])
 def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool) -> None:
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", BLOCK_CAP)
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
     alone, beside = Made(tmp_path / "alone", ""), Made(tmp_path / "beside", "in pieces of their own")
     assert not alone.foreign.any() and beside.foreign.sum() == 90
     one, other = alone.learnt(yes_no), beside.learnt(yes_no)
@@ -142,7 +142,7 @@ def test_a_law_begins_with_the_moment_s_variance_in_the_mean_over_the_trait_s_ow
 
 
 def test_the_slopes_of_a_piece_are_those_of_the_trait_s_own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", BLOCK_CAP)
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
     made, generator = Made(tmp_path / "store", "among the others"), np.random.default_rng(8)
     trait, sets = made.trait(), 2 * len(STARTS)
     starts = Starts(trait, made.columns, made.base, len(STARTS), CHAINS, PASSES, 3)
@@ -161,7 +161,7 @@ def test_the_slopes_of_a_piece_are_those_of_the_trait_s_own_records(tmp_path: Pa
 
 
 def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_their_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", BLOCK_CAP)
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
     made = Made(tmp_path / "store", "among the others")
 
     def learning() -> Starts:
@@ -183,7 +183,7 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
 
 
 def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", BLOCK_CAP)
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
     made, held, make = Made(tmp_path / "store", "among the others"), [], Starts._chains
     with memory_scope(cpu_budget()) as broker:
         starts = Starts(made.trait(), made.columns, made.base, len(STARTS), CHAINS, PASSES, 3)

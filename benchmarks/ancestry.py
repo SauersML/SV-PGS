@@ -32,6 +32,7 @@ from scipy.stats import norm
 
 from benchmarks import compare_commits, contest, methods
 from benchmarks.fetch import fetch
+from benchmarks.machine import processor
 from benchmarks.prior_study import cohort as mosaic
 from benchmarks.prior_study.traits import ANCESTRY_VARIANCE, covariate_part, study_table
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
@@ -188,7 +189,7 @@ def exact(cohort: Path, seeds: list[int], out: Path) -> None:
                 target = out / cohort.name / name / f"exact_{assumed}.json"
                 target.parent.mkdir(parents=True, exist_ok=True)
                 save(target.with_suffix(".npz"), genetic_mean=score)
-                target.write_text(json.dumps({"commit": compare_commits.git("rev-parse", "HEAD"), "processor": contest.processor()}))
+                target.write_text(json.dumps({"commit": compare_commits.git("rev-parse", "HEAD"), "processor": processor()}))
             print(f"{cohort.name}: exact_{assumed} at heritability {heritability}", flush=True)
 
 

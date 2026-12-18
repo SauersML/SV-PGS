@@ -13,11 +13,10 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, joined, shares
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.scale_mixture import MomentStart
-from sv_pgs.tie_members import TieGroups
+from sv_pgs.store_block_source import GenotypeSufficientStatistics, TieGroups
 
 _RECORD_ARRAYS = ("squares", "left", "own", "the pieces' members", "their turns")
 _PEOPLE_ARRAYS = ("weights", "their roots", "the projector's roots", "the target")

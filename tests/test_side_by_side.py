@@ -13,7 +13,7 @@ from sv_pgs.dual_solve import BlockWork
 from sv_pgs.full_data_fit import _transposed_products, _transposed_times
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.tie_members import TieGroups
+from sv_pgs.store_block_source import TieGroups
 from sv_pgs.trait_data import genotype_products, genotypes_times
 from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource

@@ -1,9 +1,5 @@
 # Does the search of the learned prior settle, and on something?
 
-<!-- version -->
-*Made with 22f9c7f3 (2026-12-16), the newest of 8 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
-<!-- /version -->
-
 **Answer.** Not reliably, and less often with more people. On main of 16 December 2026, with 10,000 records and 24 fresh traits with a signal,
 21 fits converged with 10,000 people and 17 with 30,000. None ran away to a score ten times too large, and 0 and 1 were cut off, after 1.5 and
 2 hours. With 10,000 people 1 fit ended at "no effect" although an exact fit of one Gaussian prior finds a signal; with 30,000 none did. With 99,999

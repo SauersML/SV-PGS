@@ -16,10 +16,10 @@ from sv_pgs.annotation_design import LawColumns
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, moment_starts, state_digest
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.posterior_chains import sample_further
 from sv_pgs.progress import log, timing
+from sv_pgs.store_block_source import GenotypeSufficientStatistics
 from sv_pgs.trait_data import Trait
 
 GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]

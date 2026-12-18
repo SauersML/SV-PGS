@@ -88,7 +88,7 @@ A fit goes through the library in this order:
 | Step | Modules |
 |---|---|
 | Check the request, open the genotypes | `fit_model`, `dosage_store` |
-| Read every genotype twice for each variant's mean, spread, copies and product with the traits | `product_statistics`, `genotype_statistics` |
+| Read every genotype twice for each variant's mean, spread, copies and product with the traits | `store_block_source` |
 | Lay out each trait's fit, and what its prior can depend on | `stage2_wiring`, `annotation_design` |
 | A measured trait: sample its effects and learn the law they follow | `learned_fit`, `trait_data`, `law_learning`, `posterior_chains` |
 | A yes/no trait: learn its prior and solve for the effects under it | `scale_mixture`, `prior_search`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
