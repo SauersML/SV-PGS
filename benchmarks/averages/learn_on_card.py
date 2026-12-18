@@ -1,6 +1,6 @@
 """``learn_law``'s laws for many traits at once, learned from the genotypes on one card, and what the effects under them predict.
 
-    python -m benchmarks.averages.learn_on_card COHORT STORE OUT [--traits 100] [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--columns in_exon] [--yes_no]
+    python -m benchmarks.averages.learn_on_card COHORT STORE OUT [--traits 100] [--starts few many] [--chains 4] [--inner 10] [--rounds 65/8] [--burn 2] [--kept 8] [--columns in_exon] [--yes_no]
 
 COHORT is a folder of ``panel_cohort`` and STORE its genotypes; the traits are those of ``on_card``, or with ``--yes_no`` its yes/no traits, whose effects are on the log odds. Each trait is learned by
 ``law_learning.learn``, as in a fit, all side by side: their chains are columns of the same reads (``card_fits``).
@@ -41,7 +41,7 @@ def main() -> None:
     parser.add_argument("cohort", type=Path)
     parser.add_argument("store", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--starts", nargs="+", default=["few", "wide"])
+    parser.add_argument("--starts", nargs="+", default=law_learning.STARTS)
     parser.add_argument("--rounds", type=learn_law.schedule, default=(65, 8), help="ROUNDS, or ROUNDS/SHARE; more follow until a trait has settled")
     for name, number in (("traits", 100), ("chains", 4), ("inner", 10), ("burn", 2), ("kept", 8), ("seed", 11)):
         parser.add_argument(f"--{name}", type=int, default=number)
