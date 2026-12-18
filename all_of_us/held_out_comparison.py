@@ -20,7 +20,7 @@ import numpy as np
 from scipy import special, stats
 
 from sv_pgs._typing import NDArray
-from sv_pgs.column_space import column_space
+from sv_pgs.covariates import column_space
 
 
 @dataclass(frozen=True)

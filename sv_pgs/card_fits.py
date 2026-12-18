@@ -35,12 +35,13 @@ from sv_pgs.card_sampler import (
     squares,
 )
 from sv_pgs.card_shares import Share
-from sv_pgs.column_space import covariate_basis
+from sv_pgs.covariates import covariate_basis
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_chains import NO_EFFECT
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.posterior_chains import CHAINS
+from sv_pgs.trait_data import Trait
 
 
 def _equal(one: np.ndarray, other: np.ndarray) -> bool:
@@ -64,9 +65,9 @@ def _runs(places: Sequence[int]) -> list[slice]:
 
 
 class _Asked(NamedTuple):
-    """A place for a ``trait`` (``law_learning.Trait``) and what else ``CardStarts`` takes."""
+    """A place for a ``trait`` and what else ``CardStarts`` takes."""
 
-    trait: Any
+    trait: Trait
     columns: effect_law.OwnColumns
     base: F64Array
     count: int
@@ -79,11 +80,11 @@ class _Asked(NamedTuple):
         """Whether one sampler can have both: two measured traits or two yes/no ones, with the same members, covariates and columns but for the frequency, and all else but the trait. Its people may be others, if as many pieces are drawn at once. The
         covariates are compared as everybody has them, for each trait's own are in the basis of its people."""
         def told(own: _Asked) -> tuple[Any, ...]:
-            main = own.trait.main
-            return main.ties.group, main.sign, own.columns.others, to_host(main.gaussian.adjusted.everybody)
+            ties = own.trait.ties
+            return ties.group, ties.sign, own.columns.others, to_host(own.trait.gaussian.adjusted.everybody)
 
         def at_once(own: _Asked) -> int:
-            return drawn_at_once(len(own.base), int(own.trait.main.training_counts[0]))
+            return drawn_at_once(len(own.base), own.trait.people)
 
         alike = self[3:] == other[3:] and (self.trait.labels is None) == (other.trait.labels is None) and at_once(self) == at_once(other)
         return alike and all(map(_equal, told(self), told(other)))
@@ -130,17 +131,17 @@ class _Shared:
 
     def __init__(self, source: Any, asked: Sequence[_Asked]) -> None:
         first, cupy = asked[0], source.array_module
-        main, count, each, self._count = first.trait.main, first.count, first.chains, first.count
-        given = np.asarray(to_host(main.gaussian.adjusted.everybody), dtype=np.float64)
+        ties, count, each, self._count = first.trait.ties, first.count, first.chains, first.count
+        given = np.asarray(to_host(first.trait.gaussian.adjusted.everybody), dtype=np.float64)
 
         def widened(values: np.ndarray) -> np.ndarray:
             """With as many columns whoever is among the traits: some people's covariates can span less."""
             return np.pad(values, ((0, 0), (0, given.shape[1] - values.shape[1])))
 
-        everybody, *adjusted = _once(widened(own) for own in (covariate_basis(given).columns, *(to_host(one.trait.main.gaussian.covariates) for one in asked)))
+        everybody, *adjusted = _once(widened(own) for own in (covariate_basis(given).columns, *(to_host(one.trait.gaussian.covariates) for one in asked)))
         self._cupy, self._asked = cupy, asked
-        counted = min(int(one.trait.main.training_counts[0]) for one in asked)
-        self.laid = LaidOut(cupy, source.held_records(), main.ties.group, main.sign, everybody, len(asked) * max(count * each, CHAINS), counted)
+        counted = min(one.trait.people for one in asked)
+        self.laid = LaidOut(cupy, source.held_records(), ties.group, ties.sign, everybody, len(asked) * max(count * each, CHAINS), counted)
         self._law, chain = np.divmod(np.arange(len(asked) * count * each), each)
         self._learning: list[_Laws | None] = [None] * len(asked)
         self._sampling: list[_Laws | None] = [None] * len(asked)
@@ -161,8 +162,8 @@ class _Shared:
             placed = {id(own): of_everybody if own is everybody else Covariates(cupy, share.placed(cupy, own.T)) for own in adjusted}
             covariates = [placed[id(own)] for own in adjusted for _start in range(count)]
 
-            def of_people(values: Callable[[Any], np.ndarray]) -> Any:
-                return share.placed(cupy, np.repeat(np.stack([values(one.trait.main) for one in asked]), count, axis=0))
+            def of_people(values: Callable[[Trait], np.ndarray]) -> Any:
+                return share.placed(cupy, np.repeat(np.stack([values(one.trait) for one in asked]), count, axis=0))
 
             targets = about = told = None
             if labels is not None:
@@ -170,9 +171,9 @@ class _Shared:
                 weights, without = cupy.repeat(about.weights, count, axis=0), about.pull[cupy.asarray(self._law // count)]
                 weighed = cupy.empty((records, laws), dtype=np.float32)
             else:
-                weights, targets = of_people(lambda main: main.weights[:, 0]), of_people(lambda main: main.root[:, 0] * main.projected_targets[0])
+                weights, targets = of_people(lambda trait: trait.weights), of_people(lambda trait: trait.root * trait.target)
                 without = targets[cupy.asarray(self._law)]
-                weighed = cupy.repeat(cupy.asarray(np.stack([one.trait.main.member_squares[:, 0] for one in asked], axis=1), dtype=np.float32), count, axis=1)
+                weighed = cupy.repeat(cupy.asarray(np.stack([one.trait.squares for one in asked], axis=1), dtype=np.float32), count, axis=1)
             learning = CardSampler(
                 cupy, layouts, People(cupy, covariates, weights, without, self._law, share), None, cupy.zeros((records, self._law.size), dtype=np.float32),
                 names=np.column_stack([self._law % count, chain]), sets=sets, passes=first.passes, seed=first.seed, before=first.before, numbers=NUMBERS,
@@ -275,7 +276,7 @@ class _Shared:
         slopes = {piece: own for _left, of_card in found for piece, own in of_card.items()}
         if (left := found[0][0]) is not None:  # a yes/no trait's noise stays 1
             for own, of_fit in zip(places, left.reshape(len(self._asked), self._count, -1)[list(places)].mean(axis=2), strict=True):
-                self._noise[own] = of_fit / self._asked[own].trait.main.residual_dimension[0]
+                self._noise[own] = of_fit / self._asked[own].trait.degrees
         return {own: (self._noise[own].copy(), {piece: of_law[own * self._count : (own + 1) * self._count] for piece, of_law in slopes.items()}) for own in places}
 
     def _prior(self, card: _OnCard, of_fits: Sequence[_Laws | None]) -> Prior:
@@ -495,8 +496,8 @@ class _Fit:
 class CardStarts(_Fit):
     """``law_learning.Starts`` of a trait whose genotypes are on cards. Its stretches are the pieces of the cards' first layout, and only that one is read."""
 
-    def __init__(self, trait: Any, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, before: int, seed: int) -> None:
-        source = trait.main.gaussian.source
+    def __init__(self, trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, before: int, seed: int) -> None:
+        source = trait.gaussian.source
         super().__init__(source, *source.together(_seated, _Asked(trait, columns, base, count, chains, passes, before, seed), last=True))
         self.trait, self.count, self._columns, self._base, self._laws = trait, count, columns, base, _Laws()
         self.noise, self.seconds, self._visits, self._often = np.full(count, trait.noise), 0.0, np.zeros(trait.own.size), passes * chains // 2
@@ -543,7 +544,7 @@ class CardStarts(_Fit):
         began, moved = time.perf_counter(), range(len(self.stretches)) if stretches is None else stretches
         groups = self._sets[tuple(moved)]
         self.noise, self._slopes = self._call("learn", _Read(self._laws, self.noise, groups, keep), last=True)
-        self.trait.main.gaussian.count.note(self._chains, "learning")
+        self.trait.gaussian.count.note(self._chains, "learning")
         self.seconds += time.perf_counter() - began
         if keep:
             self._visits[np.concatenate([self._shared.pieces[piece] for group in groups for piece in self._shared.groups[group]])] += 1.0

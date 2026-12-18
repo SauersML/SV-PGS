@@ -12,7 +12,7 @@ from scipy.stats import entropy
 
 from sv_pgs import place_weights
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
-from sv_pgs.tie_members import TieGroups
+from sv_pgs.store_block_source import TieGroups
 from tests.oracles import DenseDualSource
 
 GRID = np.array([-3.0, -1.0, 0.5])

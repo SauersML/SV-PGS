@@ -119,14 +119,15 @@ model that found no genetic variance it can measure gets a single row. The table
 numbers don't support any yet.
 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published slope with frequency of -0.5, flatter below a frequency of about 0.6%, and from no difference between
-structural and small variants or between short and long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
+kinds of variants or between short and long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
 say so. For a measured trait, whose law of effects is learned from samples, two columns tell how much it learned about the ratio and the slopes:
 
 - `left_of_prior`: how wide the interval of the law's own number for this still is after the data, in units of its width before them.
 - `chance_it_matters`: the chance that the law needs this number at all. Before the data it is 0.5.
 
 Near 1 and 0.5 the trait said nothing about it. A small width alone is no finding: together with a small chance it says that the number stayed close to where it started. The number for the ratio is one for all
-types of SVs together, and so is that for the length. `nan` stands where the law has no such number: for the ratio of repeats, and for yes/no traits.
+types of SVs together and another for repeats, each against SNVs alone, while the ratio itself counts short indels among the small variants. That for the length is one for all SVs. `nan` stands where the
+law has no such number: for yes/no traits.
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the
 variants' own variances added up to 70% of the truth for single letters, 66% for indels and 57% for deletions. So the share of deletions comes out too low as well, by about a sixth in
@@ -150,6 +151,8 @@ variants and alleles in the same order and dosage units. Anything else is refuse
   effects are not sampled, it is usually too small. With fits of that kind, on simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
   genetic value of 66 to 78% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
   Those of a measured trait, whose effects are sampled, held 80 to 89% in the same kind of data.
+- `genetic_low`, `genetic_high`: the ends of the score's 90% range, straight from the same 64 draws, so it can be lopsided. It is a range for the person's genetic value, as far as the store's
+  variants carry it, and not for the trait, which varies much more. It holds the truth a little more often than the score plus or minus 1.64 standard deviations (measured traits: .5 to 1.1 points).
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
@@ -173,5 +176,5 @@ reasons and with what is left open, these weights by name.
 `converged` does not speak for the sampling of a measured trait's posterior, whose own error is the model's `chains_error`: a share of the score's variance, and a warning above 1/64.
 
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
-the fit is solved to. Its scores stay, near 0, but `genetic_variance` is NaN, because a value near 0 would claim that they are
+the fit is solved to. Its scores stay, near 0, but `genetic_variance` and the range are NaN, because a value near 0 would claim that they are
 known exactly. `predictive_variance` stays too: what the fit does not explain is part of its noise.

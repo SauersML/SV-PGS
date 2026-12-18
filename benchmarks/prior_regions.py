@@ -43,7 +43,7 @@ import numpy as np
 from scipy.stats import norm
 
 from benchmarks import simulate
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.prior_study.arms import (
     density_hyperparameters,
     given_prior,

@@ -29,8 +29,8 @@ from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
+from sv_pgs.store_block_source import TieGroups
 from sv_pgs.tilted_laws import _components
-from sv_pgs.tie_members import TieGroups
 
 STRETCH = 512
 """The records of one stretch. On 66 solutions of one trait of 100,000 people and 100,000 records, r2 was .450 at 256, .451 at 512,

@@ -18,7 +18,7 @@ In people no method has seen, how much of the reachable accuracy does each metho
 | `lasso` | bigstatsr's penalized regression | individuals | none |
 | `ridge` | ridge regression, one prior variance per allele (VanRaden's GBLUP) | individuals | none |
 | `gblup` | the same, one prior variance per standard deviation (GCTA's GBLUP) | individuals | 1% |
-| `logistic_ridge` | the prior of `ridge` for the log odds of a yes/no trait, its variance by Laplace's approximation of the restricted likelihood; only for yes/no traits, and only in the part on few cases | individuals | none |
+| `logistic_ridge` | the prior of `ridge` for the log odds of a yes/no trait, its variance by Laplace's approximation of the likelihood (with more people than records to a quarter of its logarithm); only for yes/no traits, and only in the part on few cases | individuals | none |
 | `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics | 1% |
 | `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics | 0.5% |
 | `ldpred2` | LDpred2-auto | summary statistics | 1% |

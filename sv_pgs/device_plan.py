@@ -223,7 +223,7 @@ class ShardedDualSource(DualTileSource):
         cls, codes: Any, statistics: Any, budget: ComputeBudget, workspace_bytes: int,
     ) -> ShardedDualSource:
         """One Stage 0 pass's reduced LD blocks over every device of ``budget``, each device taking its own from the fit's ``codes``
-        (``training_codes.TrainingCodes``). They do so at once, so each plans with an equal share of the host's memory."""
+        (``shared_codes.TrainingCodes``). They do so at once, so each plans with an equal share of the host's memory."""
         from sv_pgs.compute_budget import _try_import_cupy
         from sv_pgs.store_block_source import StoreGenotypeBlockSource, reduced_block_layout
 
