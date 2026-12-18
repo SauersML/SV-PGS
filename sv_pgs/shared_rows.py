@@ -191,15 +191,16 @@ def _copy(typingctx, target, t, source, s, lanes):
 
 
 @intrinsic
-def _count_in(typingctx, target, t, source, s, lanes):
-    """target[t] += source[s], in the target's precision, which is the higher one."""
+def _count_in(typingctx, target, source, s, lanes):
+    """The only row of the target += source[s], in the target's precision, which is the higher one."""
     def generated(context, builder, signature, arguments):
-        (own, at, other, of, _lanes), size = zip(arguments, signature.args), _bytes_of(target)
-        into, out_of = (_row(context, builder, kind, array, context.cast(builder, *place, types.intp), lanes) for (array, kind), place in ((own, at), (other, of)))
+        ((own, kind), (other, of_other), at, _lanes), size = zip(arguments, signature.args), _bytes_of(target)
+        into = _row(context, builder, kind, own, context.get_constant(types.intp, 0), lanes)
+        out_of = _row(context, builder, of_other, other, context.cast(builder, *at, types.intp), lanes)
         exact = builder.fpext(builder.load(out_of, align=_bytes_of(source)), ir.VectorType(context.get_value_type(target.dtype), lanes.count))
         builder.store(builder.fadd(builder.load(into, align=size), exact), into, align=size)
         return context.get_dummy_value()
-    return types.void(target, t, source, s, lanes), generated
+    return types.void(target, source, s, lanes), generated
 
 
 @intrinsic
@@ -749,7 +750,7 @@ def _hand_over_people(form, far, leaving, steps, entering, noted, s, blocks, col
             _take_covariates(tile[:here], image, people[start : start + here], covered, theirs, explained, lanes)
             _people_out(tile[:here], carried, start, mine, together, lanes)
         for i in range(here):
-            _count_in(counted, 0, tile, i, lanes)
+            _count_in(counted, tile, i, lanes)
         for g in range(entering.groups.shape[0]):
             _back_block(form, entering, g, b, far, tile[:here], held, rows[entering.ahead[entering.start[g]] :], total[g * GROUP :], lanes)
     sums[s, column : column + columns] = counted[0, :columns]
