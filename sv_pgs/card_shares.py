@@ -15,12 +15,17 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
 
+import numpy as np
+
 from sv_pgs.compute_budget import _cupy_device_context
+from sv_pgs.cuda import kernel
 from sv_pgs.packed_genotypes import GROUP
 
 # The people of one block of threads in a move, CHUNK in cuda/genotypes.cu: 32 for each of 256 threads; it orders the terms of a sum.
 CHUNK = 8_192
 """The people whose terms a sum over people takes together, as in ``cuda/genotypes.cu``."""
+# A launch's threads: eight warps of 32, as everywhere; no result depends on it.
+_THREADS = 256
 
 T = TypeVar("T")
 
@@ -76,9 +81,14 @@ def alone(people: int) -> Share:
 
 
 def by_chunk(cupy: Any, one: Any, other: Any) -> Any:
-    """The products [chunk][row of one][row of other] of the rows of two arrays [row][person] in float64, summed over each ``CHUNK`` of people."""
-    chunks = [[rows[:, start : start + CHUNK].astype(cupy.float64) for rows in (one, other)] for start in range(0, one.shape[1], CHUNK)]
-    return cupy.stack([first @ second.T for first, second in chunks])
+    """The products [chunk][row of one][row of other] of the rows of two arrays [row][person] in float64, summed over each ``CHUNK`` of people.
+    A pair's sum has the same bits whatever other rows there are."""
+    people, ones, others = one.shape[1], len(one), len(other)
+    out = cupy.empty((-(-people // CHUNK), ones, others))
+    for chunk, start in enumerate(range(0, people, CHUNK)):
+        first, second = (cupy.ascontiguousarray(rows[:, start : start + CHUNK], dtype=cupy.float64) for rows in (one, other))
+        kernel("shares", "products")((-(-ones * others // _THREADS),), (_THREADS,), (first, second, np.int32(first.shape[1]), np.int32(ones), np.int32(others), out[chunk]))
+    return out
 
 
 class Shares:
