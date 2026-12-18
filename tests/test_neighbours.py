@@ -95,6 +95,23 @@ def _pairs(rng: np.random.Generator, linked: np.ndarray) -> np.ndarray:
     return np.stack([markers, np.where(rng.random(own.shape) < linked[:, None], markers, own)], axis=1).reshape(160, linked.size, 2).sum(axis=2).astype(float)
 
 
+def test_rare_variants_that_share_a_carrier_by_accident_are_no_neighbours(tmp_path: Path) -> None:
+    """300 variants with 2 to 6 carriers among 1,000 people have nothing to do with each other, but most of them share a carrier with one of the others. Only the last two are really linked: both have the same three carriers."""
+    rng, values = np.random.default_rng(12), np.zeros((300, 1_000))
+    for record, carriers in enumerate(rng.integers(2, 7, 300)):
+        values[record, rng.choice(1_000, carriers, replace=False)] = 1.0
+    values[298:] = 0.0
+    values[298:, [5, 17, 400]] = 1.0
+    store = _store(tmp_path, "rare", values, np.arange(300))
+    shared = values[:298] @ values[:298].T - np.diag(values[:298].sum(axis=1))
+    with DosageStore.open(store) as own:
+        neighbours = learn(own, np.arange(1_000), np.arange(300), 1)
+    assert np.mean(shared.max(axis=1) > 0) > 0.9
+    # Counted in 1,490 such variants: .97 of them share a carrier with another, and .04 share more than is an accident by the rule.
+    assert np.mean(neighbours.beside[:298, 0] >= 0) < 0.1
+    assert neighbours.beside[298, 0] == 299 and neighbours.beside[299, 0] == 298
+
+
 def test_the_range_is_as_wide_as_neighbours_are_off_in_each_person(tmp_path: Path) -> None:
     """In half of the new people the pairs are linked as in the fit's, in the others hardly. Every second variant is missing, and every third record is there turned round."""
     rng, home = np.random.default_rng(8), np.arange(400) < 200
