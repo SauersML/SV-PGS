@@ -22,6 +22,8 @@ processors each has a process for its search (``own_process``): ``resident`` is 
 ``planned`` is what the package itself took ``resident`` for at that moment (``progress.process_bytes``), by which it decides how many traits go on.
 ``forecast`` is what the fit said before it began that it would take at the most, and ``kept`` the same with the products among each trait's own people, which stay while there is room.
 No ``resident`` may be above ``kept``, or above ``forecast`` where everybody has every trait.
+On graphics cards ``card`` is the most that one of them held in the whole fit, with the genotypes, which give way. ``card_needed`` is the most beside these at any look, and
+``card_forecast`` what the fit said of that before it began: it must not be below.
 With ``--plain`` ``OUT/traits_N/course.tsv`` has both at every look: a difference may come with a curvature and has to go with it.
 ``OUT/searches.tsv`` has a row for each such process: what it holds that no other maps, before its first search and at its highest.
 
@@ -119,6 +121,8 @@ class Watch(threading.Thread):
         self.searches: dict[int, list[int]] = {}
         """What each process of a search held for itself before its first one, and at its highest."""
         self.failed: list[str] | None = None
+        self.card = self.card_needed = 0
+        """The most that a card held, and the most beside what gives way there."""
         self.begins, self.began, self.last, self.ended = held_bytes(), time.monotonic(), 0.0, threading.Event()
 
     def within(self, stage: str, work: Callable[..., Any]) -> Callable[..., Any]:
@@ -139,6 +143,11 @@ class Watch(threading.Thread):
         self.write()
 
     def look(self) -> None:
+        for broker in self.brokers:
+            for card in broker.meters:
+                self.card = max(self.card, broker.peak(card))
+                with broker._lock:  # both at one moment
+                    self.card_needed = max(self.card_needed, broker.held(card) - sum(lease.nbytes for lease in broker.leases if lease.cache and lease.pool == card))
         for process, seen in list(self.searches.items()):
             with contextlib.suppress(OSError):  # it has ended
                 seen[1] = max(seen[1], own_bytes(str(process)))
@@ -169,7 +178,7 @@ class Watch(threading.Thread):
     def write(self) -> None:
         aside = self.place.with_suffix(".part")
         aside.write_text(json.dumps({
-            "seconds": time.monotonic() - self.began, "failed": self.failed, "before": self.begins, "searches": list(self.searches.values()), "stages": {stage: vars(highest) for stage, highest in self.stages.items()},
+            "seconds": time.monotonic() - self.began, "failed": self.failed, "before": self.begins, "searches": list(self.searches.values()), "card": self.card, "card_needed": self.card_needed, "stages": {stage: vars(highest) for stage, highest in self.stages.items()},
         }))
         os.replace(aside, self.place)
         self.place.with_name("course.tsv").write_text("seconds\tresident_gb\tplanned_gb\n" + "".join(f"{at:.1f}\t{held / GB:.3f}\t{planned / GB:.3f}\n" for at, held, planned in self.course))
@@ -265,24 +274,26 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
                 running.wait()
                 end = f"ended after {given.minutes:g} minutes"
         size = [given.people, given.records, count]
-        said = re.findall(r"these fits take up to ([\d.]+) GB of the [\d.]+ GB that are free(?:, \d+ at a time; with ([\d.]+) GB no .*)?$", (folder / "fit.log").read_text(errors="replace"), re.MULTILINE)
+        log = (folder / "fit.log").read_text(errors="replace")
+        said = re.findall(r"these fits take up to ([\d.]+) GB of the [\d.]+ GB that are free(?:, \d+ at a time; with ([\d.]+) GB no )?", log)
         forecast = max((float(least) for least, _kept in said), default=0.0)
         kept = max((float(whole or least) for least, whole in said), default=0.0)
-        found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None, "searches": []}
+        card_forecast = max(map(float, re.findall(r"on each card up to ([\d.]+) GB", log)), default=0.0)
+        found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None, "searches": [], "card": 0, "card_needed": 0}
         if found["failed"] is not None:
             end = "; ".join(found["failed"]) or "fitted"
         searches += [[commit, *size, *(f"{nbytes / GB:.3f}" for nbytes in seen)] for seen in found["searches"]]
         each = given.records * count * np.dtype(np.float64).itemsize
         for stage, highest in found["stages"].items() or [("none", vars(Highest()))]:
             sums = highest["live"], highest["missed"], highest["resident"], highest["planned"], sum(highest["leases"].values()), found["before"]
-            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), forecast, kept, f"{found['seconds']:.0f}", end])
+            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), forecast, kept, *(f"{found[name] / GB:.3f}" for name in ("card", "card_needed")), card_forecast, f"{found['seconds']:.0f}", end])
             for kind in ("arrays", "leases"):
                 for name, nbytes in sorted(highest[kind].items(), key=lambda entry: -entry[1])[:40]:
                     file, _, line = name.split(" < ")[0].partition(":")
                     source = linecache.getline(str(Path("sv_pgs") / file), int(line)).strip()[:110] if kind == "arrays" and line.isdigit() else ""
                     held.append([*size, stage, kind, f"{nbytes / GB:.4f}", f"{nbytes / each:.2f}", name, source.replace("\t", " ")])
         # After every fit: a job that ends early keeps the fits before.
-        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb forecast_gb kept_gb seconds end".split()
+        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb forecast_gb kept_gb card_gb card_needed_gb card_forecast_gb seconds end".split()
         (out / "fits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *fits]) + "\n")
         header = "commit people records traits before_gb highest_gb".split()
         (out / "searches.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *searches]) + "\n")
