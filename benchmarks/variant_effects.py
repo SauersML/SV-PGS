@@ -1,9 +1,9 @@
 """How far a fit's report on types of variants (``sv_pgs.effects_by_type``) can be trusted: each number against the truth of the simulated
 studies of ``benchmarks.drivers``.
 
-    uv run --with msprime python -m benchmarks.variant_effects KEPT ROWS --out FOLDER --workers 8
+    uv run --with msprime python -m benchmarks.variant_effects RUN ... --out FOLDER --workers 8
 
-KEPT is the folder that ``drivers --keep`` filled with each fit's posterior law, or the exact posterior's draws, and ROWS the file it wrote with ``--out``. No model
+RUN is a folder that ``benchmarks.run drivers --keep`` filled: each fit's scores, and its posterior law or the exact posterior's draws. No model
 is fitted: a study is simulated again from its point and seed. The true effects go through the same functions as the fit's
 draws. What is about these people comes from the effects that were drawn; the ratio and the slopes, which are about where
 effects come from, from the law they were drawn from.
@@ -16,7 +16,6 @@ not converge. Only the last have effects to report on, but no intervals: they ar
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -29,7 +28,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from scipy.stats import norm
 
-from benchmarks import drivers, panel_people
+from benchmarks import drivers, panel_people, run, side_by_side
 from benchmarks.drivers_map import APART
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.draw_laws import SampledDraws
@@ -48,8 +47,8 @@ don't depend on which variants have an effect, so a posterior that is right has 
 BIAS = 0.1
 """The largest bias that is allowed."""
 REAL = "real haplotypes"
-FITS = {"package": "package", "without_svs": "without_svs", "reference": "best"}
-"""What ``drivers --methods`` calls a posterior, and its name in the rows: a fit with and without the SVs, and the exact one under the true prior."""
+FITS = "package", "without_svs", "best"
+"""The posteriors: a fit with and without the SVs, and the exact one under the true prior."""
 THIRDS = ("weakest third", "middle third", "strongest third")
 COVARIATES = 0.2**2 + 0.2**2 / 4
 """The variance age and sex give a trait in ``drivers.simulate``."""
@@ -169,10 +168,9 @@ def linked(layout: Layout, nearest: np.ndarray) -> tuple[Layout, dict[tuple[str,
     return replace(layout, types=tuple(map(str, sets)), index=index), {key: members for key, members in groups.items() if members.size}
 
 
-def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[list[Row], list[Part]]:
-    """The rows of one kept posterior, ``line`` the study's own from the file of the fits. The exact one is settled where its chains agree."""
-    kept, knobs, method = np.load(path), line["knobs"], path.stem.split("_", 2)[2]
-    (fit,) = (fit for name, fit in FITS.items() if method.startswith(name))
+def studied(path: Path, line: Mapping[str, Any], fit: str, panel: Path | None) -> tuple[list[Row], list[Part]]:
+    """The rows of the posterior that ``fit`` kept in ``path``, ``line`` the study's own (``drivers.gathered``). The exact one is settled where its chains agree."""
+    kept, knobs = np.load(path), line["knobs"]
     if (real := line.get("haplotypes") == "real") and panel is None:
         raise ValueError("this study's people are made of real haplotypes: --panel says where they are")
     study = drivers.simulate(knobs, line["seed"], panel_people.Panel(panel) if real else None)
@@ -317,7 +315,7 @@ def counts(studies: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
     for moved, fit in product(sorted({study_of(line)[2] for line in studies}), ("package", "without_svs")):
         here = [line for line in studies if study_of(line)[2] == moved]
         ended = [line[fit] for line in here if fit in line]
-        stopped = sum(fit not in line and not {fit, "point"}.isdisjoint(line["failed"]) for line in here)
+        stopped = sum(fit in line["failed"] for line in here)
         traits = [trait for fitted in ended for trait in fitted]
         if ended or stopped:
             made.append(dict(zip(COUNTS, (
@@ -339,20 +337,19 @@ def table(columns: Sequence[str], rows: Iterable[Mapping[str, object]]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("kept", type=Path)
-    parser.add_argument("rows", type=Path, nargs="+")
+    parser.add_argument("runs", type=Path, nargs="+")
     parser.add_argument("--panel", type=Path, help="the folder that panel_people prepared, for studies on people of real haplotypes")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=1)
     arguments = parser.parse_args()
-    studies = [json.loads(line) for path in arguments.rows for line in path.read_text(encoding="utf-8").splitlines()]
-    lines = {"_".join([str(line["point"]), str(line["seed"]), name, *(["real"] if line.get("haplotypes") == "real" else []), *line["moved"]]): line for line in studies for name, fit in FITS.items() if fit in line}
-    files = sorted(path for path in arguments.kept.glob("*.npz"))
-    if missing := sorted(set(lines) - {path.stem for path in files}):
+    of_run = {folder: drivers.gathered(side_by_side.read(folder / run.LINES)) for folder in arguments.runs}
+    studies = [study for found in of_run.values() for study in found]
+    fits = {run.kept(folder, study["setting"], study["seed"] - study["point"], fit): (study, fit) for folder, found in of_run.items() for study in found for fit in FITS if fit in study}
+    if missing := sorted(path.stem for path in fits if not path.exists()):
         print(f"{len(missing)} fits have no kept posterior: {' '.join(missing[:20])}", file=sys.stderr)
     rows, parts, failed = [], [], []
     with ProcessPoolExecutor(arguments.workers) as pool:
-        waiting = {pool.submit(studied, path, lines[path.stem], arguments.panel): path.stem for path in files if path.stem in lines}
+        waiting = {pool.submit(studied, path, *fit, arguments.panel): path.stem for path, fit in sorted(fits.items(), key=lambda item: item[0]) if path.exists()}
         for done in as_completed(waiting):
             try:
                 found = done.result()
@@ -362,7 +359,7 @@ def main() -> None:
                 failed.append(waiting[done])
                 print(f"FAILED {waiting[done]}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     if not rows:
-        raise SystemExit(f"none of {len(lines)} fits could be read")
+        raise SystemExit(f"none of {len(fits)} fits could be read")
     rows.sort()
     arguments.out.mkdir(parents=True, exist_ok=True)
     (arguments.out / "counts.tsv").write_text(table(COUNTS, counts(studies)), encoding="utf-8")
@@ -372,7 +369,7 @@ def main() -> None:
     valued, named = ([row for row in some if row.settled and np.isfinite(row.truth) and np.isfinite(row.estimate)] for some in (rows, chosen))
     print(f"{len(settled) - len(valued)} of {len(settled)} numbers of settled fits have no value or no truth and are left out of the tables of groups")
     (arguments.out / "summary.tsv").write_text(table(SUMMARY, summary(valued)), encoding="utf-8")
-    (arguments.out / "knobs.tsv").write_text(table(BY_KNOB, by_knob(named, {study_of(line): line["knobs"] for line in lines.values()})), encoding="utf-8")
+    (arguments.out / "knobs.tsv").write_text(table(BY_KNOB, by_knob(named, {study_of(study): study["knobs"] for study in studies})), encoding="utf-8")
     (arguments.out / "links.tsv").write_text(table(BY_LINK, by_links(parts)), encoding="utf-8")
     print(f"{len(waiting) - len(failed)} fits read, {len(failed)} failed")
     if failed:

@@ -64,25 +64,42 @@ def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram
     return total / sweeps
 
 
-def references(study: Study, seed: int, keep: Path | None = None) -> dict[str, list[dict[str, float]]]:
-    """The best possible score and ridge regression, for each trait. ``apart`` is how far the r2 of the sampler's two chains
-    are from each other after ``sweeps`` each. ``seed`` is of the ridge regression's draws. The best score's draws of the effects [draws, records] go to the file ``keep``."""
-    started, training = time.perf_counter(), study.training
+def observed(study: Study) -> np.ndarray:
+    """float32 [records, people]: the observed dosages, less their mean in training."""
     dosages = study.codes.astype(np.float32) / 127
-    dosages -= dosages[:, :training].mean(axis=1, keepdims=True)
-    covariates = np.column_stack([np.ones(training), study.covariates[:training]])
-    basis = np.linalg.qr(covariates)[0].astype(np.float32)
-    ridge = fit_exact_gaussian(dosages[:, :training], covariates, study.traits[:training], RIDGE_DRAWS, seed)
-    ridged, best, kept = time.perf_counter(), [], {"effects": study.effects.astype(np.float32)}
+    dosages -= dosages[:, : study.training].mean(axis=1, keepdims=True)
+    return dosages
+
+
+def with_constant(study: Study) -> np.ndarray:
+    """The covariates of those who train, a constant before them."""
+    return np.column_stack([np.ones(study.training), study.covariates[: study.training]])
+
+
+def ridge(study: Study, seed: int) -> list[dict[str, float]]:
+    """Ridge regression's score of each trait. ``seed`` is of its draws."""
+    started, dosages, traits = time.perf_counter(), observed(study), range(study.traits.shape[1])
+    fit = fit_exact_gaussian(dosages[:, : study.training], with_constant(study), study.traits[: study.training], RIDGE_DRAWS, seed)
+    found = [judged(study, trait, fit.effects[:, trait, 0] @ dosages[:, study.held]) for trait in traits]
+    seconds = (time.perf_counter() - started) / len(traits)
+    return [score | {"seconds": seconds} for score in found]
+
+
+def best(study: Study, keep: Path | None = None) -> list[dict[str, object]]:
+    """The best possible score of each trait. ``apart`` is how far the r2 of the sampler's two chains are from each other after ``sweeps`` each, and it has ``converged`` where that is at
+    most ``APART``. Its draws of the effects [draws, records] go to the file ``keep``. What it expects of the held-out people joins ``study.likely``."""
+    started, training, dosages = time.perf_counter(), study.training, observed(study)
+    basis = np.linalg.qr(with_constant(study))[0].astype(np.float32)
+    found, kept = [], {"effects": study.effects.astype(np.float32)}
     design = dosages[:, :training] - (dosages[:, :training] @ basis) @ basis.T
     gram = design @ design.T
-    near = linked(gram)
+    near, causal = linked(gram), np.minimum(study.causal, 1 - 1e-9)  # the sampler's log odds are infinite at 1
 
     def chain(trait: int, times: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
         """The effects' posterior mean, and draws of them [draws, records]."""
         outcome, total = study.traits[:training, trait], np.zeros(gram.shape[0])
         noise, scale = (None, study.noise) if np.unique(outcome).size == 2 else (study.noise, 1.0)
-        visited = walk(design, basis, outcome, gram, noise, study.causal, study.variance / scale, near, times * BURN, times * SWEEPS, seed, total)
+        visited = walk(design, basis, outcome, gram, noise, causal, study.variance / scale, near, times * BURN, times * SWEEPS, seed, total)
         draws = np.array([(np.sqrt(scale) * effects).astype(np.float32) for sweep, effects in enumerate(visited) if sweep % (times * EVERY) == 0])
         return np.sqrt(scale) * total / (times * SWEEPS), draws
 
@@ -97,9 +114,9 @@ def references(study: Study, seed: int, keep: Path | None = None) -> dict[str, l
                     break
             kept[f"trait{trait}_effects"] = np.concatenate([draws for _mean, draws in chains])
             study.likely[trait] = judge.beyond(study.covariates[study.held], (kept[f"trait{trait}_effects"] @ study.genotypes[:, study.held].astype(np.float32)).T.astype(np.float64))
-            best.append(judged(study, trait, means.mean(axis=0) @ dosages[:, study.held]) | {"apart": apart, "sweeps": times * SWEEPS})
+            score = judged(study, trait, means.mean(axis=0) @ dosages[:, study.held])
+            found.append(score | {"apart": apart, "sweeps": times * SWEEPS, "converged": "yes" if apart <= APART else "no"})
     if keep is not None:
         np.savez_compressed(keep, **kept)
-    found = {"ridge": [judged(study, trait, ridge.effects[:, trait, 0] @ dosages[:, study.held]) for trait in traits], "best": best}
-    seconds = {"ridge": ridged - started, "best": time.perf_counter() - ridged}
-    return {method: [row | {"seconds": seconds[method] / len(traits)} for row in rows] for method, rows in found.items()}
+    seconds = (time.perf_counter() - started) / len(traits)
+    return [score | {"seconds": seconds} for score in found]

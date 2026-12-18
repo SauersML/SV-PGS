@@ -18,7 +18,8 @@ from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, half_bytes
 from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
-from tests.test_sweep_models import host_reference, sweep_problem
+from tests.sweep_problem import sweep_problem
+from tests.test_sweep_models import host_reference
 
 _PIECE = 50  # blocks of 84, 54 and 108 members: pieces of 50 and shorter ones
 

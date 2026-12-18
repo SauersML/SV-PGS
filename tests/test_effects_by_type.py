@@ -51,7 +51,7 @@ def near(study: dict[str, np.ndarray], record: int) -> np.ndarray:
     return fits[np.argsort(np.abs(study["position"][fits] - study["position"][record]), kind="stable")[:PARTNERS]]
 
 
-def test_types_by_class_and_length() -> None:
+def test_a_record_s_type_goes_by_its_class_and_length() -> None:
     classes, lengths = np.array([SNV, "deletion", "deletion", "insertion", REPEAT, COPY_NUMBER, "inversion"]), np.array([1, 49, 50, np.nan, 10, 3_000, 700])
     assert variant_types(classes, lengths).tolist() == [SNV, SHORT_INDEL, "deletion", "insertion", REPEAT, COPY_NUMBER, "inversion"]
 

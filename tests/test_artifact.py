@@ -15,7 +15,7 @@ import pytest
 from sv_pgs import artifact
 from sv_pgs.artifact import (
     MODEL_FORMAT, FittedModel, Provenance, cohort_digest, code_digest, load_model, model_part, model_subset,
-    offset_digest, predict, predict_models, save_model, sites_digest, store_digest, write_effects, write_predictions,
+    offset_digest, predict, predict_models, save_model, sites_digest, store_digest, with_fit, write_predictions,
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.code_arrays import open_column, write_column
@@ -23,7 +23,7 @@ from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, sites_md5
 from sv_pgs.draw_laws import range_of
 from sv_pgs.effect_law import SavedLaw
-from sv_pgs.effects_by_type import effect_report
+from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
 from sv_pgs.fit_model import certificate_parts
@@ -496,42 +496,38 @@ def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: 
     )
     model = replace(model, hyperparameters=(law, model.hyperparameters[1]))
     save_model(tmp_path / "model", model)
-    for name, given in (("people", {}), ("cases", {"prevalence": np.array([np.nan, 0.1])})):
-        np.savez(tmp_path / f"{name}.npz", sample_indices=np.arange(_SAMPLES), **given)
-        assert write_effects(tmp_path / "model", store_root, tmp_path / f"{name}.npz", tmp_path / f"{name}.tsv", cpu_budget()) == {}
-    header, *lines = [line.split("\t") for line in (tmp_path / "people.tsv").read_text(encoding="utf-8").splitlines()]
-    rows = [dict(zip(header, line, strict=True)) for line in lines]
+    model = load_model(tmp_path / "model")
+
+    def reported(asked: FittedModel, prevalence: dict[str, float]) -> list[dict[str, str]]:
+        with DosageStore.open(store_root) as store:
+            lines, = effect_report([asked], store, np.arange(_SAMPLES), prevalence, 10**9, 2)
+        return [dict(zip(REPORT, (f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line), strict=True)) for line in lines]
+
+    prevalence = {model.model_names[1]: 0.1}
+    rows, cases = reported(model, {}), reported(model, prevalence)
     assert {row["status"] for row in rows} == {"experimental, no interval"} and {row["type"] for row in rows} == {"all", "snv"}
     shares = {row["model"]: row for row in rows if row["quantity"] == "share"}
     assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
     settled, other = (shares[name] for name in model.model_names)
-    assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the fit did not settle") and not {"low", "high"} & set(header)
+    assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the fit did not settle") and not {"low", "high"} & set(REPORT)
     assert all("published slope of -0.5" in row["note"] for row in rows if row["quantity"] == "slope_with_frequency")
     # What the trait taught its law stands beside the quantity that this shapes. The second model's law isn't learned from samples.
     said = {(row["model"], row["quantity"]): (row["left_of_prior"], row["chance_it_matters"]) for row in rows}
     assert {key for key, values in said.items() if values != ("nan", "nan")} == {(model.model_names[0], "slope_with_frequency")}
     assert said[model.model_names[0], "slope_with_frequency"] == ("0.1", "0.8")
     # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
-    sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
+    sized = [{row["model"] for row in found if row["quantity"].startswith("above_")} for found in (rows, cases)]
     assert sized == [{model.model_names[0]}, set(model.model_names)]
-    with pytest.raises(FileExistsError):
-        write_effects(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "people.tsv", cpu_budget())
     # A fit that found nothing would report the shares of its prior.
-    save_model(tmp_path / "empty", replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])}))
-    assert write_effects(tmp_path / "empty", store_root, tmp_path / "people.npz", tmp_path / "empty.tsv", cpu_budget()) == {}
-    empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
-    assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "nan", "nan", "the fit found no genetic variance it can measure"]]
-    # A trait whose fit failed costs the others nothing and is named with its reason, and the file of the people to score will do.
-    save_model(tmp_path / "part", replace(model, refusals=("model 0: the fit failed: no start",)))
-    np.savez(tmp_path / "scored.npz", sample_indices=np.arange(_SAMPLES), covariates=np.zeros((_SAMPLES, _COVARIATES)), covariate_names=np.array(model.covariate_names),
-             prevalence=np.array([np.nan, 0.1]))
-    assert write_effects(tmp_path / "part", store_root, tmp_path / "scored.npz", tmp_path / "part.tsv", cpu_budget()) == {model.model_names[0]: "no start"}
-    assert (tmp_path / "part.tsv").read_text(encoding="utf-8").splitlines()[1:] == [
-        line for line in (tmp_path / "cases.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[1] + "\t")
-    ]
+    nothing = replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])})
+    empty = [list(row.values())[2:] for row in reported(nothing, {}) if row["model"] == model.model_names[0]]
+    assert empty == [["all", "20", "genetic_variance", "nan", "nan", "nan", "the fit found no genetic variance it can measure"]]
+    # A trait whose fit failed costs the others nothing and is named with its reason.
+    (part,), failed = with_fit([replace(model, refusals=("model 0: the fit failed: no start",))])
+    assert failed == {model.model_names[0]: "no start"} and reported(part, prevalence) == [row for row in cases if row["model"] == model.model_names[1]]
 
 
-def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -> None:
+def test_a_prediction_keeps_its_digits_where_effects_and_covariates_cancel(store_root: Path) -> None:
     model = _model(np.random.default_rng(54), store_root)
     with DosageStore.open(store_root) as store:
         samples = np.arange(store.n_samples)

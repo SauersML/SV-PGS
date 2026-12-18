@@ -54,7 +54,7 @@ def test_the_pooled_model_is_the_stacked_cohorts() -> None:
     np.testing.assert_allclose(pooled.residual_variance, [residual, residual], rtol=1e-14)
 
 
-def test_the_model_saves_and_loads(tmp_path) -> None:
+def test_a_measurement_model_comes_back_as_it_was_saved(tmp_path) -> None:
     model = group_measurement_model(np.array([0.4, 0.3]), np.array([0.9, 0.5]))
     model.save(tmp_path / "model.npz")
     loaded = MeasurementModel.load(tmp_path / "model.npz")

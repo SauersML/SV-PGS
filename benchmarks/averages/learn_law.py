@@ -399,15 +399,13 @@ def told(found: dict, names: Sequence[str]) -> dict:
 
 
 def columns_of(records: dict[str, np.ndarray], spread: np.ndarray, people: int) -> tuple[LawColumns, OwnColumns, np.ndarray]:
-    """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: ``spread_of`` the ``people``. None counts
-    as rarer than with one allele among them, for they don't say how much rarer it is. On the straight line in the logarithms a genotype that hardly varies in the fit would lie so far outside
-    that a law drawn a little steeper than the true one gives it any effect at all. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
+    """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: ``spread_of`` the ``people``; one
+    that never varies among them counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}
-    variance = np.maximum(spread, 1.0 / people)
+    variance = np.maximum(spread, 1e-12)
     kinds = {name: np.isin(records["kind"], [CLASSES.index(own) for own in classes]) for name, classes in (("repeat", ("str_vntr_repeat",)), ("indel", ("deletion", "insertion")))}
-    design = LawColumns.of(variance, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], kinds, annotations, {})
-    columns, scale = design.at(slice(None), variance)
-    return design, columns, scale + np.log(np.maximum(spread, 1e-12) / variance)
+    design = LawColumns.of(variance, people, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], kinds, annotations, {})
+    return design, *design.at(slice(None), variance, people)
 
 
 def known_of(file: Path | None, trait: str, names: Sequence[str]) -> np.ndarray | None:

@@ -127,7 +127,10 @@ def _score_people(result: Path, store_path: Path, table: Path, output: Path, bes
             log(line)
         rows, measured = _scored(model, store, people, np.arange(len(people.names)), covariates, observed, used_as, budget)
     write_table(output, SCORE_COLUMNS, rows)
-    print("\n".join([*_said_of_accuracy(measured, model), *cost, *_doubts(model, failed), f"Scores: {output}"]))
+    nobody = "How good the scores are can only be said from people whose trait is known and who weren't in the fit, and here are none."
+    if (result / ACCURACY).exists():
+        nobody += f" {result / ACCURACY} says it for the people held out of the fit."
+    print("\n".join([*(_said_of_accuracy(measured, model) if measured else [nobody, ""]), *cost, *_doubts(model, failed), f"Scores: {output}"]))
     if measured:
         write_table(beside, ACCURACY_COLUMNS, measured)
         print(f"Accuracy among the people who didn't train the model: {beside}")
@@ -189,6 +192,7 @@ def fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str
         raise FileExistsError(f"{folder} holds a finished result. Choose another name, or delete it")
     folder.mkdir(parents=True, exist_ok=True)
     with kept_in(folder / LOG):
+        log(f"this machine: {budget.describe()}")
         return _fit_people(store_path, table, folder, traits, covariates, hold_out, budget)
 
 
@@ -205,7 +209,6 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
         write_table(folder / PEOPLE, ("id", *traits), zip(people.names, *used_as.values()))
         if (store_path / SITES_FILE).exists():
             shutil.copyfile(store_path / SITES_FILE, folder / SITES_FILE)
-        whole.warn_endings()
         (model,), failed = with_fit([whole])
         measured: list[tuple[object, ...]] = []
         if held.any():
@@ -218,7 +221,8 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
         tell("what each type of variant contributes")
         types, = effect_report([model], store, _some(people, request.training.any(axis=1)), {}, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
-    summary = "\n".join([*_said_of_accuracy(measured, model), *_said_of_types(types), *_doubts(model, failed), *_files(folder, bool(measured))]) + "\n"
+    good = _said_of_accuracy(measured, model) if measured else ["Nobody was held out, so nothing here says how good the score is.", ""]
+    summary = "\n".join([*good, *_said_of_types(types), *_doubts(model, failed), *_files(folder, bool(measured))]) + "\n"
     aside = folder / f".{SUMMARY}"
     aside.write_text(summary, encoding="utf-8")
     os.replace(aside, folder / SUMMARY)
@@ -256,7 +260,7 @@ def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel
         what = {"score": "the genetic score alone", "covariates": f"only {', '.join(dict.fromkeys(name.partition('=')[0] for name in model.covariate_names))}", "both": "both together"}[str(source)]
         named = "AUC (0.5 is chance, 1 is perfect)" if measure == "auc" else "share of the variance explained"
         lines.append(f"  {what}: {named} {value:.3f}, 95% range {low:.3f} to {high:.3f}" if np.isfinite(float(value)) else f"  {what}: can't be measured, it is the same for everybody or there are too few people")
-    return [*lines, ""] if lines else ["Nobody was held out, so nothing here says how good the score is.", ""]
+    return [*lines, ""]
 
 
 def _said_of_types(types: Sequence[tuple[object, ...]]) -> list[str]:
@@ -280,7 +284,7 @@ def _doubts(model: FittedModel, failed: dict[str, str]) -> list[str]:
         if trait in failed:
             continue
         if not settled:
-            lines.append(f"{trait}: the fit did not settle ({LOG} says what was left). Go by the accuracy in people who weren't in the fit; what the score's range and the types of variants say is less sure.")
+            lines.append(f"{trait}: the fit did not settle (its {LOG} says what was left). Go by the accuracy in people who weren't in the fit; what the score's range and the types of variants say is less sure.")
         if kind == TraitType.BINARY:
             lines.append(f"{trait}: the range from score_low to score_high is usually too narrow for a yes/no trait.")
     return [*lines, ""] if lines else []

@@ -52,8 +52,8 @@ def write_table(path: Path, names: Sequence[str], rows: Iterable[Sequence[object
     """Write a table apart by tabs, whole or not at all: numbers with six digits, and NA for one that there isn't."""
     def shown(value: object) -> str:
         if isinstance(value, (float, np.floating)):
-            return "NA" if np.isnan(value) else f"{value:.6g}"
-        return str(value)
+            value = f"{value:.6g}"
+        return "NA" if value == "nan" else str(value)
 
     aside = path.with_name(f".{path.name}.part")
     with open(aside, "w", encoding="utf-8") as handle:
@@ -158,7 +158,7 @@ class People:
             if 2 * list(times.values()).count(1) > times.total():
                 raise InputError(f"{self.path}: in the covariate {name} most people have a text that nobody else has, such as {levels[-1]!r}. A covariate is a number, or a group that several people share")
             made |= {f"{name}={level}": self._is(name, level) for level in levels[1:]}
-            tell(f"the covariate {name} has the groups {', '.join(levels)}; each is compared with {levels[0]}")
+            tell(f"the covariate {name} has the groups {', '.join(levels)}; the others are compared with {levels[0]}")
         return list(made), np.column_stack(list(made.values())) if made else np.zeros((len(self.names), 0))
 
     def _is(self, name: str, level: str) -> F64Array:

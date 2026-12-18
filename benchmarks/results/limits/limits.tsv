@@ -1,0 +1,31 @@
+records	trait	machine	part	chains	calls	read_gb	written_gb	through	instructions	limited_by	limit	seconds	ratio	limit_in_fit	seconds_in_fit	commit	processor	next
+1000000	measured	processors	Genotypes from the disk		1	6.31	0	disk	0.2	bytes, disk	3.32	68.1	21	3.32	68.1	76b07aec	EPYC 7763	the packed form itself lies in a file since 1b7b3fea; not timed at this size
+1000000	measured	processors	Sums with covariates and trait		2	6.31	0	memory	24	instructions	0.3	11.8	39	0.6	23.6	76b07aec	EPYC 7763	together with the reading
+1000000	measured	processors	Tables of the records' products		1	6.31	1.05	memory	240	instructions	3	68	23	3	68	ea08d964	EPYC 7763	count pairs of rows, not people
+1000000	measured	processors	Learning: way back X'r	8	10	6.31	0.06	memory	8	bytes, memory	0.125	2.48	20	1.25	24.8	11dfdba0	not noted	one pass over the people for a piece's steps and the next piece's products, in single precision
+1000000	measured	processors	Learning: forward X d	8	10	6.31	0	memory	8	bytes, memory	0.124	1.46	12	1.24	14.6	11dfdba0	not noted	the same pass
+1000000	measured	processors	Learning: residuals	8	10	9.4	3.1	cache	0.5	bytes, cache	0.0391	1.97	50	0.391	19.7	11dfdba0	not noted	the same pass; what covariates explain comes off the products, not the people
+1000000	measured	processors	Learning: draws	8	10	164	0	cache	40	bytes, cache	0.512	11.25	22	5.12	112.5	11dfdba0	not noted	all chains in one instruction; more threads than chains
+1000000	measured	processors	Learning: around the draws	8	10	0.8	0.8	memory	1	bytes, memory	0.0314	6.41	204	0.314	64.1	11dfdba0	not noted	no copies, no Python between pieces
+1000000	measured	processors	Learning: the law's own steps, by difference		1	0.1	0.1	memory	10	instructions	0.125	70.9	567	0.125	70.9	76b07aec	EPYC 7763	a profile
+1000000	measured	processors	Sampling: way back X'r	32	10	6.31	0.25	memory	32	instructions	0.4	5.17	13	4	51.7	11dfdba0	not noted	one pass over the people for a piece's steps and the next piece's products, in single precision
+1000000	measured	processors	Sampling: forward X d	32	10	6.31	0	memory	32	instructions	0.4	3.46	8.6	4	34.6	11dfdba0	not noted	the same pass
+1000000	measured	processors	Sampling: residuals	32	10	37.6	12.5	cache	2	bytes, cache	0.157	3.66	23	1.57	36.6	11dfdba0	not noted	the same pass
+1000000	measured	processors	Sampling: draws	32	10	655	0	cache	160	bytes, cache	2.05	29.11	14	20.5	291.1	11dfdba0	not noted	all chains in one instruction
+1000000	measured	processors	Sampling: around the draws	32	10	3.2	3.2	memory	4	bytes, memory	0.125	7.53	60	1.25	75.3	11dfdba0	not noted	no copies, no Python between pieces
+1000000	measured	processors	Digest of the files, journal, results		1	7.46	0	memory	8	bytes, memory	0.146	15.3	105	0.146	15.3	76b07aec	EPYC 7763	a profile
+100000	measured	processors	Genotypes from the disk		1	0.63	0	disk	0.02	bytes, disk	0.332	5.8	17	0.332	5.8	b08edabc	EPYC 9534	as above
+100000	measured	processors	Sums with covariates and trait		2	0.63	0	memory	2.4	instructions	0.03	1.75	58	0.06	3.5	b08edabc	EPYC 9534	together with the reading
+100000	measured	processors	Tables of the records' products		1	0.63	0.11	memory	24	instructions	0.3	5.8	19	0.3	5.8	b08edabc	EPYC 9534	count pairs of rows, not people
+100000	measured	processors	Way back X'r, all 20 reads	8, 32	1	12.6	0.3	memory	40	instructions	0.5	13.3	27	0.5	13.3	b08edabc	EPYC 9534	one pass over the people for a piece's steps and the next piece's products, in single precision
+100000	measured	processors	Forward X d, all 20 reads	8, 32	1	12.6	0	memory	40	instructions	0.5	5.6	11	0.5	5.6	b08edabc	EPYC 9534	the same pass
+100000	measured	processors	Residuals, all 20 reads	8, 32	1	47	15.6	cache	2.5	bytes, cache	0.196	4.1	21	0.196	4.1	b08edabc	EPYC 9534	the same pass
+100000	measured	processors	Draws, all 20 reads	8, 32	1	819	0	cache	200	bytes, cache	2.56	23.6	9.2	2.56	23.6	b08edabc	EPYC 9534	all chains in one instruction
+100000	measured	processors	A piece's table from its products, all 20 reads		1	8.2	2.1	cache	1	bytes, cache	0.0322	1.0	31	0.0322	1	b08edabc	EPYC 9534	keep it, or only its rows that act
+100000	measured	processors	Outside the kernels, digest and journal in it		1	2.4	0.1	memory	3	bytes, memory	0.049	18.3	373	0.049	18.3	b08edabc	EPYC 9534	a profile
+1000000	yes/no	processors	Tables at the people's weights, a trait			6.31	1.05	memory	240	instructions	3	75	25	3	75	ea08d964	EPYC 7763	groups of traits share them
+1000000	yes/no	processors	Draws of a read	8		164	0	cache	96	instructions	1.2	20	17	1.2	20	906c0c47	EPYC 9534	one loop for all points (ee91532d), not timed yet
+100000	measured	v100	A read, one chain	1		0.63	0	memory	0.7	instructions	0.000795	0.87	1094	0.000795	0.87	c112d02f	V100	traits side by side; what waits between pieces
+100000	measured	v100	A read, 100 traits with a chain each	100		0.63	0	memory	70	instructions	0.0795	2.5	31	0.0795	2.5	c112d02f	V100	the draws are 2.27 of the 2.5 s
+1000000	measured	a100	A read	8		6.31	0.06	memory	57	instructions	0.0238			0.0238				to be measured
+1000000	measured	a100	A read	32		6.31	0.25	memory	226	instructions	0.0942			0.0942				to be measured
