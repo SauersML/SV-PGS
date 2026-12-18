@@ -31,7 +31,7 @@ from sv_pgs.artifact import (
     write_predictions,
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
-from sv_pgs.cli import main
+from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.content_identity import named_digest
 from sv_pgs.data import InputError
@@ -522,15 +522,17 @@ def test_the_score_command_leaves_out_the_models_whose_fit_failed(tmp_path: Path
     samples, covariates = np.arange(5), np.zeros((5, _COVARIATES))
     np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
     for name, met, refusals, status in (
-        ("one", [False, True], ("model 0: the fit failed: no start",), 0), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start"), 1),
+        ("one", [False, True], ("model 0: the fit failed: no start",), FAILED_FITS), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start"), 1),
     ):
         broken = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
         save_model(tmp_path / name, broken)
         assert main(["score", str(tmp_path / name), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / f"{name}.scores.npz")]) == status
-    (refused,) = [line for line in capsys.readouterr().err.splitlines() if "Model cannot be scored: " in line]
-    assert f"{failed} FAILED: " in caplog.text and "no start" in refused
+    lines = capsys.readouterr().err.splitlines()
+    (refused,) = [line for line in lines if "Model cannot be scored: " in line]
+    assert f"{failed} FAILED: " in caplog.text and "no start" in refused and not (tmp_path / "both.scores.npz").exists()
+    assert f"sv-pgs score: {failed} FAILED, its model has no effects: no start" in lines
     with np.load(tmp_path / "one.scores.npz") as scores:
-        assert scores["model_names"].tolist() == [scored]
+        assert (scores["model_names"].tolist(), scores["failed"].tolist(), scores["failed_reasons"].tolist()) == ([scored], [failed], ["no start"])
         expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())
         np.testing.assert_allclose(scores["genetic_mean"][:, 0], expected.genetic.means[:, 1], rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
 
