@@ -1,6 +1,6 @@
 """What a published study adds to a disease's fit, on made-up traits whose genetic values are known.
 
-    python -m benchmarks.published_study COHORT STORE [--settings genome region] [--cases .01 .05] [--draws 0 2] [--columns in_exon]
+    python -m benchmarks.published_study COHORT STORE [--settings genome region] [--cases .01 .05] [--draws 0 2] [--fits nothing related] [--columns in_exon]
 
 COHORT is a folder of ``law_test``, STORE its genotypes. Prints a line for each fit.
 
@@ -14,7 +14,9 @@ the same way. Two settings:
 - ``region``: all of the heritability, ``DENSE``, is in the cohort's records, where the people's own data have much to say too.
 
 The disease is fitted without a study, with the related one, with it and the size of its effects as a column of the law (``size_of``), and with the other one in the same way. ``r2`` is with the true genetic value of the people outside the fit, beyond the covariates, ``here`` that with the part of it
-which the cohort's records have. ``slope``: what the genetic value, on the log odds, goes up by where the score goes up by 1. Beside the fits stand each published score alone, with the weight that the fit's
+which the cohort's records have. ``slope``: what the genetic value, on the log odds, goes up by where the score goes up by 1. ``covered``: how many of these people have their genetic value within the fit's
+``RANGE``, ``covered_top`` that among the tenth with the highest scores, and ``width`` how wide it is on average beside the range of the genetic values themselves. The genetic value is there without what no record of the
+fit or the study shows, which a fit can't know of; a draw of the effects and one of the study's weight are put together as if they were independent, so a range can be too wide, and the law is held at its posterior's mean. Beside the fits stand each published score alone, with the weight that the fit's
 people give it; ``line``, the best that any two weights of the related study's score and the finished fit without it can do, which needs the truth; and ``ridge`` with the true heritability, where COHORT has
 the products of all records."""
 from __future__ import annotations
@@ -45,6 +47,9 @@ RECORDS = 100_000 * 3_000 / 35
 FORMS = {"genome": (1_300 / RECORDS, 1.0, -0.5, law_test.USEFUL), "region": law_test.DENSE}
 STUDY = {"genome": 11_800, "region": 7_000}
 BURN, KEPT = 2, 8
+RANGE = 0.9
+FITS = {"nothing": ("nothing", [], False), "related": ("related", [0], False), "related_sizes": ("related", [0], True), "unrelated_sizes": ("unrelated", [1], True)}
+"""Of each fit: the study beside it, its column among the published scores, and whether the law has the sizes of its effects."""
 
 
 def values_of(problem: Problem, effects: np.ndarray) -> np.ndarray:
@@ -91,17 +96,38 @@ def published(problem: Problem, effects: np.ndarray, chance: np.ndarray, varianc
     return found[0]
 
 
-def fitted(problem: Problem, outside: np.ndarray | None, columns: list[str], seed: int) -> tuple[np.ndarray, dict]:
-    """The package's learner on the disease: its effects' means per allele, and what it says of itself. ``outside``: the log odds that everybody has from published scores."""
-    found: list[tuple[np.ndarray, dict]] = []
+def sampled(starts: law_learning.Starts) -> tuple[np.ndarray, np.ndarray]:
+    """The effects' means as ``law_learning.averaged`` has them, and all chains' effects after each read that counts for them [draws, records of the fit]."""
+    states = []
+    starts.turn()
+    for read in range(BURN + KEPT):
+        starts.read(keep=read >= BURN)
+        if read >= BURN:
+            states.append(starts.moving.states().copy())
+    return starts.means(), np.concatenate(states)
+
+
+def held(truth: np.ndarray, score: np.ndarray, draws: np.ndarray) -> dict[str, float]:
+    """How often the ``RANGE`` of each person's ``draws`` [people, draws] has the ``truth``, and its width. Weibull's quantiles have the next draw between them as often as they say, however few there are."""
+    low, high = np.quantile(draws, [0.5 - 0.5 * RANGE, 0.5 + 0.5 * RANGE], axis=1, method="weibull")
+    inside, top = (low <= truth) & (truth <= high), score >= np.quantile(score, 0.9)
+    return {"covered": round(float(inside.mean()), 4), "covered_top": round(float(inside[top].mean()), 4), "width": round(float((high - low).mean() / (2.0 * norm.ppf(0.5 + 0.5 * RANGE) * truth.std())), 4)}
+
+
+def fitted(problem: Problem, outside: np.ndarray | None, columns: list[str], seed: int) -> tuple[np.ndarray, np.ndarray, dict]:
+    """The package's learner on the disease: its effects' means per allele, draws of them [records, draws], and what it says of itself. ``outside``: the log odds that everybody has from published scores."""
+    found: list[tuple[np.ndarray, np.ndarray, dict]] = []
 
     def work(engine: Engine) -> None:
         _design, own, base = columns_of(problem, engine, columns)
         trait = engine.trait if outside is None else replace(engine.trait, outside=outside[problem.training])
         learned = law_learning.learn(trait, own, base, seed=seed)
         learned.chains.hold_at([one["numbers"] for one in learned.laws])
-        means = law_learning.averaged(learned.chains, BURN, KEPT)
-        found.append((per_allele(engine, problem.records["kind"].size, means), {"rounds": learned.laws[0]["rounds"], "settled": learned.verdict.settled}))
+        means, states = sampled(learned.chains)
+        records = problem.records["kind"].size
+        draws = np.zeros((records, len(states)))
+        draws[engine.rows] = (states / engine.scales * CODES_PER_ALLELE).T
+        found.append((per_allele(engine, records, means), draws, {"rounds": learned.laws[0]["rounds"], "settled": learned.verdict.settled}))
 
     on_genotypes(problem, SEED, work)
     return found[0]
@@ -118,7 +144,7 @@ def ridge(folder: Path, problem: Problem, left: np.ndarray, explained: float) ->
     return np.where(varies, np.linalg.solve(products, score), 0.0)
 
 
-def study(folder: Path, problem: Problem, setting: str, cases: float, draw: int, columns: list[str]) -> None:
+def study(folder: Path, problem: Problem, setting: str, cases: float, draw: int, columns: list[str], wanted: list[str]) -> None:
     given = np.load(folder / "spreads.npz")
     spread, left = given["spread"], given["left"]
     rng = np.random.default_rng([SEED, 5, list(FORMS).index(setting), draw])
@@ -159,8 +185,10 @@ def study(folder: Path, problem: Problem, setting: str, cases: float, draw: int,
         print("ROW", json.dumps(row), flush=True)
 
     fits = {}
-    for name, columns_used, sized in (("nothing", [], False), ("related", [0], False), ("related", [0], True), ("unrelated", [1], True)):
+    for name, columns_used, sized in (FITS[fit] for fit in wanted):
         began, known_part, more = time.perf_counter(), None, {}
+        # What the records of the fit, and those of a related study beside it, can show of the genetic value.
+        shown = in_records + ACROSS * known[0] if 0 in columns_used else in_records
         if columns_used:
             found = weights_of([said(labels, design, scores[problem.training][:, columns_used], counted, yes_no=True)], scores[problem.training][:, columns_used], DRAW_COUNT, draw)
             known_part = scores[:, columns_used] @ found.mean[0]
@@ -170,14 +198,19 @@ def study(folder: Path, problem: Problem, setting: str, cases: float, draw: int,
             if not (name == "related" and sized):
                 told(f"{name} study alone", known_part, **more)
         given_records = replace(disease, records=disease.records | {"published_size": size_of(of_records[columns_used[0]], spread)}) if sized else disease
-        means, notes = fitted(given_records, known_part, [*columns, *(["published_size"] if sized else [])], draw)
+        means, draws, notes = fitted(given_records, known_part, [*columns, *(["published_size"] if sized else [])], draw)
         fits[name] = values_of(problem, means[:, None])[:, 0]
         total = fits[name] if known_part is None else fits[name] + known_part
         method = f"fit with the {name} study" + (" and its sizes" if sized else "") if columns_used else "fit without a study"
-        told(method, total, **more, **notes, seconds=round(time.perf_counter() - began, 1))
-    pair = np.column_stack([scores[:, 0], fits["nothing"]])
-    apart_of = np.column_stack([score_beyond(test, one[outside]) for one in pair.T])
-    told("line", pair @ np.linalg.lstsq(apart_of, truth, rcond=None)[0])
+        each = values_of(problem, draws)[outside]
+        if columns_used:
+            each += scores[outside][:, columns_used] @ found.draws[0][:, np.linspace(0, DRAW_COUNT - 1, draws.shape[1]).round().astype(int)]
+        ranges = held(odds * beyond(test, shown[outside]), score_beyond(test, total[outside]), beyond(test, each))
+        told(method, total, **more, **ranges, **notes, seconds=round(time.perf_counter() - began, 1))
+    if "nothing" in fits:
+        pair = np.column_stack([scores[:, 0], fits["nothing"]])
+        apart_of = np.column_stack([score_beyond(test, one[outside]) for one in pair.T])
+        told("line", pair @ np.linalg.lstsq(apart_of, truth, rcond=None)[0])
     if (folder / "gram.npy").exists():
         told("ridge", values_of(problem, ridge(folder, disease, left, here * (odds * cases * (1.0 - cases)) ** 2)[:, None])[:, 0])
 
@@ -189,6 +222,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--settings", nargs="+", default=list(FORMS), choices=list(FORMS))
     parser.add_argument("--cases", nargs="+", type=float, default=[0.01, 0.05])
     parser.add_argument("--draws", nargs=2, type=int, default=[0, 2])
+    parser.add_argument("--fits", nargs="+", default=list(FITS), choices=list(FITS))
     parser.add_argument("--columns", nargs="*", default=[])
     given = parser.parse_args(arguments)
     print("COMMIT", commit(), flush=True)
@@ -197,7 +231,7 @@ def main(arguments: list[str] | None = None) -> None:
         for draw in range(*given.draws):
             for setting in given.settings:
                 for cases in given.cases:
-                    study(given.cohort, problem, setting, cases, draw, given.columns)
+                    study(given.cohort, problem, setting, cases, draw, given.columns, given.fits)
 
 
 if __name__ == "__main__":

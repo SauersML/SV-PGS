@@ -154,7 +154,7 @@ def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_
         ({"traits": [{"name": "asthma", "code": "a"}]}, "base_run"), ({"traits": []}, "traits is a list"), ({"wanted": 1}, "unknown keys"), ({"arms": ["with_sv", "with_sv"]}, "arms"),
         ({"traits": [{"name": "asthma", "code": "a", "base_run": "x"}, {"name": "gout", "code": "a", "base_run": "y"}]}, "code is its own"),
         ({"canaries": ["af:snv_indel"]}, "a canary is TRAIT:ARM"), ({"canaries": ["l:snv_indel", "ldl_cholesterol:snv_indel"]}, "once"),
-        ({"through": "fit"}, "report or export"), ({"through": "direct_sv"}, "submit.py store"), ({"spend_cap_usd": None}, "spend_cap_usd is the round's cost"),
+        ({"through": "fit"}, "report or export"), ({"through": "direct_sv"}, "submit.py store"), ({"spend_cap_usd": None}, "spend_cap_usd is the most in dollars"),
     ):
         with pytest.raises(planner.RoundError, match=message):
             planner.read_spec(_spec("abc1234", **changes))

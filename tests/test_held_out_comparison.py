@@ -15,7 +15,7 @@ from all_of_us import report
 from all_of_us.config import ARMS
 from all_of_us.held_out_comparison import (
     Measured, auc, auc_components, covariance, cross_fitted_stack, logistic_recalibration_coefficients, mean_of, meta_analysis,
-    partial_r2_interval, partial_r2s, relative_gain, weighted_sum,
+    partial_r2_interval, partial_r2s, relative_gain, summand, weighted_sum,
 )
 from all_of_us.output_tables import read_table
 from all_of_us.probability_calibration import FrozenCalibration, proper_scores
@@ -227,7 +227,8 @@ def test_the_covariance_of_two_traits_gains_is_that_of_the_differences_of_square
 
 @pytest.mark.parametrize("people, columns, strength", [(1000, 6, 0.0), (1000, 6, 0.004), (1000, 6, 0.1), (43, 21, 0.0), (43, 21, 0.2)])
 def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int, columns: int, strength: float) -> None:
-    """At 95 % of the time, 0 included, where the score predicts nothing; and the ratio of two equally good scores is 1."""
+    """At 95 % of the time, 0 included, where the score predicts nothing; and the ratio of two equally good scores is 1. A correlation z errors above 0,
+    with z below 2 x 1.96, is missed less often than that: one found near 0 has an interval on both sides of 0, and its square reaches higher."""
     rng, held, ratios = np.random.default_rng(11), [], []
     for _ in range(1000):
         outcome, scores, covariates, families = _two_scores(rng, people, columns, strength)
@@ -239,12 +240,34 @@ def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int
         if np.isfinite(smallest):
             assert smallest <= gain <= largest
             ratios.append(smallest <= 0.0 <= largest)
+    # Held where the correlation found, x errors, has z - 1.96 <= |x| <= z + 1.96.
+    end, z = stats.norm.ppf(0.975), np.sqrt(strength * (people - columns)) / (1.0 - strength)
+    inside = lambda reach: 1.0 - stats.norm.sf(reach - z) - stats.norm.cdf(-reach - z)  # noqa: E731
+    expected = inside(z + end) - (inside(z - end) if z > end else 0.0)
     # A normal interval is a little too narrow for the 22 degrees of freedom that 21 covariates leave 43 people.
-    assert np.mean(held) == pytest.approx(0.95, abs=0.03 if people > 43 else 0.05)
+    assert np.mean(held) == pytest.approx(expected, abs=0.03 if people > 43 else 0.05)
     if strength == 0.1:
         assert len(ratios) > 900 and np.mean(ratios) == pytest.approx(0.95, abs=0.03)
     # A baseline that may predict nothing bounds no ratio.
     assert strength > 0.0 or len(ratios) < 50
+
+
+def test_a_sum_over_traits_takes_an_r2_without_its_excess_and_a_diseases_on_the_scale_of_its_liability() -> None:
+    rng = np.random.default_rng(13)
+    found = [partial_r2s(outcome, scores[:1], covariates, families)[0] for outcome, scores, covariates, families in (_two_scores(rng, 500, 6, 0.0) for _ in range(1000))]
+    # Without signal an r^2 is about 1/n on average, and what a sum takes is 0.
+    taken = np.array([summand(one, None).estimate for one in found])
+    assert np.mean([one.estimate for one in found]) > 0.0018 and abs(np.mean(taken)) < 3.0 * np.std(taken) / np.sqrt(1000)
+    # A score explains 5 % of the liability to a disease that 2 % of the people have, and far less of who has it.
+    outcome, scores, covariates, families = _two_scores(rng, 400_000, 2, 0.05)
+    liability = outcome - covariates[:, 1]
+    case = (liability > np.quantile(liability, 0.98)).astype(np.float64)
+    (observed,) = partial_r2s(case, scores[:1], covariates, families)
+    disease = summand(observed, float(case.mean()))
+    assert observed.estimate < 0.008 and disease.estimate == pytest.approx(0.05, abs=4.0 * disease.standard_error)
+    # The scale is one factor, for the estimate and its error alike; for half the people it is 1/4 over the squared normal density at 0, pi / 2.
+    assert disease.z_score == pytest.approx(observed.z_score, rel=0.01)
+    assert summand(observed, 0.5).estimate / summand(observed, None).estimate == pytest.approx(np.pi / 2.0, rel=1e-12)
 
 
 @pytest.mark.parametrize("strength", [0.0, 0.1])
@@ -346,7 +369,7 @@ def _reported(tmp_path, monkeypatch, labels, folds, linear, logits=None, familie
     scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=both.copy() if logits is None else logits, held_out_structural=both[0])
     monkeypatch.setattr(report, "read_cohort", lambda run: cohort)
     monkeypatch.setattr(report, "read_scores", lambda run: scores)
-    config = SimpleNamespace(fold_count=fold_count, calibration_fraction=.1, panel=None, seed=7, baselines=lambda: tmp_path / "run" / "baselines")
+    config = SimpleNamespace(fold_count=fold_count, calibration_fraction=.1, panel=None, seed=7, left_out_people=None, baselines=lambda: tmp_path / "run" / "baselines")
     return SimpleNamespace(summary=_no_quarantine, config=config, budget=SimpleNamespace(host_bytes=1 << 28))
 
 

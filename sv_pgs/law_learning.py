@@ -5,7 +5,7 @@ start has a law of its own and several chains, and all chains are columns of the
 their effects, which stay taken off in every person's residual. Half of a start's chains give one half of the slopes and the rest the other, so that their product has no sampling error in it. The noise of
 a start is what its chains leave of the trait on average.
 
-After its rounds a trait is asked whether it has settled (``settled``). If not, it keeps the law that it has, and the fit says so: more rounds make the score worse and not better (``ROUNDS``).
+After its rounds a trait is asked whether it has settled (``settled``). If not, it keeps the law that it has, and the fit says so: more rounds gain nothing (``ROUNDS``).
 
 The way from a start to the answer takes many rounds, and a law has a dozen numbers: a part of a large genome shows where they lie. So the rounds begin on a small part (``growing``), the rest of the genome
 without effects and what it explains in the noise. Then they go on with more of it, from where laws and chains stand, and at last with all. Only what all of it says is handed out.
@@ -48,7 +48,7 @@ step a round: it took 520 and 260 rounds where these two take 65."""
 # (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for.
 ROUNDS, SHARE = 65, 8
 """How many rounds a law gets, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice. Going on for as long again where a trait hadn't settled, up to three
-times, lost .009 of r2 (standard error .0043; 15 measured traits of 10,000 people and 10,000 records, two seeds each)."""
+times, gained nothing: r2 changed by -.0043 (standard error .0029; 15 measured traits of 10,000 people and 10,000 records, two seeds each, c3b61781)."""
 
 # How much of the genome a law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
 FIRST, GROWS, RUN = 96, 8, 8
@@ -196,15 +196,16 @@ class Starts:
                 into[:] = held["effect"][stood]
             return moving
 
-    def _about(self, score: np.ndarray) -> Reference:
-        return about(self.trait.labels, self.trait.gaussian.adjusted.own, score, self._counted)
+    def _about(self, score: np.ndarray, variance: float = 0.0) -> Reference:
+        return about(self.trait.labels, self.trait.gaussian.adjusted.own, score, self._counted, variance)
 
     def turn(self) -> None:
-        """The likelihood of a yes/no trait is written anew, about the mean log odds of all chains as they stand. One for all starts, so its people have one weight each and a piece one table. That of a
+        """The likelihood of a yes/no trait is written anew, about the mean log odds of all chains as they stand and their variance, a person's on average. One for all starts, so its people have one weight each and a piece one table. That of a
         measured trait is the same about any."""
         began = time.perf_counter()
         if self.trait.labels is not None:
-            reference = self._about(np.mean([self.moving.predictors(start).mean(axis=0) for start in range(self.count)], axis=0))
+            odds = self.explained()
+            reference = self._about(odds.mean(axis=0), float(odds[:, self._counted].var(axis=0, ddof=1).mean()))
             for start in range(self.count):
                 self.moving.write_about(start, reference)
         self.seconds += time.perf_counter() - began
@@ -329,10 +330,11 @@ class _Rounds:
     def run(self) -> None:
         with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
             for number, (part, rounds) in enumerate(self._plan):
+                # First what a stopped fit left at the end of the part before, which this one goes on from. What it left on the way below had begun, and beginning again changes nothing there.
+                self._arrive()
                 self._begin(part, rounds)
                 if number:
                     self._restart()
-                self._arrive()
                 once("the way to the first laws", self._way, whole=True)
                 pause()
                 for turn in range(rounds):

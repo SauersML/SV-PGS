@@ -87,7 +87,7 @@ def variant_of(position: int, ref: str, alt: str, svtype: str | None = None, svl
         return Variant(first, first + lost, "INV")
     if abs(gained - lost) < COMMUNITY_SV_MINIMUM_LENGTH:
         return Variant(first, first + lost, "", ref[before : before + lost].upper(), alt[before : before + gained].upper())
-    return Variant(first, first + lost, "DEL") if gained < lost else Variant(first, first, "INS")
+    return Variant(first, first + lost, "DEL" if gained < lost else "INS")
 
 
 @dataclass(frozen=True)

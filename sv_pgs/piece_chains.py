@@ -132,6 +132,7 @@ class Model(NamedTuple):
     @classmethod
     def yes_no(cls, adjusted: Adjusted, reference: Reference, law: Law) -> Model:
         """A yes/no trait without effects."""
+        reference = reference.in_steps(adjusted.own)
         residual, = reference.residuals(adjusted.own, reference.predictor[None])
         return cls(adjusted, np.sqrt(reference.weights), residual, reference.factor, None, law, reference=reference)
 
@@ -434,7 +435,9 @@ class PieceChains:
         """From now on the likelihood of a yes/no ``trait`` is written about ``reference``. Its chains keep their effects, and so their log odds but for the covariates' part. What its records say there
         comes with the next read that moves them. Sums from before belong to another likelihood (``restart``)."""
         place, chains = self._chains_of(trait)
-        self._residuals[chains] = reference.residuals(self._covariates[:, self.models[place].adjusted.columns], self.predictors(trait))
+        covariates = self._covariates[:, self.models[place].adjusted.columns]
+        reference = reference.in_steps(covariates)
+        self._residuals[chains] = reference.residuals(covariates, self.predictors(trait))
         self.models[place] = self.models[place]._replace(root=np.sqrt(reference.weights), factor=reference.factor)
         self._about[trait], self._told[trait][:] = reference, False
         self._asked.pop(trait, None)
