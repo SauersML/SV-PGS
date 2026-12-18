@@ -1,92 +1,100 @@
 # What must not change a score, and does it?
 
 <!-- version -->
-*Made with 2ba1e8b8 (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with f948bbdf (2026-12-17), the newest of 2 versions here.*
 <!-- /version -->
 
 **Question.** Does a score stay the same when the data are written down differently, and nothing about the trait has changed?
 
-**Answer.** Yes, where the fit converged: of 738 such comparisons 733 stay within 1e-4 of the scores' spread, and the largest change is .15% of it. Where the fit
-did not converge (38 of 120), one in twelve moves further, up to 25%. Records given twice are different: every copy gets an effect of its own, which moves
-someone's score by more than the allowed .18 posterior standard deviations in 33 of 73 converged fits and costs .003 in r2 on average.
+**Answer.** Yes, up to the chance in the fit itself. A measured trait's law is learned from draws. Six changes leave the draws as they are, and in 64 of 64 traits no score moves at all:
+fitting again, one thread, saving and loading, records that don't vary, another trait beside it, the trait twice. Everything else sends the draws another way, even a last digit. Then a
+person's score moves about as far as with another seed: .12 of its posterior standard deviation for the person it moves most, in the median trait, and .55 at the most. A yes/no trait's
+prior is searched for without draws; where the search converged, 171 of 171 such comparisons stay within 1e-4 of the scores' spread. Records given twice are different: every copy gets an
+effect of its own, which costs a measured trait .005 in r2 on average.
 
-**Compared.** The twelve settings of [correctness](../correctness/README.md), each with ten draws: 1,000 people in training and 500 to score, 600 records in
-blocks of 10. No LD and strong LD, every record causal or one in twenty, quantitative traits of heritability .05 and .2, yes/no traits with 30% and 5%
-cases. The public fit runs once on each draw as it is, and once after every change. All fits are of ecf34d31. It still had a second route, over the LD of neighbouring records (`the band's route`); a fit has one
-way now, over the genotypes. "Converged" means that the search for the prior ended by its own criterion; since 2ba1e8b8 the package also asks that it
-tried every penalty weight.
+**Compared.** Data made up as in [correctness](../correctness/README.md): 1,000 people in training and 500 to score, 600 records in blocks of 10, with no LD or strong LD. Measured traits: every
+record causal or one in twenty, heritability .05 or .2, eight new traits of each of the eight settings, fitted with f948bbdf. Yes/no traits: strong LD, heritability .2, 30% or 5%
+cases, ten traits of each of four settings, fitted with ecf34d31. The public fit runs once on each trait as it is, and once after every change. "Converged" means that the search for the prior ended by its
+own criterion. All 64 measured fits did.
 
 | `kind` | The rule, for the largest change of any of the 500 scores |
 |---|---|
-| `rounding` | at most 1e-4 of the scores' spread. The fit does the same arithmetic in another order |
-| `bounded` | at most .18 posterior standard deviations of that person. The fit may end at another state, but it certifies that it stopped within 1/128 nat of its optimum, and two such states are at most sqrt(2 x 2/128) apart |
+| `rounding` | at most 1e-4 of the scores' spread. The fit does the same arithmetic, perhaps in another order |
+| `redrawn` | at most half a posterior standard deviation of that person. The likelihood is the same and the draws are others; another seed moves nobody by more in these 64 traits |
+| `bounded` | at most .18 posterior standard deviations. The search may end at another state, but it certifies that it stopped within 1/128 nat of its optimum, and two such states are at most sqrt(2 x 2/128) apart |
 | `measured` | none. The change says something about the trait; how far the scores move is the result |
-| `wrong` | must break both rules, or the comparison notices nothing |
+| `wrong` | must break the rules, or the comparison notices nothing |
 
-## What was found
+## Measured traits
 
-How often each rule holds, and the median and largest change: of the scores' spread for `rounding`, in posterior standard deviations of the person for the rest.
+The median and largest change are in posterior standard deviations of the person who moves most.
 
-| Change | both fits converged | | | one or both did not | | |
+| Change | kind | holds | median | largest | largest, of the scores' spread | change of r2 |
 |---|---|---|---|---|---|---|
-| | holds | median | largest | holds | median | largest |
-| again | 82 of 82 | 0 | 0 | 38 of 38 | 0 | 0 |
-| saved and loaded | 82 of 82 | 0 | 0 | 38 of 38 | 0 | 0 |
-| one thread | 82 of 82 | 0 | 0 | 38 of 38 | 0 | 0 |
-| the last digit of the trait | 82 of 82 | 2e-12 | 3e-5 | 33 of 38 | 8e-12 | 0.11 |
-| people in another order | 81 of 82 | 4e-12 | 1.5e-3 | 31 of 38 | 2e-11 | 0.25 |
-| the other allele counted | 81 of 82 | 3e-8 | 1.5e-4 | 34 of 38 | 3e-8 | 0.027 |
-| other units | 81 of 82 | 5e-12 | 1.5e-3 | 31 of 38 | 4e-11 | 0.08 |
-| covariates in other units, and twice | 80 of 82 | 2e-12 | 1.3e-3 | 32 of 38 | 2e-11 | 0.067 |
-| records that don't vary | 82 of 82 | 0 | 0 | 38 of 38 | 0 | 0 |
-| records in another order | 74 of 78 | 9e-4 | 0.77 | 34 of 42 | 2e-3 | 3.5 |
-| another seed | 78 of 82 | 1e-7 | 0.74 | 34 of 38 | 6e-6 | 1.7 |
-| the band's route | 81 of 82 | 3e-3 | 1.2 | 38 of 38 | 0 | 0.13 |
-| beside a trait of noise | 81 of 81 | 5e-12 | 0.044 | 38 of 39 | 6e-11 | 1.6 |
-| twice in a group | 82 of 82 | 1e-12 | 3e-3 | 38 of 38 | 6e-12 | 0.11 |
-| exact copies of records | 40 of 73 | 0.17 | 2 | 28 of 47 | 0.16 | 5.2 |
-| near copies of records | no rule | 0.15 | 1.2 | no rule | 0.2 | 2.9 |
-| records of noise | no rule | 0.28 | 0.96 | no rule | 0.38 | 24 |
-| the trait given to other people | no rule | 2 | 2.7e+04 | no rule | 2.9 | 6.5 |
-| the trait's sign lost | must not | 3.8 | 15 | must not | 5.9 | 13 |
+| again | `rounding` | 64 of 64 | 0 | 0 | 0 | +0.0000 |
+| saved and loaded | `rounding` | 64 of 64 | 0 | 0 | 0 | +0.0000 |
+| one thread | `rounding` | 64 of 64 | 0 | 0 | 0 | +0.0000 |
+| the last digit of the trait | `redrawn` | 64 of 64 | 4.7e-07 | 0.09 | 0.06 | +0.0001 |
+| people in another order | `redrawn` | 64 of 64 | 3e-06 | 0.25 | 0.26 | +0.0001 |
+| the other allele counted | `redrawn` | 63 of 64 | 0.11 | 0.55 | 0.93 | -0.0006 |
+| other units | `redrawn` | 64 of 64 | 0.0014 | 0.23 | 0.95 | +0.0002 |
+| covariates in other units, and twice | `redrawn` | 64 of 64 | 5.6e-07 | 0.16 | 0.15 | +0.0000 |
+| records that don't vary | `rounding` | 64 of 64 | 0 | 0 | 0 | +0.0000 |
+| records in another order | `redrawn` | 63 of 64 | 0.12 | 0.51 | 2.59 | +0.0002 |
+| another seed | `redrawn` | 64 of 64 | 0.12 | 0.50 | 1.51 | +0.0020 |
+| beside a trait of noise | `rounding` | 64 of 64 | 0 | 0 | 0 | +0.0000 |
+| twice in a group | `rounding` | 64 of 64 | 0 | 0 | 0 | +0.0000 |
+| exact copies of records | `measured` | no rule | 0.26 | 0.57 | 2.07 | -0.0049 |
+| near copies of records | `measured` | no rule | 0.28 | 1.18 | 2.87 | -0.0056 |
+| records of noise | `measured` | no rule | 0.45 | 1.99 | 2.44 | -0.0090 |
+| the trait given to other people | `measured` | no rule | 2.71 | 9.59 | 49 | -0.4010 |
+| the trait's sign lost | `wrong` | must not | 4.64 | 19 | 11 | -0.8109 |
 
-- **Fits with more than one optimum.** Between converged fits, all four breaks of `records in another order` and two of the four of `another seed` are
-  quantitative traits with one causal record in twenty, strong LD and heritability .2. The other two are the yes/no form of that and a trait with every record causal.
-  r2 moves by .025 at most there. In two yes/no traits that did not converge the other order loses far more: .397 to 0 and .641 to .499.
-- **Copies.** A near copy moves the scores as much as an exact one, so nothing jumps where two records become the same. Without LD a tenth more records of either
-  kind costs .002 to .018 in r2: copies double the variance the prior gives to a site.
-- **No signal.** With the trait given to other people the scores' spread falls below a tenth of what it was in 93 of 120.
+- **The rule was written before the numbers,** after eight other traits had shown which changes keep the draws: a change belongs to `redrawn` if its median is at most 1.5 times another
+  seed's, and the limit is the largest change by another seed, .499, rounded up to the next .05. The other allele (.92 times) and the records' order (1.06 times) come closest; the rest
+  are near 0. Both go past the limit in the same one trait of 64, by .05 and .01.
+- **Without LD a last digit mostly stays a last digit,** and with strong LD it can grow to a tenth of a standard deviation: there the draws move between records that tell nearly the same.
+- **Copies.** An exact copy moves the scores as much as a near one, about twice as far as another seed. Copies double the variance that the prior gives to a site.
+- **More records of noise,** a tenth of all, cost .009 in r2.
 
-## What was expected
+## Yes/no traits
 
-Written before any fit; the outcome in italics. One other draw, number 1000, had been run to try the script. After it all twelve settings, ten draws, the change of
-the last digit and the count of converged fits apart were added, and no rule or expectation was changed.
+The median and largest change are of the scores' spread for `rounding`, and in posterior standard deviations of the person for the rest.
 
-1. All of `rounding` holds: the same run again, saved and loaded, one thread, another last digit in the
-   trait of half the people, people in another order, the other allele counted, other units of the trait
-   (cases and controls exchanged for a yes/no trait), covariates in other units and given twice, records that don't vary. *All but 5 of 738, where the fits
-   converged.*
-2. `records in another order` and `another seed` hold where a trait has one optimum. With one record in twenty causal and strong LD
-   there can be several, and then the certificate holds for each of them and the scores still differ. That would be a limit of the certificate, and it
-   counts as broken here. *So it was, in 8 of 160.*
-3. `beside a trait of noise` and `twice in a group` break the rule. Traits fitted together share a start and a lattice, and earlier fits have shown
-   differences between a trait alone and in a group. *Wrong: all 163 hold.*
-4. `exact copies of records` should hold: how often a site is written down says nothing about its effect. It is not known whether it does. *It does not, in 33 of 73.*
-5. `near copies` (r about .99, one per block) and `records of noise` (10% more records) move the scores by less than one posterior standard deviation
-   and don't change r2 by more than .01 on average. *Yes in 147 of 148 converged fits and 72 of 92 others; r2 falls by .004 and .008.*
-6. `the trait given to other people` leaves a trait without signal. The variance of the highest evidence is then zero in about half of the traits, and
-   SV-PGS tends to learn less than that. So in at least half of them the scores' spread falls below a tenth of what it was. *93 of 120.*
+| Change | kind | converged: holds | median | largest | one or both did not: holds | median | largest |
+|---|---|---|---|---|---|---|---|
+| again | `rounding` | 19 of 19 | 0 | 0 | 21 of 21 | 0 | 0 |
+| saved and loaded | `rounding` | 19 of 19 | 0 | 0 | 21 of 21 | 0 | 0 |
+| one thread | `rounding` | 19 of 19 | 0 | 0 | 21 of 21 | 0 | 0 |
+| the last digit of the trait | `rounding` | 19 of 19 | 7.7e-13 | 1.2e-05 | 18 of 21 | 2.6e-12 | 0.0076 |
+| people in another order | `rounding` | 19 of 19 | 6.2e-13 | 2.4e-05 | 18 of 21 | 3.2e-12 | 0.25 |
+| the other allele counted | `rounding` | 19 of 19 | 3.2e-09 | 2.4e-05 | 19 of 21 | 3e-08 | 0.0071 |
+| other units | `rounding` | 19 of 19 | 6.7e-13 | 2.3e-05 | 17 of 21 | 1.3e-12 | 0.0053 |
+| covariates in other units, and twice | `rounding` | 19 of 19 | 1.3e-12 | 8.3e-06 | 19 of 21 | 5.6e-12 | 0.0063 |
+| records that don't vary | `rounding` | 19 of 19 | 0 | 0 | 21 of 21 | 0 | 0 |
+| records in another order | `bounded` | 18 of 18 | 0.00067 | 0.17 | 19 of 22 | 0.00057 | 3.47 |
+| another seed | `bounded` | 18 of 19 | 4.9e-09 | 0.20 | 20 of 21 | 8.9e-05 | 0.21 |
+| beside a trait of noise | `bounded` | 19 of 19 | 3.4e-13 | 2.4e-10 | 21 of 21 | 2.5e-12 | 0.0056 |
+| twice in a group | `bounded` | 19 of 19 | 3.4e-13 | 2.4e-10 | 21 of 21 | 2.5e-12 | 0.0056 |
+| exact copies of records | `bounded` | 13 of 16 | 0.13 | 0.73 | 20 of 24 | 0.12 | 1.09 |
+| near copies of records | `measured` | no rule | 0.12 | 0.93 | no rule | 0.16 | 2.87 |
+| records of noise | `measured` | no rule | 0.21 | 0.96 | no rule | 0.32 | 24 |
+| the trait given to other people | `measured` | no rule | 2.31 | 27000 | no rule | 2.41 | 4.95 |
+| the trait's sign lost | `wrong` | must not | 3.96 | 9.04 | must not | 5.19 | 9.87 |
+
+In two traits that did not converge another order of the records loses far more than any rule allows: r2 goes from .397 to 0 and from .641 to .499.
 
 | Column of `changes.tsv` | |
 |---|---|
+| `commit` | the version of the package that made the row |
 | `largest_of_spread`, `root_mean_square_of_spread` | the change of the 500 scores over their standard deviation |
 | `largest_in_deviations` | the largest change of a person's score over its posterior standard deviation |
 | `holds` | whether the rule of its `kind` holds |
 | `spread_changed` | the scores' standard deviation after the change over the one before |
-| `r2`, `r2_changed` | squared correlation with the true genetic values, before and after |
+| `r2`, `r2_changed` | the accuracy against the true genetic values, before and after |
 | `converged`, `converged_changed` | whether each of the two fits says it converged |
 
 One record, records without LD, and few records with LD have exact answers in `tests/test_exact_posterior.py`, against sums over the whole prior and long
-Gibbs runs. They are not repeated here.
+Gibbs runs. They are not repeated here. `tests/test_unchanged_scores.py` asks one trait of each kind.
 
-**Again:** `uv run python benchmarks/harmless.py OUT --draws 0 10 --at-once 8`
+**Again:** `uv run python benchmarks/harmless.py OUT --draws 0 10 --at-once 8`; the measured traits here are draws 1300 to 1307 of the eight settings without cases.

@@ -23,6 +23,7 @@ The fits and their r2 are in `../error_profile/fits.tsv`, made with `a4c4258a` a
 
 - All four lie in the range that was written down before. Without the fits that didn't converge and the chains that differ, the shares are .93, .12, .70 and .87.
 - By rule 1 the prior is repaired first, as far as r2 can say. A class of the SVs' own is most of that repair, and 176 SVs are enough to learn it from. `../own_class` says how it is with fewer.
+- **The .88 may be too low.** Exact learning had a prior that gives the true size of an ordinary effect a chance of about .004 here (see `../own_class`). The other three rows don't use it.
 - **Not measured:** what each score holds of the SVs that explain 3 to 30 times what one person's data can tell. Rule 1 asks for it as well, and rule 2 rests on it alone.
 
 ## The question
@@ -88,8 +89,10 @@ from. No other score of the table had been made for any of these traits.
 
 ## How to run it
 
-`benchmarks/prior_study/medium_svs.py` has the commands for the fits and the exact scores at its top. Its `shares` gives the table above:
+The experiment is finished, and `benchmarks/prior_study/medium_svs.py` has left main. The commit below has it, with the commands for the fits and the exact scores at its top. Its `shares`
+gives the table above, and did so there:
 
+    git checkout e4737871
     uv run python -c "
     from pathlib import Path
     from benchmarks.prior_study.ceiling_tables import read

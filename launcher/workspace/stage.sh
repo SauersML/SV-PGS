@@ -20,9 +20,11 @@ if "${" in filled_text:
     sys.exit(f"{sys.argv[1]} still holds placeholders: {placeholders}")
 filled = json.loads(filled_text)
 template = json.loads(re.sub(r'\$\{[A-Z_0-9]+\}', "0", open(sys.argv[2]).read()))
-missing = sorted(set(template) - set(filled))
+missing = sorted(set(template) - set(filled) - {"left_out_people"})
 if missing:
     sys.exit(f"{sys.argv[1]} lacks the template's keys {missing}")
+if filled.get("left_out_people") is None:
+    print(f"{sys.argv[1]} names no left_out_people: the report will have no main number until it does", file=sys.stderr)
 PY
 # The wheels and the interpreter must be the Batch VMs' platform.
 [ "$(uname -sm)" = "Linux x86_64" ] || { echo "stage from Linux x86-64, the Batch VMs' platform" >&2; exit 2; }

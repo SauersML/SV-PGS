@@ -53,8 +53,8 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
         assert count == shares.sum() / DIGIT
         centred = values - (values @ by_share / count)[:, None]
         apart = found - count**2 * ((centred * by_share) @ centred.T / count)
-        # Each person's rounding is below one code in either digit, times how far the other record's code is from its mean.
-        chance = count * (DIGIT + 2) * np.sqrt(np.square(centred).sum(axis=1))
+        # Each person's rounding is below one, where a code of 127 is their share, times how far the other record's code is from its mean.
+        chance = count * np.sqrt(np.square(centred).sum(axis=1))
         assert np.max(np.abs(apart) / np.maximum(np.maximum.outer(chance, chance), 1.0)) < 5.0
         np.testing.assert_array_equal(found, found.T)
         workers = numba.get_num_threads()
@@ -80,7 +80,7 @@ def test_two_groups_of_records_have_the_products_of_their_codes(people: int, siz
     shares = np.rint(WHOLE * rng.uniform(0.01, 1.0, people)).astype(np.int32)
     found = products_between(rows, others, shares)
     apart = found - left @ (right * (shares / DIGIT)).T
-    assert np.max(np.abs(apart) / np.maximum(np.sqrt(np.square(left).sum(axis=1)), 1.0)[:, None]) < 5.0 * (DIGIT + 2)
+    assert np.max(np.abs(apart) / np.maximum(np.sqrt(np.square(left).sum(axis=1)), 1.0)[:, None]) < 5.0
     workers = numba.get_num_threads()
     try:
         numba.set_num_threads(1)
@@ -89,10 +89,38 @@ def test_two_groups_of_records_have_the_products_of_their_codes(people: int, siz
         numba.set_num_threads(workers)
 
 
+def test_imputed_codes_at_the_weights_of_a_disease_leave_no_direction_below_none() -> None:
+    """A tenth of all codes lie between whole genotypes. A line is off by less than a share's one part, by chance: with a mean share of 700 that is 1e-5 of a correlation, and over 1,300 records some 3e-4."""
+    codes, rng = _cohort(0.1, True), np.random.default_rng(12)
+    chance = 1.0 / (1.0 + np.exp(5.2 - 1.17 * rng.standard_normal(codes.shape[1])))
+    weights = chance * (1.0 - chance)
+    values = codes.astype(np.float64)
+    centred = values - (values @ weights / weights.sum())[:, None]
+    exact, found = (own / np.sqrt(np.outer(np.diag(own), np.diag(own))) for own in ((centred * weights) @ centred.T, covariances(crosses(_both(codes)[1], shares_of(weights)))))
+    assert np.abs(found - exact).max() < 0.01
+    assert np.linalg.eigvalsh(found).min() > -0.001
+
+
 @pytest.mark.parametrize("exceptions", [0.0, 0.9])
 def test_records_of_one_kind_alone_have_their_products_too(exceptions: float) -> None:
     codes = _cohort(exceptions, True)
     np.testing.assert_array_equal(covariances(crosses(_both(codes)[1])), of_codes(codes))
+
+
+@pytest.mark.parametrize("exceptions", [0.0, 0.9])
+def test_people_who_nearly_all_count_in_full_stay_within_32_bits(exceptions: float) -> None:
+    """A block of them comes within two parts in a hundred of what these hold, so a worker who takes several blocks carries over between them. The products are the whole genotypes' own."""
+    codes, workers = _cohort(exceptions, False), numba.get_num_threads()
+    rows, whole, shares = _both(codes)[1], codes.astype(np.int64), (WHOLE - np.arange(codes.shape[1]) % 2).astype(np.int32)
+    exact, sides = (whole * shares) @ whole.T, (np.arange(0, VARIANTS, 2), np.arange(1, VARIANTS, 2))
+    try:
+        numba.set_num_threads(1)
+        own, across = crosses(rows, shares), products_between(*(SharedRows(rows.packed, rows.place[side], rows.means[side], rows.scales[side]) for side in sides), shares)
+    finally:
+        numba.set_num_threads(workers)
+    np.testing.assert_array_equal(own.half * DIGIT, exact[np.tril_indices(VARIANTS)])
+    np.testing.assert_array_equal(own.lines * DIGIT, whole @ shares)
+    np.testing.assert_array_equal(across * DIGIT, exact[np.ix_(*sides)])
 
 
 @pytest.mark.parametrize("turned", [False, True])
@@ -117,6 +145,8 @@ def test_records_of_few_people_who_weigh_little_go_together_only_as_their_codes_
 
     values = codes.astype(np.float64)
     centred = values - (values @ weights / weights.sum())[:, None]
+    # A record that nobody varies in has no variance at all, where these sums leave the rounding of its mean.
+    centred[(codes == codes[:, :1]).all(axis=1)] = 0.0
     exact, rows = correlations((centred * weights) @ centred.T), _both(codes)[1]
     carriers = (codes[few] == 0).astype(np.int64)
     alone, among_few = carriers @ carriers.T == 0, np.ix_(few, few)

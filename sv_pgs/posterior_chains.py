@@ -8,6 +8,9 @@ after every read. A yes/no trait has the metric of its fit, where the noise is 1
 After every read a chain also draws the overall size of its effects (``_factor``), for with few cases the data can hardly tell it. All effects times c and all their variances times c^2 leave the
 prior's density of the effects as it was. What changes is the likelihood, a parabola in c, and the prior of the heritability that these variances expect (``prior_average.size_prior``).
 
+The chains of a measured trait are in pairs whose normal random numbers have opposite signs (``PieceChains``). With many small effects the average is then as good as that of twice as many free chains,
+with few effects or in a weak trait the gain is small, and with both there is none.
+
 A score's interval needs the effects together, linked ones above all, so the draws kept are whole states of the chains."""
 from __future__ import annotations
 
@@ -17,12 +20,15 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, NamedTuple, Sequence
 
+import numba
 import numpy as np
 
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
+from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
+from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_chains import Model, PieceChains, averaging_bytes
 from sv_pgs.piece_sweeps import _MEAN
@@ -45,7 +51,15 @@ BURN_AGAIN, READS_AGAIN = 1, 4
 """The reads before anything is averaged and those after, for chains that go on from an earlier fit's (``Stood``)."""
 
 _HALVES = 2
-"""The chains add up in two halves: how far these lie apart is the average's error."""
+"""The chains add up in two halves, a pair in one of them: how far these lie apart is the average's error."""
+
+
+@compiled(parallel=True, nogil=True)
+def _keep(states, draws):
+    """``draws`` [members, chains] = the ``states`` [chains, members]."""
+    for member in numba.prange(draws.shape[0]):
+        for chain in range(draws.shape[1]):
+            draws[member, chain] = states[chain, member]
 
 
 def summing_bytes(laws: int, members: int) -> int:
@@ -132,6 +146,7 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
         return _Beginning(
             chains=lambda: PieceChains(
                 main.gaussian.source, main.pieces, main.ties.group, main.sign, {0: fixed}, names=np.column_stack([0 * every, every]), sets=every * _HALVES // CHAINS, passes=PASSES, seed=seed,
+                paired=sites is None,
             ),
             noise=np.full(CHAINS, trait.noise), priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS,
             expected=prior_second_moment(main.prior, hyperparameters)[None],
@@ -245,7 +260,7 @@ class _Sampling:
                 self._above += moving.above()
             if (number := keeping.get(read)) is not None:
                 first = number * chains
-                draws[:, first : first + chains] = moving.states()[: draw_count - first].T
+                launch(_keep, moving.states(), draws[:, first : first + chains])
                 self._drawn = first + chains
             if read == burn - 1:
                 moving.restart()  # here, not before the next read: a fit that goes on within that one has sums from it

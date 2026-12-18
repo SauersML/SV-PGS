@@ -71,7 +71,7 @@ def test_a_trait_without_a_fit_is_named_and_ends_the_command_with_its_own_status
 
 def test_what_is_not_a_store_is_said_to_be_none(store, capsys):
     assert cli.main(["fit", "people.tsv", *FIT[2:]]) == 1
-    assert "people.tsv is not a store; `sv-pgs import FILE people.tsv` makes one" in capsys.readouterr().err
+    assert "people.tsv is not a store. `sv-pgs import FILE STORE` makes one" in capsys.readouterr().err
 
 
 def test_too_little_memory_ends_with_one_sentence(store, monkeypatch, capsys):

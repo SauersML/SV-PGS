@@ -5,8 +5,8 @@ A question is the ref refs/ask/questions/NAME, which only somebody who may push 
 commit it asks about), ``minutes`` (its time limit) and ``order`` (0: the check of main, 1: main is broken, 2: the rest). Its answer is the ref refs/ask/answers/NAME:
 ``state.json``, ``log``, and what the question left in $OUT. While a question is being answered its answer says "started", so a second runner takes another
 one. Nearly all questions take less than ``FIRST`` seconds, whatever their limit says. So one that isn't done by then while others wait is ended, its answer
-says "long", and it is asked again, with its whole limit, when no question waits that hasn't had its first turn. The runner ``QUICK`` leaves these to the
-others unless none takes them. Refs outside refs/heads and refs/tags start no workflow, and no clone fetches them. Whoever asked deletes the answer once it is read; what nobody
+says "long", and it is asked again, with its whole limit, when no question waits that hasn't had its first turn. The runners ``LASTING`` take these before all new ones and
+end nothing early, so they always get on. The runner ``QUICK`` leaves them to the others unless none takes them. Refs outside refs/heads and refs/tags start no workflow, and no clone fetches them. Whoever asked deletes the answer once it is read; what nobody
 fetched goes after two days.
 
 Each question finds exactly its commit's files and the packages of its uv.lock, an empty home and an empty $TMPDIR. Only compiled kernels stay, which are
@@ -25,7 +25,7 @@ import sys
 import time
 
 IDLE, LONGEST, MINUTES, ROOM = 20 * 60, 4.6 * 3600, 15, 6e9
-FIRST, QUICK, ALONE = 180, "2", 20 * 60
+FIRST, LASTING, QUICK, ALONE = 180, ("1", "4"), "2", 20 * 60
 START, RUN, MACHINE = float(os.environ.get("ANSWERS_SINCE") or time.time()), os.environ.get("GITHUB_RUN_ID", "0"), os.environ.get("MACHINE", "")
 ORIGIN = os.environ.get("ORIGIN") or f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
 TEMP = os.environ["RUNNER_TEMP"]
@@ -127,8 +127,8 @@ def look() -> list[tuple[str, str, str, bool]]:
             except (ValueError, KeyError):
                 pass
         order, minutes = (mail("show", f"{oid}:{file}").stdout.strip() for file in ("order", "minutes"))
-        found.append((order, long, int(when) + 60 * int(minutes), name, oid, old))
-    return [(name, oid, old, long) for _order, long, _by, name, oid, old in sorted(found)]
+        found.append((order, long != (MACHINE in LASTING), int(when) + 60 * int(minutes), name, oid, old, long))
+    return [entry[3:] for entry in sorted(found)]
 
 
 def sweep() -> None:
@@ -198,7 +198,7 @@ def ended(process: subprocess.Popen, seconds: float, long: bool) -> int | str:
         try:
             return process.wait(min(left, 15))
         except subprocess.TimeoutExpired:
-            if not long and time.time() - began > FIRST and any(not tried for *_, tried in look()):
+            if not long and MACHINE not in LASTING and time.time() - began > FIRST and any(not tried for *_, tried in look()):
                 return "long"
     return "cut off"
 

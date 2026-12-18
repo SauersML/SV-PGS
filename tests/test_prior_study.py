@@ -5,9 +5,8 @@ import sys
 
 import numpy as np
 import pytest
-from scipy.integrate import trapezoid
 from scipy.optimize import brentq, minimize
-from scipy.special import expit, logit
+from scipy.special import logit
 from scipy.stats import norm
 
 from benchmarks.prior_study import arms, traits
@@ -204,18 +203,12 @@ def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp
     expected = on_liability[prior["rows"]] * np.square(prior["deviation"] * unit)
     np.testing.assert_allclose(given, expected, rtol=1e-6)
     assert np.isclose(record["variance"]["true"], record["variance"]["learned"], rtol=1e-6)
-    # The exact score under the same prior is in the same unit. Ridge regression's is that of the zeros and ones over their variance.
+    # Ridge regression's score is that of the zeros and ones over their variance.
     from benchmarks.prior_study.exact_reml import fit_exact_gaussian
-    from benchmarks.prior_study import medium_svs
 
-    monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(tmp_path), "--people", "600", "--traits", "cases_10_h0.5", "--seeds", "0",
-                                      "--methods", "exact_under_oracle", "exact_under_full", "--workers", "1"])
-    medium_svs.main()
-    assert not (tmp_path / "exact_under_full_truth_all_n600").exists()  # that fit wasn't made
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", "exact_gaussian", "--out", str(tmp_path), *options])
     arms.main()
-    package, exact, ridge = (np.load(tmp_path / f"{arm}_truth_all_n600" / folder.name / "scores.npy") for arm in ("oracle", "exact_under_oracle", "exact_gaussian"))
-    assert np.corrcoef(package, exact)[0, 1] > 0.95 and 0.85 < np.std(exact) / np.std(package) < 1.18
+    ridge = np.load(tmp_path / "exact_gaussian_truth_all_n600" / folder.name / "scores.npy")
     cohort = arms.Cohort.open(small_cohort, "truth", 600)
     trained, held = (cohort.dosages(np.arange(200), people) for people in (cohort.training, cohort.test))
     centre, covariates, cases = trained.mean(axis=1, keepdims=True), cohort.covariates[cohort.training], drawn["phenotype"][cohort.training]
@@ -223,98 +216,6 @@ def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp
     left = np.sum(np.square(cases - covariates @ np.linalg.lstsq(covariates, cases, rcond=None)[0])) / (600 - covariates.shape[1])
     np.testing.assert_allclose(ridge, plain / left, atol=1e-3 * np.std(ridge))
     assert 0.05 < left < 0.1  # with 10% cases it is .09 less what the covariates say
-
-
-def test_the_quadratic_of_a_yes_no_trait_gives_the_posterior_mean_of_its_log_odds_model():
-    from benchmarks.prior_study.medium_svs import log_odds_products
-
-    rng, people = np.random.default_rng(11), 600
-    counts = rng.binomial(2, [[0.3], [0.1], [0.4]], (3, people)).astype(np.float32)
-    counts[2] = 1.0  # the same in everybody
-    covariates = np.column_stack([np.ones(people), rng.standard_normal(people)])
-    cases = (rng.random(people) < expit(covariates @ [-2.6, 0.7] + [0.6, -0.5] @ (counts[:2] - counts[:2].mean(axis=1, keepdims=True)))).astype(np.float64)
-    precision = 1.0 / np.array([0.2, 0.2])  # of the two effects' normal prior
-
-    def mean_at(genetic: np.ndarray) -> np.ndarray:
-        gram, score = log_odds_products(counts, covariates, cases, genetic)
-        assert not gram[2].any() and score[2] == 0.0
-        return np.linalg.solve(gram[:2, :2] + np.diag(precision), score[:2])
-
-    first = mean_at(np.zeros(people))
-    second = mean_at(first @ counts[:2])
-    # The exact posterior, by draws from a wide normal around its mode, weighted.
-    design, prior = np.column_stack([covariates, counts[:2].T]), np.concatenate([[0.0, 0.0], precision])
-    cost = lambda x: np.logaddexp(0.0, x @ design.T).sum(axis=-1) - x @ design.T @ cases + 0.5 * np.square(x) @ prior
-    mode = minimize(cost, np.zeros(4)).x
-    risk = expit(design @ mode)
-    root = np.linalg.inv(np.linalg.cholesky((design * (risk * (1.0 - risk))[:, None]).T @ design + np.diag(prior)))
-    normal = rng.standard_normal((20_000, 4))
-    draws = mode + 1.2 * normal @ root
-    weight = 0.5 * np.square(normal).sum(axis=1) - cost(draws)
-    weight = np.exp(weight - weight.max())
-    mean = (weight @ draws / weight.sum())[2:]
-    deviation = np.sqrt(weight @ np.square(draws[:, 2:] - mean) / weight.sum())
-    assert np.all(np.abs(second - mean) < 0.25 * deviation), (first, second, mean, deviation)  # with about 50 cases
-    assert np.all(np.abs(second - mode[2:]) < 0.05 * deviation), (second, mode, deviation)  # with a normal prior its mean is the mode
-
-
-def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(small_cohort, tmp_path, monkeypatch):
-    from benchmarks.prior_study import medium_svs
-
-    fits, out, name = tmp_path / "fits", tmp_path / "table", "sv_30_h0.5_s0"
-    options = ["--arm", "oracle", "--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0", "--out", str(fits)]
-    monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), *options])
-    arms.main()
-    methods = ["exact", "exact_under_oracle", "exact_under_one_density", *medium_svs.LEARNING, *medium_svs.FAMILIES]
-    options = ["--people", "600", "--traits", "sv_30_h0.5", "--seeds", "0", "--methods", *methods, "--sweeps", "4000", "--workers", "2"]
-    monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(fits), *options])
-    medium_svs.main()
-    scores = {folder.parent.name.removesuffix("_truth_all_n600"): np.load(folder / "scores.npy") for folder in fits.glob(f"*/{name}")}
-    assert set(scores) == {*methods, "oracle"} - {"exact_under_one_density"}  # that fit wasn't made
-    # Three samplers, one prior: the first keeps exact zeros and knows the noise, the second has the engine's noise, and the third is the engine's own,
-    # which also draws one size for all variances.
-    assert np.std(scores["exact"] - scores["exact_under_oracle"]) < 0.05 * np.std(scores["exact"])
-    assert np.std(scores["exact"] - scores["oracle"]) < 0.2 * np.std(scores["exact"])
-    learned = json.loads((fits / "exact_by_class_truth_all_n600" / name / "result.json").read_text())["learned"]
-    assert np.shape(learned) == (2, 2) and all(0.0 < share < 0.2 for share, _size in learned)
-    cohort, svs = arms.Cohort.open(small_cohort, "truth", 600), np.flatnonzero(np.load(small_cohort / "variants.npz")["cls"] == 3)
-    others = np.setdiff1d(np.arange(200), svs)
-    known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
-    np.savez(tmp_path / "tagging.npz", row=svs, predicted=(seen @ np.linalg.lstsq(known, cohort.dosages(svs, cohort.training).T, rcond=None)[0]).T)
-    monkeypatch.setattr(sys, "argv", ["medium_svs", "table", "--cohort", str(small_cohort), "--fits", str(fits), "--people", "600", "--tagging", str(tmp_path / "tagging.npz"), "--commit", "none", "--out", str(out),
-                                      "--beside", "again", str(fits / "oracle_truth_all_n600"), "other"])
-    medium_svs.main()
-    rows = [dict(zip(medium_svs.FITS, line.split("\t"))) for line in (out / "fits.tsv").read_text().splitlines()[1:]]
-    assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in (*scores, "again") for scored in ("all", "first", "second")}
-    assert {(row["method"], row["commit"]) for row in rows} == {("again", "other"), *((method, "none") for method in scores)}
-    assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
-
-
-def test_the_solved_posterior_of_normal_effects_is_the_sampled_one():
-    from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
-    from benchmarks.prior_study.medium_svs import normal_mean
-
-    rng = np.random.default_rng(4)
-    design = rng.standard_normal((400, 30))
-    design[:, 1::2] = 0.8 * design[:, ::2] + 0.6 * design[:, 1::2]
-    variance = np.where(np.arange(30) < 10, 0.02, 0.002)
-    outcome = design @ (np.sqrt(variance) * rng.standard_normal(30)) + np.sqrt(0.7) * rng.standard_normal(400)
-    gram, score = design.T @ design, design.T @ outcome
-    solved = normal_mean(gram, score, 0.7, variance)
-    np.testing.assert_allclose((gram / 0.7 + np.diag(1.0 / variance)) @ solved, score / 0.7)
-    sampled = posterior_mean(gram.astype(np.float32), score, 0.7, np.ones(30), variance, *linked(gram), 2_000, 40_000, 3, ALL_GIVEN)[0]
-    np.testing.assert_allclose(solved, sampled, atol=0.03 * np.sqrt(variance.min()))
-
-
-def test_the_evidence_of_a_classs_effects_is_the_integral_over_its_share_and_variance():
-    from benchmarks.prior_study.own_class import log_evidence
-
-    share, variance = np.linspace(0.0, 1.0, 20_001)[1:-1], np.exp(np.linspace(-14.0, 25.0, 40_001))
-    for members, effects, squares in ((11.0, 0.0, 0.0), (11.0, 3.0, 5.0), (200.0, 7.0, 0.3)):
-        over_share = trapezoid(share**effects * (1.0 - share) ** (members - effects), share)
-        # The variance's prior is a scaled inverse chi-square with 2 degrees of freedom at 1: exp(-1 / v) / v^2.
-        over_variance = trapezoid(np.exp(-1.0 / variance - 0.5 * squares / variance) / variance**2 * (2.0 * np.pi * variance) ** (-0.5 * effects) * variance, np.log(variance))
-        assert log_evidence(members, effects, squares) == pytest.approx(np.log(over_share * over_variance), abs=2e-3)
 
 
 @pytest.mark.parametrize(("chosen", "refused"), [

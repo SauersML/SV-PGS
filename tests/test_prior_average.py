@@ -13,7 +13,6 @@ from scipy.special import expit, ndtr
 
 from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import BernoulliSites
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.effect_law import nodes_of, second_moment
 from sv_pgs.full_data_fit import (
     AveragedPriors, _Average, _average, _average_priors, _Component, _drawn_posterior, _FullDataMeanField, _Held, _mixed, _mode_mixture, _Peak, _Prior, fit_empirical_bayes,
@@ -26,8 +25,9 @@ from sv_pgs.scale_mixture import (
     AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, kind_log_density, log_normal_hyperparameters, over_more_records, prior_over, prior_records,
     prior_second_moment, scale_mixture_prior,
 )
+from sv_pgs.side_by_side import StreamedDualSource
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import moment_starts
+from sv_pgs.trait_data import DualGaussian, moment_starts
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_store
 
@@ -65,6 +65,20 @@ def test_a_learned_law_expects_the_heritability_that_its_effects_have() -> None:
         drawn = whole * np.exp(log_factor)
         share = 1.0 / (1.0 + np.exp(-expected(log_factor)))
         assert share == pytest.approx(np.mean(drawn / (1.0 + drawn)), abs=5.0 * np.std(drawn / (1.0 + drawn)) / np.sqrt(drawn.size) + 0.002), log_factor
+
+
+def test_a_law_that_spreads_its_records_far_apart_expects_what_they_do_one_by_one() -> None:
+    """Each by its own chance and scale, with hundreds of steps between the least and the most of both."""
+    generator, records = np.random.default_rng(13), 250
+    law = nodes_of(np.array([0.5, -6.0, -4.7, -12.0, 9.0, 0.0, 0.0, 30.0]), generator.normal(size=(records, 2)), generator.normal(scale=0.5, size=records))
+    assert np.ptp(law.log_scale) > 100.0
+    density, step = np.where(law.acts, law.acting[:, None], 1.0 - law.acting[:, None]) * np.exp(law.log_weight), 0.05
+    for beyond in (0.0, 6.0, 14.0):  # the size, from where the largest effects lie below the noise to where they lie above it
+        log_factor, left = beyond - law.log_scale.max(), 0.0
+        for point in np.arange(-36.0, 3.6, step):  # the mean of 1 / (W + 1), as an integral of e^-u E e^(-u W)
+            grown = 2.0 * np.exp(point + law.log_variance + law.log_scale[:, None] + log_factor)
+            left += step * np.exp(point - np.exp(point) + np.log((density / np.sqrt(1.0 + grown)).sum(axis=1)).sum())
+        assert law_heritability(law, np.ones(records, dtype=bool))(log_factor) == pytest.approx(np.log1p(-left) - np.log(left), abs=0.02), beyond
 
 
 def test_a_learned_law_s_size_has_the_density_of_the_heritability_it_expects() -> None:
@@ -116,6 +130,19 @@ def test_a_size_has_a_density_also_where_the_heritability_it_expects_hardly_move
         odds, slope = expected.with_slope(place)
         assert odds == expected(place)
         assert np.exp(slope) == pytest.approx((expected(place + 1e-3) - expected(place - 1e-3)) / 2e-3, rel=1e-5), place
+
+
+def test_a_size_s_prior_works_out_only_the_places_that_it_is_asked_for() -> None:
+    """A table out to where the prior ends has a place for every factor of e between the law's two variances, and nothing bounds how far learning moves these apart. The slope of the odds is far below the
+    smallest double there, and its log is a number all the same."""
+    records, places = 200, []
+    expected = law_heritability(nodes_of(np.array([-7.0, 3_000.0, 0.0, -3_000.0]), np.zeros((records, 0)), np.zeros(records)), np.ones(records, dtype=bool))
+    with_slope = expected.with_slope
+    expected.with_slope = lambda place: places.append(place) or with_slope(place)
+    density = size_prior(expected)
+    assert np.isfinite([density(place) for place in (0.3, 0.6, 0.9, -1.5, 2.5)]).all()
+    assert sorted(places) == [-2.0, -1.0, 0.0, 1.0, 2.0, 3.0]
+    assert np.isnan(density(np.nan))
 
 
 def test_the_size_s_density_is_that_of_the_heritability_it_expects() -> None:

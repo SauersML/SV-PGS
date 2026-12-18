@@ -5,7 +5,7 @@ import pytest
 
 from sv_pgs import gpu_guard as guard
 from sv_pgs.device_plan import ShardedDualSource, plan_blocks
-from sv_pgs.dual_solve import BlockWork
+from sv_pgs.side_by_side import BlockWork
 
 
 class CUDARuntimeError(RuntimeError):

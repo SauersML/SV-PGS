@@ -57,7 +57,8 @@ the genome, so that what LD brings in from pieces without effects comes at few b
 
 # How many rounds a further part gets, chosen by hand: as few as give the law that everything at once gives. Down to ``2 * SHARE`` their last half still moves every piece.
 LATER = ROUNDS
-"""How many rounds a law gets with each further part of the genome, the last one of everything too. It comes from nearby, so fewer may be enough; nobody has measured that."""
+"""How many rounds a law gets with each further part of the genome, the last one of everything too. Fewer aren't enough where the first part misleads: with all 15 strong records of a trait in it, 32 rounds lost
+.0096 of r2 (standard error .0047) and 16 lost .0127 (.0062) against everything at once, and the fit still counted as settled (100,000 people, a million records, one seed, 967ab1c5; ``strong_on_weak``)."""
 
 # How often a round draws the effects that move, chosen by hand: as often as makes the slopes' own error smallest for the time of a read.
 PASSES = 10
@@ -162,18 +163,19 @@ class Starts:
         self._midway = False
         self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
 
-    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, layouts: int = 1) -> PieceChains:
-        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``layouts``: ``PieceChains``'."""
+    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, layouts: int = 1, paired: bool = False) -> PieceChains:
+        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``layouts``, ``paired``: ``PieceChains``'."""
         trait = self.trait
         model = nothing_yet(trait, None if trait.outside is None else self._about(trait.outside))
         return PieceChains(
             trait.gaussian.source, trait.pieces, trait.ties.group, trait.ties.sign, dict.fromkeys(range(self.count), model), names=names, sets=sets, passes=passes, before=before, numbers=numbers,
-            seed=self._seed, layouts=layouts,
+            seed=self._seed, layouts=layouts, paired=paired,
         )
 
     def copied(self, chains: int, passes: int) -> PieceChains:
         """So many ``chains`` that go on from where these stand, under the same laws: as many copies of each, with random numbers of their own. Their sums are in two sets, one for each half of the
-        chains of every start, so that no chain has copies in both. The ones here go before those are made: nothing is read or learned here any more, and the laws and the noise stay."""
+        chains of every start, so that no chain has copies in both. A measured trait's are in pairs. The ones here go before those are made: nothing is read or learned here any more, and the
+        laws and the noise stay."""
         if "moving" not in vars(self):
             raise RuntimeError("the chains that learned this law have gone on elsewhere already, which they do once")
         copies, rest = divmod(chains, self.count * self._each)
@@ -188,7 +190,7 @@ class Starts:
         # No number that one of these chains has: the random numbers go by it.
         number = self._each + copies * chain + np.arange(chains) % copies
         with nullcontext() if broker is None else broker.reserve(HOST, standing_bytes(self.count * self._each, members, people), "where the chains stood that learned a law"):
-            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, layouts=LAYOUTS)
+            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, layouts=LAYOUTS, paired=self.trait.labels is None)
             moving.laws.update(laws)
             moving.weighed = weighed
             moving.go_on(held["residuals"][origin], 0, held.get("about"))
@@ -349,7 +351,8 @@ class _Rounds:
         self._rounds, self._late = rounds, rounds - rounds // 2
         if rounds // 2 < len(self._sets):
             raise ValueError(f"the last {rounds // 2} of the rounds can't move all of {len(self._sets)} sets of pieces")
-        self._clock, self._moved = time.perf_counter(), 0
+        # For the time left: the seconds that this part's rounds have read and the pieces that moved in them. The way to the first laws makes the tables and compiles the loops, which no round does again.
+        self._spent, self._moved = 0.0, 0
         for update in self._updates:
             update.begin(len(part), rounds)
 
@@ -379,21 +382,21 @@ class _Rounds:
         """From no effects to those of the first laws."""
         self._ready(anew=self._rounds < _FIRST_TURN or self._part is not self._plan[0][0])
         self._starts.read(self._part)
-        self._moved += len(self._part)
 
     def _round(self, turn: int, pool: ThreadPoolExecutor) -> None:
         starts, updates, keep = self._starts, self._updates, turn >= self._late
         self._ready(anew=turn > 0 and turn in (self._rounds // _FIRST_TURN, self._late))
         moved = self._part if turn == 0 else self._sets[turn % len(self._sets)]
         places = [self._places[stretch] for stretch in moved]
+        began = time.perf_counter()
         starts.read(moved, keep=keep)
-        self._moved += len(moved)
+        self._spent, self._moved = self._spent + time.perf_counter() - began, self._moved + len(moved)
         if self._explained is not None and keep:
             self._explained.add(starts.explained(), 2 * (turn - self._late) // (self._rounds - self._late))
         gains = each(pool, lambda update, slopes: update.take(places, slopes), updates, starts.slopes(moved, updates[0].pieces))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
             if to_do := (self._rounds - turn - 1) * len(self._part) / len(self._sets):
-                left = (time.perf_counter() - self._clock) * to_do / self._moved
+                left = self._spent * to_do / self._moved
                 tell(f"learning how large effects are: round {turn + 1} of {self._rounds}{self._where}, about {spelled(left)} left for these rounds")
             farthest, odds = [None] * len(updates), ""
             if starts.trait.labels is not None:  # a chain that runs away shows here

@@ -11,6 +11,7 @@ from sv_pgs.code_arrays import write_column
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory
 from sv_pgs.function_annotations import GENE_CHANGES, annotate_store, variant_of
 from sv_pgs.finished import IDENTITY_FILE
+from sv_pgs.genotype_files import import_genotypes
 from sv_pgs.known_genes import CHROMOSOMES, FILE, SOURCES, add_gene_columns, add_where_known, changed_bases, read_known_genes, write_known_genes
 from sv_pgs.variant_typing import variant_class_and_length
 from tests.test_function_annotations import CODING, GENES, made, records, write_inputs  # noqa: F401  (made: a fixture)
@@ -118,13 +119,30 @@ def test_a_fit_uses_the_genes_only_of_the_build_that_they_are_of(made: dict, tmp
         add_where_known(opened)
         assert set(COLUMNS) <= set(opened.variant_table.annotations)
     identity = store / IDENTITY_FILE
-    for build, advice in (("GRCh37", False), ("not stated", True)):
+    for build, why in (("GRCh37", "the genotypes are on GRCh37, and the genes are known on GRCh38"), ("not stated", "don't say their genome build")):
         identity.write_text(identity.read_text().replace('"GRCh38"', f'"{build}"').replace('"GRCh37"', f'"{build}"'))
         with DosageStore.open(store) as opened:
             add_where_known(opened)
             assert not set(COLUMNS) & set(opened.variant_table.annotations)
         told = "".join(capsys.readouterr())
-        assert f"is {build}, not GRCh38" in told and ("--build GRCh38" in told) == advice
+        assert why in told and ("--build GRCh38" in told) == (build == "not stated")
+
+
+def test_a_file_that_tells_its_build_only_by_a_chromosomes_length_gets_the_genes(tmp_path: Path) -> None:
+    coding = next(gene.coding for gene in read_known_genes(FILE, "chr21").genes if gene.coding[0, 1] - gene.coding[0, 0] > 30)
+    first = int(coding[0, 0]) + 9
+    lines = [
+        "##fileformat=VCFv4.2", "##contig=<ID=chr21,length=46709983>", '##FORMAT=<ID=GT,Number=1,Type=String,Description="">',
+        "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "P0", "P1", "P2"]),
+        # The first shifts the reading, the second replaces one base.
+        *("\t".join(["chr21", str(position), ".", ref, alt, ".", ".", ".", "GT", "0/0", "0/1", "1/1"]) for position, ref, alt in ((first, "AC", "A"), (first + 9, "A", "G"))),
+    ]
+    (tmp_path / "some.vcf").write_text("\n".join(lines) + "\n")
+    import_genotypes([tmp_path / "some.vcf"], tmp_path / "store", None, 1, 1 << 30)
+    with DosageStore.open(tmp_path / "store") as opened:
+        add_where_known(opened)
+        table = opened.variant_table
+        assert [table.annotation_legends["gene_change"][level] for level in table.annotations["gene_change"]] == ["copy lost", "coding base"]
 
 
 def test_the_package_has_the_genes_of_every_chromosome() -> None:

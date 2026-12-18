@@ -12,18 +12,18 @@ a disk, from which the groups that a product needs next are read ``ahead``; what
 from __future__ import annotations
 
 import errno
+import io
 import mmap
 import os
 import shutil
 import sys
-import tempfile
 import threading
 import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager
 from functools import cached_property
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -31,9 +31,11 @@ from typing import Any, NamedTuple
 import numba
 import numpy as np
 from numpy.typing import NDArray
+from scipy.stats import t as student_t
 
 from sv_pgs._typing import I64Array
 from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, _pread_exact
+from sv_pgs.codes_together import TOGETHER, lowest, ones, unlike
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader, finish
 from sv_pgs.finished import Unit
@@ -68,11 +70,10 @@ _ROWS_OF_A_BLOCK = np.iinfo(np.uint8).max + 1
 _ROWS_OF_ALL = np.iinfo(np.uint16).max + 1
 """The most in all blocks together, for the same reason: a row's number is 2 bytes."""
 _FEWEST = PART // 2
-"""A run is halved down to so many records at the most: four have 81 rows of whole genotypes and never too many."""
+"""The records whose copies fill a byte, at 2 bits each. A run is halved down to so many at the most: four have 81 rows of whole genotypes and never too many."""
+_BYTE = np.iinfo(np.uint8).bits
 _COPIES = MAXIMUM_CODE // CODES_PER_DOSAGE + 1
 """The whole genotypes: 0, 1 and 2 copies. The rows of a part are numbers of ``PART`` digits to this base, 6,561 at the most."""
-_OF_A_BYTE = PART // 2
-"""The records whose copies fill a byte, at 2 bits each: with bytes a processor adds a record to the rows of the most people at a time."""
 _HALF = CODES_PER_DOSAGE // 2
 """The most a code lies above the whole genotype that is nearest to it."""
 _SPREAD = np.uint64(0x9E3779B97F4A7C15)
@@ -82,8 +83,6 @@ _HALF_WORD = np.uint64(32)
 # Tables counted in by turns, so that no count waits for the one before; it changes the time alone.
 _TABLES = 4
 """The tables ``_count`` counts in by turns."""
-_COUNTED = _ROWS_OF_A_BLOCK // 2
-"""The people whose codes are compared together: a byte can count them, and with bytes a processor compares the most at a time."""
 
 
 class Places(NamedTuple):
@@ -176,13 +175,13 @@ def _places(codes, records, start, stop, out):
             word, between, part = np.uint32(0), 0, line[w * WORD : (w + 1) * WORD]
             for i in range(WORD):
                 code = np.int64(part[i]) + SIGNED_CODE_OFFSET
-                other = _differs(code, True, 0)
+                other = _between(code)
                 word |= np.uint32((_COPIES if other else code // CODES_PER_DOSAGE) << 2 * i)
                 between += other
             words[w] = word
             if between:
                 for i in range(WORD):
-                    if _differs(np.int64(part[i]) + SIGNED_CODE_OFFSET, True, 0):
+                    if _between(np.int64(part[i]) + SIGNED_CODE_OFFSET):
                         others[at] = part[i]
                         at += 1
 
@@ -193,7 +192,7 @@ def _count_between(codes, records, start, stop, counts):
         line, between = np.empty(stop - start, np.int8), 0
         stretch(codes, records[k], start, stop, line)
         for i in range(stop - start):
-            between += _differs(np.int64(line[i]) + SIGNED_CODE_OFFSET, True, 0)
+            between += _between(np.int64(line[i]) + SIGNED_CODE_OFFSET)
         counts[k] = between
 
 
@@ -210,40 +209,41 @@ def _take(row, columns, line):
 
 
 @compiled(nogil=True)
-def _count(line, counts):
-    """counts[0, code] = the people with that code. One by one only where somebody has no whole number of copies, and then in several tables,
-    since a count can't rise twice in a row without waiting."""
+def _count(line, counts, whole):
+    """counts[0, code] = the people with that code, and whole[b, copies] those of each block with so many whole copies. The others are looked at one by one and counted in
+    several tables, since a count can't rise twice in a row without waiting."""
     counts[:] = 0
-    for start in range(0, line.shape[0], _COUNTED):
-        part, none, one, two = line[start : start + _COUNTED], np.uint8(0), np.uint8(0), np.uint8(0)
-        for i in range(part.shape[0]):
-            none = np.uint8(none + (part[i] == 0))
-            one = np.uint8(one + (part[i] == CODES_PER_DOSAGE))
-            two = np.uint8(two + (part[i] == MAXIMUM_CODE))
-        if np.int64(none) + np.int64(one) + np.int64(two) == part.shape[0]:
-            counts[0, 0] += np.int64(none)
-            counts[0, CODES_PER_DOSAGE] += np.int64(one)
-            counts[0, MAXIMUM_CODE] += np.int64(two)
-        else:
-            for i in range(part.shape[0]):
-                counts[i % _TABLES, part[i]] += 1
+    whole[:] = 0
+    for start in range(0, line.shape[0], TOGETHER):
+        people, own = min(TOGETHER, line.shape[0] - start), whole[start // PEOPLE]
+        not_none, not_one, not_two = unlike(line, start, 0), unlike(line, start, CODES_PER_DOSAGE), unlike(line, start, MAXIMUM_CODE)
+        own[0] += people - ones(not_none)
+        own[1] += people - ones(not_one)
+        own[2] += people - ones(not_two)
+        left = not_none & not_one & not_two
+        while left != np.uint64(0):
+            i = start + lowest(left)
+            counts[i % _TABLES, line[i]] += 1
+            left = left & (left - np.uint64(1))
     for table in range(1, _TABLES):
         for code in range(counts.shape[1]):
             counts[0, code] += counts[table, code]
+    for b in range(whole.shape[0]):
+        for copies in range(_COPIES):
+            counts[0, copies * CODES_PER_DOSAGE] += whole[b, copies]
 
 
 @compiled(nogil=True)
-def _differs(code, in_run, most):
-    return (code != 0) & (code != CODES_PER_DOSAGE) & (code != MAXIMUM_CODE) if in_run else code != most
+def _between(code):
+    return (code != 0) & (code != CODES_PER_DOSAGE) & (code != MAXIMUM_CODE)
 
 
-@compiled(nogil=True)
-def _apart(part, in_run, most):
-    """How many of at most ``_COUNTED`` people differ from the record's rule."""
-    found = np.uint8(0)
-    for i in range(part.shape[0]):
-        found = np.uint8(found + _differs(part[i], in_run, np.uint8(most)))
-    return np.int64(found)
+@compiled(nogil=True, forceinline=True)
+def _apart(part, start, in_run, most):
+    """The word of those among the ``TOGETHER`` people from ``start`` on who differ from the record's rule: in a run a whole number of copies, else the code ``most``."""
+    if in_run:
+        return unlike(part, start, 0) & unlike(part, start, CODES_PER_DOSAGE) & unlike(part, start, MAXIMUM_CODE)
+    return unlike(part, start, most)
 
 
 @compiled(parallel=True, nogil=True)
@@ -253,10 +253,10 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
     people = columns.shape[0]
     for task in numba.prange(tile.shape[0]):
         row = np.int64(task)
-        line, many = tile[row, :people], np.empty((_TABLES, MISSING_CODE + 1), np.int64)
+        line, many, whole = tile[row, :people], np.empty((_TABLES, MISSING_CODE + 1), np.int64), np.empty((counts.shape[1], _COPIES), np.int64)
         if columns[people - 1] != people - 1:
             _take(tile[row], columns, line)
-        _count(line, many)
+        _count(line, many, whole)
         most, between, total, square = np.argmax(many[0]), people, np.int64(0), np.int64(0)
         for code in range(0, MAXIMUM_CODE + 1, CODES_PER_DOSAGE):
             between -= many[0, code]
@@ -266,14 +266,16 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
             square += many[0, code] * signed * signed
         # What the record takes in a run, in lists alone and as its codes, each in bytes times RUN.
         run, listed, plain = people + RUN * _ENTRY * between, RUN * _ENTRY * (people - many[0, most]), RUN * people
-        whole, shared = plain < min(run, listed), run <= min(listed, plain)
-        in_run[row], base[row], line_of[row] = shared, most - SIGNED_CODE_OFFSET, 0 if whole else -1
+        plainly, shared = plain < min(run, listed), run <= min(listed, plain)
+        in_run[row], base[row], line_of[row] = shared, most - SIGNED_CODE_OFFSET, 0 if plainly else -1
         missing[row], fractions[row], sums[row], squares[row] = many[0, MISSING_CODE], between, total, square
         for b in range(counts.shape[1]):
             found, part = 0, line[b * PEOPLE : min(people, (b + 1) * PEOPLE)]
-            if not whole:
-                for start in range(0, part.shape[0], _COUNTED):
-                    found += _apart(part[start : start + _COUNTED], shared, most)
+            if shared:
+                found = part.shape[0] - whole[b].sum()
+            elif not plainly:
+                for start in range(0, part.shape[0], TOGETHER):
+                    found += ones(unlike(part, start, most))
             counts[row // GROUP, b, row % GROUP] = found
 
 
@@ -287,12 +289,12 @@ def _write_lists(tile, people, base, in_run, counts, at, person, code):
             if not counts[group, b, own]:
                 continue
             entry, part = at[group, b, own], tile[row, b * PEOPLE : min(people, (b + 1) * PEOPLE)]
-            for start in range(0, part.shape[0], _COUNTED):
-                if _apart(part[start : start + _COUNTED], in_run[row], most):
-                    for i in range(start, min(start + _COUNTED, part.shape[0])):
-                        if _differs(part[i], in_run[row], most):
-                            person[entry], code[entry] = i, np.int64(part[i]) - SIGNED_CODE_OFFSET
-                            entry += 1
+            for start in range(0, part.shape[0], TOGETHER):
+                left = _apart(part, start, in_run[row], most)
+                while left != np.uint64(0):
+                    i = start + lowest(left)
+                    person[entry], code[entry] = i, np.int64(part[i]) - SIGNED_CODE_OFFSET
+                    entry, left = entry + 1, left & (left - np.uint64(1))
 
 
 @compiled(parallel=True, nogil=True)
@@ -304,22 +306,50 @@ def _write_plain(tile, records, plain):
 
 
 @compiled(nogil=True)
-def _words_of(tile, records, words):
-    """Each person's row over a run's ``records`` (-1: none) as one word: 2 bits for the copies of each, the first record's lowest."""
-    held = np.empty(PEOPLE, np.uint8)
-    for start in range(0, words.shape[0], PEOPLE):
-        block = words[start : start + PEOPLE]
-        copies = held[: block.shape[0]]
-        block[:] = 0
-        for first in range(RUN - _OF_A_BYTE, -1, -_OF_A_BYTE):
-            copies[:] = 0
-            for record in records[first : first + _OF_A_BYTE][::-1]:
+def _copies_of(tile, records, rows):
+    """Each person's copies of a run's ``records`` (-1: none), a byte for every ``_FEWEST`` of them, the first one's 2 bits lowest, in the lower half of ``rows``."""
+    parts = RUN // _FEWEST
+    rows[parts:] = 0
+    for start in range(0, rows.shape[1], PEOPLE):
+        for q in range(parts):
+            copies = rows[parts + q, start : start + PEOPLE]
+            for record in records[q * _FEWEST : (q + 1) * _FEWEST][::-1]:
                 if record >= 0:
                     line = tile[record, start : start + PEOPLE]
                     for i in range(copies.shape[0]):
                         copies[i] = copies[i] << 2 | (line[i] > _HALF) + (line[i] > CODES_PER_DOSAGE + _HALF)
-            for i in range(copies.shape[0]):
-                block[i] = block[i] << np.uint64(2 * _OF_A_BYTE) | np.uint64(copies[i])
+
+
+@compiled(nogil=True)
+def _join(first, second, number, keys, rows):
+    """``rows``: the number of each person's bytes in ``first`` and ``second`` among the different pairs of these people, as they appear. How many pairs there are; 0: more than ``keys`` has
+    room for. ``number`` has -1 for every pair, before and afterwards."""
+    many, fit = 0, True
+    for i in range(rows.shape[0]):
+        key = np.int64(first[i]) | np.int64(second[i]) << _BYTE
+        if number[key] < 0:
+            fit = many < keys.shape[0]
+            if not fit:
+                break
+            keys[many], number[key] = key, many
+            many += 1
+        rows[i] = number[key]
+    for k in range(many):
+        number[keys[k]] = -1
+    return many if fit else 0
+
+
+@compiled(nogil=True)
+def _nest(rows, number, keys, fits):
+    """The rows of each half, quarter and so on of a run, a block of people at a time: number k from its halves 2 k and 2 k + 1, down to the bytes of copies. The run is number 1.
+    Those are written that fit: no block has more than ``keys`` has room for."""
+    fits[:] = True
+    for start in range(0, rows.shape[1], PEOPLE):
+        for k in range(fits.shape[0] - 1, 0, -1):
+            halves = 2 * k >= fits.shape[0] or fits[2 * k] and fits[2 * k + 1]
+            if fits[k]:
+                here = rows[:, start : start + PEOPLE]
+                fits[k] = halves and _join(here[2 * k], here[2 * k + 1], number, keys, here[k]) > 0
 
 
 @compiled(nogil=True)
@@ -332,32 +362,35 @@ def _seat_of(seats, words, word):
 
 
 @compiled(nogil=True)
-def _different(words, above, below, near, rows, spot, different):
-    """The different rows among ``words``, of each only the bits that are left when it has gone up by ``above`` and down by ``below``, numbered as they appear: those that occur
-    in each block of people (``rows``) with their borders (``spot``), each person's place among those (``near``), and how many there are; 0: too many."""
-    here, own, seats, found = np.empty(_ROWS_OF_A_BLOCK, np.uint64), np.empty(2 * _ROWS_OF_A_BLOCK, np.int64), np.full(2, -1), 0
+def _different(rows, first, length, number, keys, near, own, spot, different):
+    """The piece of a run (``_nest``) with ``length`` records from ``first`` on: each person's place among the rows of their block (``near``), these rows as numbers (``own``) among
+    all ``different`` ones, as they appear, with the blocks' borders (``spot``), and how many are different; 0: too many."""
+    copies, seats, found = rows[(RUN + first) // _FEWEST : (RUN + first + length) // _FEWEST], np.full(2, -1), 0
     spot[0] = 0
     for b in range(spot.shape[0] - 1):
-        own[:], many = -1, 0
-        for i in range(b * PEOPLE, min(words.shape[0], (b + 1) * PEOPLE)):
-            word = words[i] << above >> below
-            at = _seat_of(own, here, word)
-            if own[at] < 0:
+        start, stop, many = b * PEOPLE, min(near.shape[0], (b + 1) * PEOPLE), 0
+        if length == _FEWEST:
+            _join(copies[0, start:stop], copies[0, start:stop], number, keys, near[start:stop])
+        else:
+            near[start:stop] = rows[(RUN + first) // length, start:stop]
+        for i in range(start, stop):
+            if near[i] == many:
+                word = np.uint64(0)
+                for q in range(copies.shape[0]):
+                    word |= np.uint64(copies[q, i]) << np.uint64(_BYTE * q)
                 seat = _seat_of(seats, different, word)
-                if many == _ROWS_OF_A_BLOCK or seats[seat] < 0 and found == _ROWS_OF_ALL:
-                    return 0
-                own[at], here[many] = many, word
                 if seats[seat] >= 0:
-                    rows[spot[b] + many] = seats[seat]
+                    own[spot[b] + many] = seats[seat]
+                elif found == _ROWS_OF_ALL:
+                    return 0
                 else:
-                    seats[seat], different[found], rows[spot[b] + many] = found, word, found
+                    seats[seat], different[found], own[spot[b] + many] = found, word, found
                     found += 1
                     if 2 * found > seats.shape[0]:
                         seats = np.full(2 * seats.shape[0], -1)
-                        for number in range(found):
-                            seats[_seat_of(seats, different, different[number])] = number
+                        for before in range(found):
+                            seats[_seat_of(seats, different, different[before])] = before
                 many += 1
-            near[i] = own[at]
         spot[b + 1] = spot[b] + many
     return found
 
@@ -383,15 +416,18 @@ def _parts_of(different, records, split, table, edges):
 @compiled(parallel=True, nogil=True)
 def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
     """The runs [members, piece] that each 32 ``members`` (-1 at the end: none) come to. One with too many rows is halved, and its halves the same."""
-    people = near.shape[2]
+    people, parts = near.shape[2], RUN // _FEWEST
     for task in numba.prange(members.shape[0]):
         run = np.int64(task)
-        words, different = np.empty(people, np.uint64), np.empty(min(people, _ROWS_OF_ALL), np.uint64)
-        _words_of(tile, members[run], words)
+        nested, fits, different = np.empty((2 * parts, people), np.uint8), np.empty(parts, np.bool_), np.empty(min(people, _ROWS_OF_ALL), np.uint64)
+        number, keys = np.full(1 << 2 * _BYTE, -1, np.int16), np.empty(_ROWS_OF_A_BLOCK, np.int64)
+        _copies_of(tile, members[run], nested)
+        _nest(nested, number, keys, fits)
         first, length, piece = 0, RUN, 0
         while first < RUN and members[run, first] >= 0:
-            above, below = np.uint64(2 * (RUN - first - length)), np.uint64(2 * (RUN - length))
-            many = _different(words, above, below, near[run, piece], rows[run, piece], spot[run, piece], different)
+            many = 0
+            if length == _FEWEST or fits[(RUN + first) // length]:
+                many = _different(nested, first, length, number, keys, near[run, piece], rows[run, piece], spot[run, piece], different)
             if many:
                 slot[run, piece] = -1
                 slot[run, piece, :length] = members[run, first : first + length]
@@ -489,19 +525,29 @@ class Growing:
         """``entries``, which ``room`` gave, are written."""
 
 
-class Filed(Growing):
-    """One in a nameless file on ``disk``, which goes with it. New entries are put together in memory and written in one go: threads that wrote
-    them where the file is mapped would wait for a network disk at every page they come to."""
+def _head(dtype: np.dtype[Any], size: int) -> bytes:
+    """What NumPy's file of an array of ``size`` entries begins with: as many bytes for any size."""
+    head = io.BytesIO()
+    np.lib.format.write_array_header_1_0(head, {"descr": np.lib.format.dtype_to_descr(dtype), "fortran_order": False, "shape": (size,)})
+    return head.getvalue()
 
-    def __init__(self, dtype: Any, disk: Disk) -> None:
+
+class Filed(Growing):
+    """One in NumPy's file ``name`` on ``disk``, with what is there already. New entries are put together in memory and written in one go: threads
+    that wrote them where the file is mapped would wait for a network disk at every page they come to."""
+
+    def __init__(self, dtype: Any, disk: Disk, name: str) -> None:
         super().__init__(dtype)
-        self._disk, self._file, self._size = disk, tempfile.TemporaryFile(dir=disk.folder), 0
+        # Neither emptied nor needed to be there; with the rights that any new file has.
+        self._file = open(disk.folder / f"{name}.npy", "r+b", buffering=0, opener=lambda path, flags: os.open(path, flags | os.O_CREAT, 0o666))
+        self._disk, self._begin = disk, len(_head(self.dtype, 0))
+        self._size = max(os.fstat(self._file.fileno()).st_size - self._begin, 0) // self.dtype.itemsize
 
     @property
     def array(self) -> NDArray[Any]:
         if self._array.size != self._size:
-            self._memory = mmap.mmap(self._file.fileno(), self.nbytes)
-            self._array = np.frombuffer(self._memory, dtype=self.dtype, count=self._size)
+            self._memory = mmap.mmap(self._file.fileno(), self._begin + self.nbytes)
+            self._array = np.frombuffer(self._memory, dtype=self.dtype, count=self._size, offset=self._begin)
         return self._array
 
     @property
@@ -515,12 +561,16 @@ class Filed(Growing):
         return np.empty(count, dtype=self.dtype)
 
     def has(self, entries: NDArray[Any]) -> None:
-        self._disk.write(self._file.fileno(), self.nbytes, entries)
+        self._disk.write(self._file.fileno(), self._begin + self.nbytes, entries)
         self._size += entries.size
 
     def read(self, start: int, count: int) -> None:
         """``count`` bytes from ``start`` on are in the system's memory afterwards, where ``array`` finds them."""
-        os.pread(self._file.fileno(), count, start)
+        os.pread(self._file.fileno(), count, self._begin + start)
+
+    def end(self) -> None:
+        """It has all its entries, and its file says how many."""
+        os.pwrite(self._file.fileno(), _head(self.dtype, self._size), 0)
 
     def settle(self) -> None:
         """All of it is on the disk afterwards, or an error."""
@@ -528,15 +578,14 @@ class Filed(Growing):
 
 
 class Disk:
-    """Where a run's ``folder`` lies (None: the system's for such files), and ``threads`` that read what comes next.
+    """Where ``folder`` lies, and ``threads`` that read what comes next.
 
     Of a file the system keeps in memory what there is room for, and gives it up before anybody goes without. So what a fit reads may be
     larger than the machine's memory. It costs no time as long as what comes next is there before it is asked for: threads of their own wait
     for the disk while the processors work (``ahead``)."""
 
-    def __init__(self, folder: Path | None, threads: int) -> None:
-        self.folder = Path(tempfile.gettempdir() if folder is None else folder)
-        self.is_memory = on_memory(self.folder)
+    def __init__(self, folder: Path, threads: int) -> None:
+        self.folder, self.is_memory = folder, on_memory(folder)
         self._pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
         self._settling = deque[Future[None]]()
         self._one_at_a_time = threading.Lock()
@@ -562,8 +611,10 @@ class Disk:
             raise TooLittleMemory(f"the disk of {self.folder} is full: the genotypes need {entries.nbytes / GB:.1f} GB more there") from error
 
     def settle(self, files: Iterable[Filed]) -> None:
-        """What was written to ``files`` goes to the disk now, beside whatever else runs. A disk that couldn't take it is an error at the next ``ahead``."""
-        self._settling.extend(self._pool.submit(file.settle) for file in files)
+        """``files`` are whole, and what was written to them goes to the disk now, beside whatever else runs. A disk that couldn't take it is an error at the next ``ahead``."""
+        for file in files:
+            file.end()
+            self._settling.append(self._pool.submit(file.settle))
 
     def ahead(self, parts: Iterable[tuple[Filed, int, int]]) -> None:
         """Of each of ``parts`` the entries from the first number to the second come to memory now, beside whatever else runs. A disk that couldn't read what was asked for before is an error here."""
@@ -595,12 +646,13 @@ class SharedCodes:
     def __init__(self, records: int, people: int, reserve: Callable[[int], None] = lambda _bytes: None, disk: Disk | None = None) -> None:
         self.records, self.people, self._reserve, self._filled, self._disk = int(records), int(people), reserve, 0, disk
 
-        def codes(dtype: Any) -> Growing:
-            return Growing(dtype) if disk is None else Filed(dtype, disk)
+        def codes(name: str, dtype: Any) -> Growing:
+            return Growing(dtype) if disk is None else Filed(dtype, disk, name)
 
         blocks, groups = -(-self.people // PEOPLE), -(-self.records // GROUP)
-        self._near, self._split, self._rows, self._table = codes(np.uint8), codes(np.uint16), codes(np.uint16), codes(np.int8)
-        self._person, self._code, self._plain = codes(np.uint16), codes(np.int8), codes(np.int8)
+        self._near, self._split = codes("_near", np.uint8), codes("_split", np.uint16)
+        self._rows, self._table = codes("_rows", np.uint16), codes("_table", np.int8)
+        self._person, self._code, self._plain = codes("_person", np.uint16), codes("_code", np.int8), codes("_plain", np.int8)
         self._first, self._few = Growing(np.int64), Growing(np.int64)
         self._spot, self._edges, self._slot = Growing(np.int64), Growing(np.int64), Growing(np.int64)
         self._first.room(1)
@@ -793,20 +845,41 @@ def read_together(store: DosageStore, records: int) -> int:
     return min(records, -(-int(store.reader_threads) * DEFAULT_INNER_CHUNK_ROWS // GROUP) * GROUP)
 
 
+def reading_bytes(store: DosageStore, records: int) -> int:
+    """What the store's codes take while so many ``records`` are packed: those that are read at a time, and the next ones."""
+    return 2 * read_together(store, records) * store.n_samples
+
+
 def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I64Array) -> None:
+    """Pack ``records`` of the store. While the processors pack some, the next ones are read, so neither work waits for all of the other's."""
     piece, broker, reader = read_together(store, records.shape[0]), current_broker(), StoreRowReader(store)
-    reading = None if broker is None else broker.reserve(HOST, piece * store.n_samples, "the genotypes being read")
-    tile = np.empty((piece, store.n_samples), np.uint8)
-    for start in range(0, records.shape[0], piece):
-        codes.put(start, reader.read(records[start : start + piece], tile), columns)
+    reading = None if broker is None else broker.reserve(HOST, reading_bytes(store, records.shape[0]), "the genotypes being read")
+    here, coming = np.empty((2, piece, store.n_samples), np.uint8)
+    reads = reader.start(records[:piece], here)
+    try:
+        for start in range(0, records.shape[0], piece):
+            following = records[start + piece : start + 2 * piece]
+            finish(reads)
+            reads = reader.start(following, coming[: following.shape[0]])
+            codes.put(start, here[: records.shape[0] - start], columns)
+            here, coming = coming, here
+    finally:
+        wait(reads)  # also where the packing failed: nobody reads the store afterwards
     if reading is not None:
         reading.release()
 
 
-def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None) -> Held:
+# Chosen by hand: 8 parts, enough to see how far they lie apart, each with groups from everywhere; and .01, for one fit in a hundred finds more than it was told of, which what the count of a
+# fit's memory has to spare still covers. Nobody needs either once the store says how large each group becomes.
+_PARTS, _TOO_LOW = 8, 0.01
+"""Into how many parts the sample goes that judges the genotypes' size, and how often all of them may take more than that."""
+
+
+def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None, *, keep: bool = False) -> Held:
     """What the codes of all ``candidates`` take once they are held, judged by some of their groups, evenly spread, as many as a chunk has records,
-    or all where there are no more. ``candidates`` and ``columns`` themselves stay as well. The answer is kept beside the ``unit`` for the codes:
-    a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
+    or all where there are no more. Some judge too little as often as too much, and a fit that began by such a number could run out of memory: how far parts of them lie from
+    one another says what has to be added. ``candidates`` and ``columns`` themselves stay as well. Told to ``keep`` the answer it writes it beside the ``unit``
+    for the codes, and a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
     if unit is not None:
         judged = Unit(unit.place.with_name("size_of_genotypes"), unit.facts)
         if (record := unit.record()) is not None:
@@ -816,12 +889,19 @@ def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit
             return Held(**record["values"])
     groups = -(-candidates.shape[0] // GROUP)
     chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
-    sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in chosen])
-    codes = SharedCodes(sample.shape[0], columns.shape[0])
-    _fill(codes, store, sample, columns)
-    codes_bytes, places = (part * candidates.shape[0] // sample.shape[0] for part in codes.held)
-    found = Held(codes_bytes, places + candidates.nbytes + columns.nbytes)
-    if unit is not None:
+
+    def of_a_record(part: I64Array) -> tuple[float, float]:
+        sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in part])
+        codes = SharedCodes(sample.shape[0], columns.shape[0])
+        _fill(codes, store, sample, columns)
+        return codes.held.codes / sample.shape[0], codes.held.places / sample.shape[0]
+
+    parts = np.array([of_a_record(chosen[part::_PARTS]) for part in range(_PARTS)] if chosen.size < groups else [of_a_record(chosen)])
+    codes_bytes, places = parts.mean(axis=0) * candidates.shape[0]
+    if len(parts) > 1:
+        codes_bytes += student_t.isf(_TOO_LOW, _PARTS - 1) * parts.sum(axis=1).std(ddof=1) / np.sqrt(_PARTS) * candidates.shape[0]
+    found = Held(round(codes_bytes), round(places) + candidates.nbytes + columns.nbytes)
+    if unit is not None and keep:
         with judged.make(**found._asdict()):
             pass  # all of it is in the record
     return found
@@ -836,14 +916,16 @@ def _read(path: Path, start: int, out: memoryview) -> None:
         _pread_exact(file.fileno(), [out], start)
 
 
-def _keep(unit: Unit, parts: Mapping[str, NDArray[Any]], stopped: threading.Event) -> None:
-    """``unit`` is whole afterwards, a file for each of ``parts``. The fit goes on meanwhile and never reads them. Where the disk has no room, or
-    the fit has ``stopped`` before, there is no unit, and a fit that is taken up again reads the store."""
+def _keep(unit: Unit, making: ExitStack, folder: Path | None, parts: Mapping[str, NDArray[Any]], stopped: threading.Event) -> None:
+    """``unit`` is whole afterwards, with a file for each of ``parts`` beside those that ``making`` it has put in its ``folder`` (None: nothing is there
+    yet). The fit goes on meanwhile. Where the disk has no room, or the fit has ``stopped`` before, there is no unit, and a fit that is taken up again
+    reads the store."""
     started, size = time.perf_counter(), sum(part.nbytes for part in parts.values())
     try:
-        if size > (free := free_bytes(unit.place)):
-            raise OSError(errno.ENOSPC, f"they take {size / GB:.1f} GB, and {free / GB:.1f} GB are free", str(unit.place))
-        with unit.make() as folder:
+        with making:
+            if size > (free := free_bytes(unit.place)):
+                raise OSError(errno.ENOSPC, f"they take {size / GB:.1f} GB, and {free / GB:.1f} GB are free", str(unit.place))
+            folder = making.enter_context(unit.make()) if folder is None else folder
             for name, part in parts.items():
                 with (folder / f"{name}.npy").open("wb") as file:
                     np.lib.format.write_array_header_1_0(file, np.lib.format.header_data_from_array_1_0(part))
@@ -853,7 +935,8 @@ def _keep(unit: Unit, parts: Mapping[str, NDArray[Any]], stopped: threading.Even
                         file.write(_bytes_of(part)[start : start + _SETTLED])
                         file.flush()
                         os.fsync(file.fileno())
-        log(f"the fit's genotypes are kept for a restart: {size / GB:.1f} GB, written in {time.perf_counter() - started:.0f} s beside the fit")
+        kept = sum(path.stat().st_size for path in unit.place.iterdir())
+        log(f"the fit's genotypes are kept for a restart: {kept / GB:.1f} GB, whole after {time.perf_counter() - started:.0f} s beside the fit")
     except OSError as error:
         log(f"the fit's genotypes aren't kept for a restart, which would read the store again: {error}")
 
@@ -868,33 +951,42 @@ class TrainingCodes(SharedCodes):
     """A fit's genotypes: the codes of the ascending store rows ``candidates`` for the people in the ascending store ``columns``, read once.
 
     Every step of a fit takes its genotypes from here, Stage 0 as well as each product of Stage 2, and none reads the store again. They stay
-    in memory for the whole fit. Beside it they are written to ``unit`` (None: nowhere), and a fit that is taken up again has them from
-    there as fast as the disk gives them. The host's ledger is charged what they take of the memory, as they grow and for as long as they live."""
+    in memory for the whole fit, and beside it they are written to ``unit`` (None: nowhere). Those not ``on_memory`` lie in the files of
+    ``unit`` alone, and the fit reads them there. Either way a fit that is taken up again has them from there, to hold as it is told.
+    The host's ledger is charged what they take of the memory, as they grow and for as long as they live."""
 
-    def __init__(self, store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None) -> None:
+    def __init__(self, store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None, on_memory: bool = True) -> None:
         self.candidates, self.columns = np.asarray(candidates, dtype=np.int64), np.asarray(columns, dtype=np.int64)
         for name, chosen, most in (("candidates", self.candidates, store.n_variants), ("columns", self.columns, store.n_samples)):
             if chosen.ndim != 1 or not chosen.size or np.any(np.diff(chosen) <= 0) or np.any((chosen < 0) | (chosen >= most)):
                 raise ValueError(f"{name} must be ascending, distinct and in the store")
-        started, broker = time.perf_counter(), current_broker()
-        if broker is None:
-            super().__init__(self.candidates.shape[0], self.columns.shape[0])
-        else:
-            lease = broker.reserve(HOST, 0, "the fit's genotypes")
-            super().__init__(self.candidates.shape[0], self.columns.shape[0], lease.resize)
-            lease.release_with(self)
+        if unit is None and not on_memory:
+            raise ValueError("genotypes that aren't held in memory need a unit to lie in")
+        started, broker, threads = time.perf_counter(), current_broker(), int(store.reader_threads)
         there = unit is not None and unit.record() is not None
-        if there:
-            self._load(unit.place, int(store.reader_threads))
-        else:
-            _fill(self, store, self.candidates, self.columns)
+        with ExitStack() as making:
+            folder = None
+            if unit is not None and not on_memory:
+                folder = unit.place if there else making.enter_context(unit.make())
+            lease = None if broker is None else broker.reserve(HOST, 0, "the fit's genotypes")
+            super().__init__(
+                self.candidates.shape[0], self.columns.shape[0], (lambda _bytes: None) if lease is None else lease.resize,
+                None if folder is None else Disk(folder, threads),
+            )
+            if lease is not None:
+                lease.release_with(self)
+            if unit is not None and there:
+                self._load(unit.place, threads)
+            else:
+                _fill(self, store, self.candidates, self.columns)
+            begun = making.pop_all()
         timing("genotype_read", time.perf_counter() - started, gb=self.nbytes / GB)
         if there:
             log("the fit's genotypes are those it had before it was stopped")
         if unit is not None and not there:
             stopped = threading.Event()
-            parts = {name: part.array if isinstance(part, Growing) else part for name, part in self._parts().items()}
-            writer = threading.Thread(target=_keep, args=(unit, parts, stopped), name="keeping-genotypes", daemon=True)
+            parts = {name: part.array if isinstance(part, Growing) else part for name, part in self._parts().items() if not isinstance(part, Filed)}
+            writer = threading.Thread(target=_keep, args=(unit, begun, folder, parts, stopped), name="keeping-genotypes", daemon=True)
             writer.start()
             weakref.finalize(self, _end, writer, stopped)
 
@@ -903,8 +995,8 @@ class TrainingCodes(SharedCodes):
         return {name: part for name, part in vars(self).items() if isinstance(part, (Growing, np.ndarray)) and name not in ("candidates", "columns")}
 
     def _load(self, place: Path, threads: int) -> None:
-        """What a fit of the same records and people wrote to ``place``."""
-        parts = self._parts()
+        """What a fit of the same records and people wrote to ``place``, but not what is to stay there."""
+        parts = {name: part for name, part in self._parts().items() if not isinstance(part, Filed)}
         saved = {name: np.load(place / f"{name}.npy", mmap_mode="r") for name in parts}
         self._reserve(self.candidates.nbytes + self.columns.nbytes + sum(part.nbytes for part in saved.values()))
         with ThreadPoolExecutor(threads, thread_name_prefix="genotypes") as pool:

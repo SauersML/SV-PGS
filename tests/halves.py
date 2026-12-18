@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.covariates import covariate_whitener
 from sv_pgs.yes_no_terms import Reference
 
 

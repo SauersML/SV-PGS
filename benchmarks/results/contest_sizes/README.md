@@ -1,7 +1,7 @@
 # At 10,000, 30,000 and 100,000 people, is SV-PGS more accurate than the best other tools?
 
 <!-- version -->
-*Made with 307f6956 (2026-12-17), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 6424fcc7 (2026-12-18), the newest of 7 versions here.*
 <!-- /version -->
 
 **Answer.** Not by the bar set here. The one version fitted, `0c139f4c`, misses it at 10,000 and at 30,000 people; at 100,000 only one seed of six is complete, too few for a verdict. It is
@@ -79,6 +79,12 @@ Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
 | Commit | Why | Seeds were new to it |
 |---|---|---|
 | `0c139f4c` | `main` when the design was written | yes |
+| `6424fcc7` | learns a measured trait's law and takes its posterior means from samples of the effects; measured traits only | no: `0c139f4c` was read on them |
+
+**`6424fcc7`, written on 18 December 2026 at 01:22 (US Central), before its first fit.** It fits the measured traits of all four settings, each on the type of processor the other tools had for that seed.
+The bar is judged for `6424fcc7` as below, but over the two measured kinds alone, at every setting on which all tools and this version have ended. Yes/no traits wait for a version that samples them too.
+Expected in `r2`: with many acting variants at most 0.005 behind ridge regression at every setting, where `0c139f4c` was up to 0.037 behind; with few acting variants level with LDpred2 at 10,000 people and ahead
+of it with 30,000; slopes from 0.9 to 1.1 at heritability 0.05, and still above 1.1 at 0.008. If ridge regression stays surely ahead anywhere, that is a fault of how this version learns, and it goes on top of this page.
 
 `0c139f4c` holds a change to how the first statistics are summed (`b5d6f555`) that was suspected of costing accuracy. It doesn't: on the twenty traits of seeds 330 and 331 with 30,000 people its `r2` less that of the version before the change (`cabae850`) is +0.0002 on average (standard error 0.0007). It is from before the repair of the evidence, which can come out far too high and stop the search in a wrong place, in this and every earlier version.
 
@@ -94,7 +100,7 @@ their effects and noise. The slope of yes/no traits is that of the true risk's l
    another tool's mean is higher is listed too, sure or not.
 3. **The right size:** its mean slope lies between 0.9 and 1.1 in every kind of trait where its mean `r2` is at least 0.05.
 4. **Every fit ends,** and none is empty where ridge or logistic ridge regression has an `r2` of at least 0.01. (Found afterwards: this counts too much, because `r2` doesn't see a score's size. Of
-   the 18 empty fits with 10,000 people at heritability 0.008, ridge regression's own score is empty on 13; [`silent`](../silent) lists them. The condition stays as it was written.)
+   the 18 empty fits with 10,000 people at heritability 0.008, ridge regression's own score is empty on 13; [`silent`](../silent) lists them. The condition stays as it was written, and its reason in `bar.tsv` also counts the empty fits where a ridge's score isn't empty.)
 5. **Fast enough:** its median time and memory are at most BayesR's, the tool that is most like it.
 
 ## What is expected

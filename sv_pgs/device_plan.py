@@ -2,7 +2,7 @@
 
 * :func:`plan_blocks` gives each block to one device, longest first onto the least loaded (Graham's rule: at most
   ``4/3 - 1/(3D)`` times the best makespan for ``D`` devices). A block's load is its width times the sample count.
-* :class:`ShardedDualSource` is a ``dual_solve.DualTileSource`` over one tile source per device. ``blocks()`` moves operands
+* :class:`ShardedDualSource` is a ``side_by_side.DualTileSource`` over one tile source per device. ``blocks()`` moves operands
   and results between the home device and a block's own; ``read`` and ``fill`` work on all devices at once.
 
 A block's integer products are the same bits on any device. ``read`` sums the devices' images in device order, so its
@@ -22,9 +22,9 @@ from numpy.typing import NDArray
 
 from sv_pgs import gpu_guard
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context
-from sv_pgs.dual_solve import BlockWork, DualTileSource, run_blocks
 from sv_pgs.progress import log
 from sv_pgs.shared_codes import HeldRecords
+from sv_pgs.side_by_side import BlockWork, DualTileSource, run_blocks
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +135,7 @@ class _PeerOperand:
 
 
 class _PeerTile:
-    """A tile on ``device_id`` whose inputs and outputs live on ``home_id`` (``dual_solve.DualTile``)."""
+    """A tile on ``device_id`` whose inputs and outputs live on ``home_id`` (``side_by_side.DualTile``)."""
 
     def __init__(self, tile: Any, device_id: int, home_id: int, cupy: Any) -> None:
         self._tile = tile
@@ -194,7 +194,7 @@ class _PeerTile:
 
 
 class ShardedDualSource(DualTileSource):
-    """A ``dual_solve.DualTileSource`` whose LD blocks are spread over several CUDA devices by a
+    """A ``side_by_side.DualTileSource`` whose LD blocks are spread over several CUDA devices by a
     :class:`DevicePlan`. ``shards[position]`` (a ``store_block_source.StoreGenotypeBlockSource`` on
     that device) streams the blocks of ``plan.device_ids[position]`` in ascending order; the home device, where callers
     keep their operands, is ``plan.device_ids[0]``."""
