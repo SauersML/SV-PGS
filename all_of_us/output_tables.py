@@ -83,9 +83,10 @@ ACROSS_TRAITS = Table(
 )
 """How much better the ``candidate`` predicts than the ``baseline`` over all traits whose single test fold tests their difference, then in each of
 them. The main number is the first row's ``relative_gain``: the candidate's summed partial r^2 over the baseline's, less 1. ``estimate`` is the gain in
-r^2 itself, there the plain mean of the traits' gains. Every r^2 is less its excess on average, and a yes/no trait's is on the scale of its
-liability at the share of cases among these people (``held_out_comparison.summand``). ``share_of_sum`` is a trait's weight in the main number, and
-``led_by`` names those that have more than half of it."""
+r^2 itself, there the plain mean of the traits' gains. No r^2 here is the ``pgs_partial_r2`` of ACCURACY, the plain square: each is less its excess
+on average, and a yes/no trait's is on the scale of its liability at the share of cases among these people (``held_out_comparison.summand``). One
+without signal is 0 on average, so it is often below 0 and stays so: cut there, the excess would come back. ``share_of_sum`` is a trait's weight in
+the main number, below 0 with its r^2, and ``led_by`` names those that have more than half of it."""
 TRAIT_COVARIANCE = Table("trait_covariance.tsv", "candidate baseline cell level trait other_trait covariance")
 """The covariance of every two traits' gains in ACROSS_TRAITS, for a mean over the traits of several runs."""
 HETEROGENEITY = Table("heterogeneity.tsv", "trait candidate baseline cell levels estimates q degrees p_value")
