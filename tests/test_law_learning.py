@@ -166,6 +166,26 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())
 
 
+def test_a_chain_goes_on_under_the_law_of_its_own_numbers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of the trait's own records and the others, which have no effect under any."""
+    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", BLOCK_CAP)
+    made, count = Made(tmp_path / "store", "among the others"), len(STARTS) * CHAINS
+    starts = Starts(Trait.of(made.main(), 0.5, np.flatnonzero(~made.foreign)), made.columns, made.base, len(STARTS), CHAINS, PASSES, 3)
+    starts.hold_at([effect_law.start(name, 0.5 / sum(OWN.values()), 1) for name in STARTS])
+    starts.read()
+    numbers = np.repeat(np.stack([effect_law.start(name, 0.5 / sum(OWN.values()), 1) for name in STARTS]), CHAINS, axis=0)
+    numbers += np.random.default_rng(1).normal(0.0, 0.5, numbers.shape)
+    trait, laws, rows = starts.trait, [starts.law_at(own) for own in numbers], np.arange(1, made.foreign.size, 3)
+    moving = starts.copied(count, PASSES, numbers)
+    log_scale, acting = moving._by_record(rows)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        expected = np.stack([np.where(trait.own, law.log_scale - np.log(trait.left), law_learning.NO_EFFECT)[rows] for law in laws])
+    np.testing.assert_allclose(log_scale, expected, rtol=1e-12)
+    np.testing.assert_allclose(acting, np.stack([law.acting[rows] for law in laws]), rtol=1e-12)
+    moving.read(np.repeat(starts.noise, CHAINS))
+    assert np.all(np.isfinite(moving.effect)) and np.max(np.abs(moving.effect[:, made.foreign])) < 1e-6
+
+
 def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", BLOCK_CAP)
     made, held, make = Made(tmp_path / "store", "among the others"), [], Starts._chains

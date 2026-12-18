@@ -11,9 +11,10 @@ A row of OUT.tsv is one quantity of one group of records: its truth, how many of
 themselves expect, before the effects are looked at; and of a learned one what it says where effects come from, over all draws of its numbers: ``frequency_power``, of a variant's variance in its effect's expected
 square per allele, and ``structural_factor``, by how much a structural variant's is larger than that of a small one alike in all else. ``--starts`` without a name learns nothing: the true law alone. ``type_coverage`` reads the rows.
 
-With the cohort's STORE a measured trait also goes through the package itself: ``package`` are the draws that its fit keeps for reports and intervals. The fit samples under the middle of each start's law,
-with an overall size drawn beside. The same two laws then run in the chains here, the first under the one start's and the second under the other's: ``package's middle`` holds them where the fit does, without
-that size, and ``package's laws`` draws them from their posterior. So the three differ in what is left open about the law, and not in what was learned."""
+With the cohort's STORE a measured trait also goes through the package itself: ``package`` are the draws that its fit keeps for reports and intervals. Each of its chains goes on under a law of its own,
+drawn from what was learned, with an overall size beside. ``package under the middles`` holds every chain at the middle of what its start learned, and ``package after 8 reads`` leaves out more reads
+at first (``WAYS``). A line SCORE has how much of the genetic value each one's score explains among the people it was learned from. The same laws then run in the chains here, the first under the one
+start's and the second under the other's: ``package's middle`` at the middles, without that size, and ``package's laws`` drawn from their posterior."""
 from __future__ import annotations
 
 import argparse
@@ -26,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from itertools import product
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from threadpoolctl import threadpool_limits
@@ -85,23 +87,46 @@ def between(gram: np.ndarray, effects: np.ndarray, index: np.ndarray, types: int
         return sum(pool.map(one, pieces(len(gram)))) / people
 
 
-def in_package(cohort: Path, store: Path, name: str, seed: int) -> tuple[law_learning.Learned, np.ndarray, np.ndarray, np.ndarray, float]:
-    """The package's own fit of a measured trait: what it learned, the law's columns and log scale for every record of the cohort, its draws of all effects per code [draws, records], one start's after the
-    other's, and its seconds."""
-    found = []
+WAYS = {"package": (True, posterior_chains.BURN), "package under the middles": (False, posterior_chains.BURN), "package after 8 reads": (True, 8)}
+"""How the package's chains go on: under a law drawn for each, as a fit does it, or all of a start under the middle of what it learned; and how many of their reads don't count."""
+
+
+class InPackage(NamedTuple):
+    """The package's own fit of a measured trait: what it ``learned`` in how many ``seconds``, the law's ``columns`` and log ``scale`` for every record of the cohort, and what the chains found in each of
+    the ``WAYS`` from there: its draws of all effects per code [draws, records], one start's after the other's, the effects' means [records], its seconds, and the error that it states."""
+
+    learned: law_learning.Learned
+    seconds: float
+    columns: np.ndarray
+    scale: np.ndarray
+    ways: dict[str, tuple[np.ndarray, np.ndarray, float, float]]
+
+
+def in_package(cohort: Path, store: Path, name: str, seed: int) -> InPackage:
+    found: list[InPackage] = []
     with learn_on_genotypes.opened(cohort, store, name) as problem:
         records = problem.records["kind"].size
 
         def work(engine: learn_on_genotypes.Engine) -> None:
             began, (_design, columns, base) = time.perf_counter(), learn_on_genotypes.columns_of(problem, engine, [])
-            learned, draws = law_learning.learn(engine.main, engine.moments[0], columns, base, seed=seed), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
-            learned.chains.hold_at([one["numbers"] for one in learned.laws])
-            posterior_chains.sample_further(learned.chains, draws, seed)
-            of_starts = np.argsort(np.arange(DRAW_COUNT) % posterior_chains.CHAINS, kind="stable")
-            # A record that is not in the fit has no effect.
-            whole, scale, effects = np.zeros((records, columns.shape[1])), np.full(records, -100.0), np.zeros((DRAW_COUNT, records), dtype=np.float32)
-            whole[engine.rows], scale[engine.rows], effects[:, engine.rows] = columns, base, draws.T[of_starts] / engine.scales
-            found.append((learned, whole, scale, effects, round(time.perf_counter() - began, 1)))
+            learned, of_starts = law_learning.learn(engine.main, engine.moments[0], columns, base, seed=seed), np.argsort(np.arange(DRAW_COUNT) % posterior_chains.CHAINS, kind="stable")
+            seconds, starts, ways = time.perf_counter() - began, learned.chains, {}
+            standing, laws = starts.held(), list(starts.laws)
+            for way, (each_own, burn) in WAYS.items():
+                began, draws = time.perf_counter(), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
+                starts = law_learning.Starts(starts.trait, columns, base, len(laws), law_learning.CHAINS, law_learning.PASSES, seed)
+                starts.hold(laws)
+                starts.go_on(**standing)
+                if not each_own:
+                    starts.hold_at([one["numbers"] for one in learned.laws])
+                posterior = posterior_chains.sample_further(starts, draws, seed, learned.drawn(posterior_chains.CHAINS) if each_own else None, burn)
+                # A record that is not in the fit has no effect.
+                effects, means = np.zeros((DRAW_COUNT, records), dtype=np.float32), np.zeros(records)
+                effects[:, engine.rows], means[engine.rows] = draws.T[of_starts] / engine.scales, posterior.mean / engine.scales
+                ways[way] = effects, means, time.perf_counter() - began, posterior.error
+            whole, scale = np.zeros((records, columns.shape[1])), np.full(records, -100.0)
+            whole[engine.rows], scale[engine.rows] = columns[:], base
+            found.append(InPackage(learned, seconds, whole, scale, ways))
 
         learn_on_genotypes.on_genotypes(problem, SEED, work)
     return found[0]
@@ -205,10 +230,14 @@ def main() -> None:
                 chosen = learned["draws"][np.linspace(0, len(learned["draws"]) - 1, 2 * given.laws).astype(int)]
                 write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)], numbers=learned["draws"])
             if given.store is not None and trait.cases is None:
-                learned, whole, scale, kept, seconds = in_package(given.cohort, given.store, name, 11)
+                learned, seconds, whole, scale, ways = in_package(given.cohort, given.store, name, 11)
                 rounds, middles = learned.laws[0]["rounds"], [[each(one["numbers"], whole, scale)] for one in learned.laws]
                 print("SETTLED", name, json.dumps(learned.verdict._asdict()), flush=True)
-                write("package", rounds, law_learning.SHARE, seconds, middles, kept)
+                target = gram[:, acting] @ (effects[acting] / CODES_PER_ALLELE)
+                for way, (kept, means, more, error) in ways.items():
+                    r2 = float((target @ means) ** 2 / (target[acting] @ (effects[acting] / CODES_PER_ALLELE)) / (means @ (gram @ means)))
+                    print("SCORE", name, way, json.dumps({"r2": round(r2, 5), "learning": round(seconds, 1), "sampling": round(more, 1), "stated error": float(f"{error:.3g}")}), flush=True)
+                    write(way, rounds, law_learning.SHARE, seconds + more, middles, kept)
                 write("package's middle", rounds, law_learning.SHARE, 0.0, [law * given.laws for law in middles])
                 write("package's laws", rounds, law_learning.SHARE, 0.0, [
                     [each(numbers, whole, scale) for numbers in one["draws"][np.linspace(0, len(one["draws"]) - 1, given.laws).astype(int)]] for one in learned.laws],

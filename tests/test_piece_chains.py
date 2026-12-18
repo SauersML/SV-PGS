@@ -586,6 +586,23 @@ def test_a_chance_to_act_is_a_weight_of_the_nodes_that_do() -> None:
     np.testing.assert_allclose(chains.effect, other.effect, rtol=1e-4)
 
 
+def test_a_chain_with_a_law_of_its_own_is_the_chain_it_is_where_all_have_that_law() -> None:
+    problem, acts = linked_problem(3), np.array([False, True, True])
+    pieces, chances, shifts = Pieces(problem["member_blocks"]), np.linspace(0.05, 0.9, 24).reshape(3, 8), np.array([-1.0, 0.0, 1.5])
+    own, *others = (chains_over(problem, [chains_of(part_of(problem, 0, pieces), 3)], [0], sets=range(3), passes=3, seed=7) for _law in range(4))
+    held = own.laws[0]
+    laws = [held._replace(acting=chance, acts=acts, log_scale=held.log_scale + shift) for chance, shift in zip(chances, shifts)]
+    for other, law in zip(others, laws):
+        other.laws[0] = law
+    own.part_ways([law._replace(log_scale=np.empty(0), acting=None) for law in laws], lambda members: (held.log_scale[members] + shifts[:, None], chances[:, members]))
+    for _turn in range(5):
+        for each in (own, *others):
+            read(each, problem, np.repeat(problem["noise"], 3))
+    np.testing.assert_array_equal(own.effect, np.stack([other.effect[chain] for chain, other in enumerate(others)]))
+    np.testing.assert_array_equal(own.sums, np.stack([other.sums[chain] for chain, other in enumerate(others)]))
+    assert not np.array_equal(own.effect[0], others[1].effect[0])
+
+
 def test_chains_go_on_elsewhere_to_the_bit() -> None:
     """Also after all effects have changed their size, which is then in the law as well as in the chains."""
     problem = made(16)
