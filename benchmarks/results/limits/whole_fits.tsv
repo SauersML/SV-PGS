@@ -1,0 +1,77 @@
+records	trait	fit	commit	processor	load	memory	cache	instructions_a_second	part	calls	seconds	busy	gb	through	instructions
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Reading and packing the genotypes		52.28	7.7	7.5	disk	800
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Sums with covariates and trait		18.75	9.3	12.62	memory	48
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Learning: tables of the records' products	980	25.11	13.2	7.36	memory	240
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Learning: draws	4757	32.77	7.6	1005	cache	213.6
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Learning: genotypes times residuals and steps	17211	25.65	12.1	66.91	memory	77.67
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Learning: other loops	17237	4.88	5.5	17.47	memory	4.854
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Learning: between the loops		41.29	1.0			
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Sampling: tables of the records' products	0	0.00	0.0	0	memory	0
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Sampling: draws	9800	177.32	10.4	4140	cache	880
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Sampling: genotypes times residuals and steps	29525	87.16	11.6	147.7	memory	320
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Sampling: other loops	29262	8.24	4.9	72	memory	20
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	Sampling: between the loops		47.87	0.9			
+1000000	measured	2d45d552	2d45d552	EPYC 9534	65 to 67	91	1160	93	The rest: start, digest, files, the model		28.06				
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Reading and packing the genotypes		24.79	7.7	7.5	disk	800
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Sums with covariates and trait		13.62	12.1	12.62	memory	48
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Learning: tables of the records' products	980	25.12	13.1	7.36	memory	240
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Learning: draws	10760	22.58	7.2	2273	cache	483.1
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Learning: genotypes times residuals and steps	35220	48.65	12.0	151.3	memory	175.7
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Learning: other loops	28512	8.83	6.3	39.53	memory	10.98
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Learning: between the loops		31.10	1.0			
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Sampling: tables of the records' products	855	11.95	13.0	3.211	memory	104.7
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Sampling: draws	10405	23.26	11.8	4396	cache	934.3
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Sampling: genotypes times residuals and steps	34643	65.60	11.9	156.8	memory	339.8
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Sampling: other loops	45040	13.73	4.6	76.44	memory	21.23
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Sampling: between the loops		22.32	1.0			
+1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	The rest: start, digest, files, the model		25.74				
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Reading and packing the genotypes		6.87	5.7	0.75	disk	80
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Sums with covariates and trait		3.22	11.8	1.262	memory	4.8
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Learning: tables of the records' products	98	5.94	13.0	0.736	memory	24
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Learning: draws	980	6.49	7.3	207	cache	44
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Learning: genotypes times residuals and steps	3234	7.68	12.6	13.78	memory	16
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Learning: other loops	2410	0.92	4.5	3.6	memory	1
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Learning: between the loops		6.22	1.0			
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Sampling: tables of the records' products	0	0.00	0.0	0	memory	0
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Sampling: draws	980	16.41	10.2	414	cache	88
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Sampling: genotypes times residuals and steps	2953	11.20	12.0	14.77	memory	32
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Sampling: other loops	2062	0.58	5.7	7.2	memory	2
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Sampling: between the loops		6.08	0.9			
+100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	The rest: start, digest, files, the model		12.68				
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Reading and packing the genotypes		2.95	7.7	0.75	disk	80
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Sums with covariates and trait		3.16	12.2	1.262	memory	4.8
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Learning: tables of the records' products	98	6.18	13.2	0.736	memory	24
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Learning: draws	980	2.22	7.1	207	cache	44
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Learning: genotypes times residuals and steps	3234	7.41	12.3	13.78	memory	16
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Learning: other loops	2712	1.15	5.1	3.6	memory	1
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Learning: between the loops		3.84	1.0			
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Sampling: tables of the records' products	85	5.98	13.3	0.3192	memory	10.41
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Sampling: draws	1045	2.17	13.1	441.5	cache	93.84
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Sampling: genotypes times residuals and steps	3481	9.42	12.7	15.75	memory	34.12
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Sampling: other loops	4530	1.53	4.1	7.678	memory	2.133
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	Sampling: between the loops		4.42	0.6			
+100000	measured	8508695d	8508695d	EPYC 9534	65 to 66	91	1160	93	The rest: start, digest, files, the model		8.25				
+1000000	yes/no	1 % cases	da3e4c48	EPYC 7763					Tables of the records' products, 3,228 calls		1180				
+1000000	yes/no	1 % cases	da3e4c48	EPYC 7763					The same across moved borders, 855 calls		155				
+1000000	yes/no	1 % cases	da3e4c48	EPYC 7763					Draws, 21,165 visits		530				
+1000000	yes/no	1 % cases	da3e4c48	EPYC 7763					Products with the genotypes		122				
+1000000	yes/no	1 % cases	da3e4c48	EPYC 7763					Residuals		109				
+1000000	yes/no	1 % cases	da3e4c48	EPYC 7763					The likelihood's terms at a record		111				
+1000000	yes/no	1 % cases	da3e4c48	EPYC 7763					What the covariates explain		46				
+1000000	yes/no	1 % cases	da3e4c48	EPYC 7763					The rest		96				
+1000000	yes/no	5 % cases	da3e4c48	EPYC 7763					Tables of the records' products, 3,228 calls		1030				
+1000000	yes/no	5 % cases	da3e4c48	EPYC 7763					The same across moved borders, 855 calls		121				
+1000000	yes/no	5 % cases	da3e4c48	EPYC 7763					Draws, 21,165 visits		527				
+1000000	yes/no	5 % cases	da3e4c48	EPYC 7763					Products with the genotypes		97				
+1000000	yes/no	5 % cases	da3e4c48	EPYC 7763					Residuals		81				
+1000000	yes/no	5 % cases	da3e4c48	EPYC 7763					The likelihood's terms at a record		106				
+1000000	yes/no	5 % cases	da3e4c48	EPYC 7763					What the covariates explain		40				
+1000000	yes/no	5 % cases	da3e4c48	EPYC 7763					The rest		79				
+1000000	yes/no	20 % cases	da3e4c48	EPYC 7763					Tables of the records' products, 3,228 calls		1085				
+1000000	yes/no	20 % cases	da3e4c48	EPYC 7763					The same across moved borders, 855 calls		141				
+1000000	yes/no	20 % cases	da3e4c48	EPYC 7763					Draws, 21,165 visits		567				
+1000000	yes/no	20 % cases	da3e4c48	EPYC 7763					Products with the genotypes		109				
+1000000	yes/no	20 % cases	da3e4c48	EPYC 7763					Residuals		89				
+1000000	yes/no	20 % cases	da3e4c48	EPYC 7763					The likelihood's terms at a record		105				
+1000000	yes/no	20 % cases	da3e4c48	EPYC 7763					What the covariates explain		43				
+1000000	yes/no	20 % cases	da3e4c48	EPYC 7763					The rest		72				
