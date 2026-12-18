@@ -45,7 +45,8 @@ from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASS_SHARE, CODES_PER_ALLELE, CLASSES, chromosome, imputed, principal_components, records_of
-from sv_pgs.effect_law import Nodes, SavedLaw, nodes_of
+from sv_pgs import law_learning
+from sv_pgs.effect_law import Nodes, SavedLaw, nodes_of, second_moment
 from sv_pgs.learned_fit import GivenLaw
 
 SEED = 20261216
@@ -366,11 +367,31 @@ def drawn_law(study: Study, flat: bool) -> GivenLaw:
     return law
 
 
-def told_law(law: object) -> dict[str, list] | None:
-    """What each start of a fit learned of its law, ``effect_law.SavedLaw``'s fields; None for a fit that learned none from samples."""
+@contextlib.contextmanager
+def laws_at_records() -> Iterator[list[dict[str, list]]]:
+    """Of every law learned inside, by start: its ``numbers``; over the trait's own records the share that ``acts`` and the genetic variance ``expected``; and the part of that in the records that don't act, ``small``."""
+    learn, seen = law_learning.learn, []
+
+    def learning(main: object, moment: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
+        found = learn(main, moment, columns, base, *arguments, **options)
+        own, rows = found.chains.trait.own, []
+        for numbers in (law["numbers"] for law in found.laws):
+            law = nodes_of(numbers, columns, base)
+            whole, others = second_moment(law)[own].sum(), second_moment(dataclasses.replace(law, acting=np.zeros(own.size)))[own] @ (1 - law.acting[own])
+            rows.append((numbers.tolist(), float(law.acting[own].mean()), float(whole), float(others / whole)))
+        seen.append(dict(zip(("numbers", "acts", "expected", "small"), map(list, zip(*rows)))))
+        return found
+
+    with replaced(law_learning, required=False, learn=learning):
+        yield seen
+
+
+def told_law(law: object, seen: Sequence[Mapping[str, list]]) -> dict[str, list] | None:
+    """What each start of a fit learned of its law, ``effect_law.SavedLaw``'s fields and those of the one of ``laws_at_records`` with its numbers; None for a fit that learned none from samples."""
     if not isinstance(law, SavedLaw) or not law.starts.size:
         return None
-    return {name: getattr(law, name).tolist() for name in ("starts", "columns", "spreads", "numbers", "matters", "factors", "prior")}
+    fields = {name: getattr(law, name).tolist() for name in ("starts", "columns", "spreads", "numbers", "matters", "factors", "prior")}
+    return fields | next(found for found in seen if found["numbers"] == fields["numbers"])
 
 
 def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "learned") -> list[dict[str, object]]:
@@ -396,7 +417,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
         peak_gb(start=True)
         started = time.perf_counter()
         given = contextlib.nullcontext() if law in ("learned", "unannotated") else replaced(fit_model, fit_models=partial(fit_model.fit_models, laws=[drawn_law(study, law == "flat")] * count))
-        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log), laws_learned() as learned, given:
+        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log), laws_learned() as learned, laws_at_records() as seen, given:
             model = fit_model.fit(fitting.request(store, study.covariates, study.traits, training, annotated_prior=law != "unannotated", budget=budget, work_dir=root / "work", seed=SEED))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
@@ -418,7 +439,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
         "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
         "found_nothing": "yes" if found_nothing(terms)[trait] else "no", "settled": "yes" if terms["prior_settled"][trait] else "no",
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),
-        "refusals": subset_refusals(model.refusals, [trait]), "effects": by_side(study, trait, model.scoring[trait]), "law": told_law(model.hyperparameters[trait]),
+        "refusals": subset_refusals(model.refusals, [trait]), "effects": by_side(study, trait, model.scoring[trait]), "law": told_law(model.hyperparameters[trait], seen),
     } for trait in range(count)]
 
 

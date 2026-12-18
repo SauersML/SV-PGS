@@ -1,0 +1,1037 @@
+scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	predicted	median_seconds	converged	left_out	why	commits
+alike_11	0.05	all	10000	all	all	r2	best	24	0.62513	0.022068		5.4	1	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	slope	best	24	0.98763	0.013804		5.4	1	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	seconds	best	24	6.5083	0.69397		5.4	1	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	r2	together	24	0.62231	0.022246		8.5	0.95833	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	slope	together	24	0.98103	0.013373		8.5	0.95833	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	seconds	together	24	9.275	0.73122		8.5	0.95833	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	r2	own	24	0.62072	0.022234		8.4	1	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	slope	own	24	0.9794	0.013622		8.4	1	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	seconds	own	24	9.1125	0.77481		8.4	1	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	r2	either	24	0.62167	0.022244		8.15	0.95833	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	slope	either	24	0.98048	0.013477		8.15	0.95833	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	seconds	either	24	9.0875	0.76194		8.15	0.95833	0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	r2	leaning	24	0.62213	0.022268		9.25	0.95833	0		b463a9cb
+alike_11	0.05	all	10000	all	all	slope	leaning	24	0.9811	0.013391		9.25	0.95833	0		b463a9cb
+alike_11	0.05	all	10000	all	all	seconds	leaning	24	10.237	0.73242		9.25	0.95833	0		b463a9cb
+alike_11	0.05	all	10000	all	all	r2	own - together	24	-0.0015908	0.00042416	-0.001			0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	r2	either - together	24	-0.00064042	0.00026579	0			0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	r2	leaning - together	24	-0.00017875	0.00017695	0			0		b463a9cb 0474563e
+alike_11	0.05	all	10000	all	all	r2	own - leaning	24	-0.0014121	0.00042998				0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	r2	best - own	24	0.0044054	0.0010302				0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	all	r2	best - leaning	24	0.0029933	0.00098001				0		0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	r2	together	23	0.62505	0.023058		8.4	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	slope	together	23	0.97778	0.013549		8.4	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	seconds	together	23	9.2261	0.76202		8.4	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	r2	either	23	0.62016	0.023179		8.3	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	slope	either	23	0.97709	0.013622		8.3	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	seconds	either	23	9.2652	0.77387		8.3	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	r2	leaning	23	0.62973	0.021863		9.1	1	1	1 not converged	b463a9cb
+alike_11	0.05	all	10000	all	converged	slope	leaning	23	0.98334	0.013789		9.1	1	1	1 not converged	b463a9cb
+alike_11	0.05	all	10000	all	converged	seconds	leaning	23	9.987	0.71884		9.1	1	1	1 not converged	b463a9cb
+alike_11	0.05	all	10000	all	converged	r2	own - together	23	-0.0015839	0.00044296				1	1 together: not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	r2	either - together	22	-0.00070955	0.00026543				2	1 together: not converged; 1 either: not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	r2	leaning - together	22	-0.00022773	0.00016177				2	1 together: not converged; 1 leaning: not converged	b463a9cb 0474563e
+alike_11	0.05	all	10000	all	converged	r2	own - leaning	23	-0.00147	0.00044501				1	1 leaning: not converged	0474563e b463a9cb
+alike_11	0.05	all	10000	all	converged	r2	best - leaning	23	0.0024487	0.00085096				1	1 leaning: not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	best	24	0.14121	0.023929		5.25	1	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	slope	best	24	1.0206	0.069034		5.25	1	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	seconds	best	24	5.8958	0.68237		5.25	1	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	together	24	0.11694	0.024775		3.7	0.95833	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	slope	together	24	1.1273	0.15428		3.7	0.95833	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	seconds	together	24	4.3333	0.53489		3.7	0.95833	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	own	24	0.10241	0.024785		3.7	0.79167	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	slope	own	24	0.77261	0.079166		3.7	0.79167	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	seconds	own	24	4.2875	0.51641		3.7	0.79167	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	either	24	0.11556	0.024857		3.65	0.75	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	slope	either	24	1.08	0.13945		3.65	0.75	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	seconds	either	24	4.3917	0.57113		3.65	0.75	0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	leaning	24	0.1178	0.024881		3.6	0.875	0		b463a9cb
+alike_11	0.005	all	10000	all	all	slope	leaning	24	1.1258	0.16017		3.6	0.875	0		b463a9cb
+alike_11	0.005	all	10000	all	all	seconds	leaning	24	3.7958	0.13056		3.6	0.875	0		b463a9cb
+alike_11	0.005	all	10000	all	all	r2	own - together	24	-0.014528	0.0037785	-0.002			0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	either - together	24	-0.0013748	0.00097605	0			0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	leaning - together	24	0.00085952	0.00058895	-0.003			0		b463a9cb 0474563e
+alike_11	0.005	all	10000	all	all	r2	own - leaning	24	-0.015387	0.0039545				0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	best - own	24	0.038802	0.0057083				0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	all	r2	best - leaning	24	0.023415	0.005518				0		0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	together	23	0.11223	0.025405		3.7	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	slope	together	23	1.1398	0.16061		3.7	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	seconds	together	23	4.3739	0.55707		3.7	1	1	1 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	own	19	0.074706	0.025255		3.7	1	5	5 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	slope	own	19	0.69002	0.084522		3.7	1	5	5 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	seconds	own	19	3.6579	0.083881		3.7	1	5	5 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	either	18	0.10073	0.029205		3.65	1	6	6 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	slope	either	18	0.92386	0.14601		3.65	1	6	6 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	seconds	either	18	4.5222	0.76031		3.65	1	6	6 not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	leaning	21	0.11203	0.026723		3.6	1	3	3 not converged	b463a9cb
+alike_11	0.005	all	10000	all	converged	slope	leaning	21	1.1028	0.17595		3.6	1	3	3 not converged	b463a9cb
+alike_11	0.005	all	10000	all	converged	seconds	leaning	21	3.7762	0.13415		3.6	1	3	3 not converged	b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	own - together	19	-0.013338	0.0042251				5	4 own: not converged; 1 own: not converged and together: not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	either - together	17	-0.0012604	0.0012138				7	6 either: not converged; 1 together: not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	leaning - together	20	0.00049178	0.00055415				4	3 leaning: not converged; 1 together: not converged	b463a9cb 0474563e
+alike_11	0.005	all	10000	all	converged	r2	own - leaning	18	-0.0133	0.0044991				6	3 own: not converged; 2 own: not converged and leaning: not converged; 1 leaning: not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	best - own	19	0.03882	0.0063352				5	5 own: not converged	0474563e b463a9cb
+alike_11	0.005	all	10000	all	converged	r2	best - leaning	21	0.022336	0.0060481				3	3 leaning: not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	best	24	0.62512	0.022107		5.4	1	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	slope	best	24	0.98755	0.013815		5.4	1	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	seconds	best	24	5.875	0.28337		5.4	1	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	together	24	0.62212	0.022257		7.75	1	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	slope	together	24	0.98059	0.013327		7.75	1	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	seconds	together	24	8.4875	0.57019		7.75	1	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	own	24	0.62135	0.022323		8.2	0.95833	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	slope	own	24	0.97605	0.01381		8.2	0.95833	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	seconds	own	24	8.7667	0.55641		8.2	0.95833	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	either	24	0.62204	0.022254		8.6	0.95833	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	slope	either	24	0.98006	0.013517		8.6	0.95833	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	seconds	either	24	8.8333	0.55249		8.6	0.95833	0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	leaning	24	0.62215	0.022296		9.4	0.91667	0		b463a9cb
+alike_176	0.05	all	10000	all	all	slope	leaning	24	0.98105	0.013321		9.4	0.91667	0		b463a9cb
+alike_176	0.05	all	10000	all	all	seconds	leaning	24	10.4	0.7835		9.4	0.91667	0		b463a9cb
+alike_176	0.05	all	10000	all	all	r2	own - together	24	-0.00077167	0.001062	-0.002			0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	either - together	24	-7.875e-05	0.00024513	0			0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	leaning - together	24	2.6667e-05	0.00014598	0			0		b463a9cb 0474563e
+alike_176	0.05	all	10000	all	all	r2	own - leaning	24	-0.00079833	0.0010443				0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	best - own	24	0.0037712	0.0013827				0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	all	r2	best - leaning	24	0.0029729	0.0010132				0		0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	r2	own	23	0.62903	0.021892		8.2	1	1	1 not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	slope	own	23	0.97821	0.014247		8.2	1	1	1 not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	seconds	own	23	8.3783	0.41613		8.2	1	1	1 not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	r2	either	23	0.62974	0.02181		8.3	1	1	1 not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	slope	either	23	0.98246	0.013893		8.3	1	1	1 not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	seconds	either	23	8.4391	0.40431		8.3	1	1	1 not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	r2	leaning	22	0.63568	0.022056		9.2	1	2	2 not converged	b463a9cb
+alike_176	0.05	all	10000	all	converged	slope	leaning	22	0.98077	0.014087		9.2	1	2	2 not converged	b463a9cb
+alike_176	0.05	all	10000	all	converged	seconds	leaning	22	10.059	0.78063		9.2	1	2	2 not converged	b463a9cb
+alike_176	0.05	all	10000	all	converged	r2	own - together	23	-0.00065304	0.0011023				1	1 own: not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	r2	either - together	23	5.5652e-05	0.00021412				1	1 either: not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	r2	leaning - together	22	0.000135	0.00013349				2	2 leaning: not converged	b463a9cb 0474563e
+alike_176	0.05	all	10000	all	converged	r2	own - leaning	22	-0.0010268	0.0010886				2	1 leaning: not converged; 1 own: not converged and leaning: not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	r2	best - own	23	0.0031287	0.0012788				1	1 own: not converged	0474563e b463a9cb
+alike_176	0.05	all	10000	all	converged	r2	best - leaning	22	0.0020236	0.00082952				2	2 leaning: not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	best	24	0.14133	0.024032		4.8	1	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	slope	best	24	1.0182	0.068696		4.8	1	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	seconds	best	24	5.2292	0.22218		4.8	1	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	together	24	0.1176	0.024799		3.6	0.875	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	slope	together	24	1.1361	0.15914		3.6	0.875	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	seconds	together	24	3.8292	0.18915		3.6	0.875	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	own	24	0.10736	0.025208		3.8	0.75	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	slope	own	24	0.78128	0.073259		3.8	0.75	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	seconds	own	24	4.0542	0.18996		3.8	0.75	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	either	24	0.11656	0.024954		3.6	0.83333	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	slope	either	24	1.1082	0.1468		3.6	0.83333	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	seconds	either	24	3.8792	0.18621		3.6	0.83333	0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	leaning	24	0.11739	0.024816		3.55	0.91667	0		b463a9cb
+alike_176	0.005	all	10000	all	all	slope	leaning	24	1.1587	0.16551		3.55	0.91667	0		b463a9cb
+alike_176	0.005	all	10000	all	all	seconds	leaning	24	3.8792	0.17184		3.55	0.91667	0		b463a9cb
+alike_176	0.005	all	10000	all	all	r2	either_long	12	0.14407	0.040416		28.7	0.83333	0		e976bc07
+alike_176	0.005	all	10000	all	all	slope	either_long	12	1.0543	0.25808		28.7	0.83333	0		e976bc07
+alike_176	0.005	all	10000	all	all	seconds	either_long	12	29.058	1.2175		28.7	0.83333	0		e976bc07
+alike_176	0.005	all	10000	all	all	r2	leaning_long	12	0.14418	0.040388		27.8	1	0		e976bc07
+alike_176	0.005	all	10000	all	all	slope	leaning_long	12	1.0613	0.25238		27.8	1	0		e976bc07
+alike_176	0.005	all	10000	all	all	seconds	leaning_long	12	29.508	1.6505		27.8	1	0		e976bc07
+alike_176	0.005	all	10000	all	all	r2	own - together	24	-0.01024	0.0041655	-0.005			0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	either - together	24	-0.0010411	0.00099421	-0.001			0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	leaning - together	24	-0.00020422	0.00065608	-0.003			0		b463a9cb 0474563e
+alike_176	0.005	all	10000	all	all	r2	own - leaning	24	-0.010036	0.0044281				0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	best - own	24	0.03397	0.0056641				0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	best - leaning	24	0.023934	0.0056045				0		0474563e b463a9cb
+alike_176	0.005	all	10000	all	all	r2	either_long - either	12	0.0014681	0.001484				12	12 either_long: not run	e976bc07 b463a9cb
+alike_176	0.005	all	10000	all	all	r2	leaning_long - leaning	12	-9.6333e-05	0.00052172				12	12 leaning_long: not run	e976bc07 b463a9cb
+alike_176	0.005	all	10000	all	all	r2	either_long - together	12	0.00017783	0.00040528				12	12 either_long: not run	e976bc07 b463a9cb
+alike_176	0.005	all	10000	all	all	r2	leaning_long - together	12	0.00028265	0.00034276				12	12 leaning_long: not run	e976bc07 b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	together	21	0.1067	0.025924		3.5	1	3	3 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	slope	together	21	1.1795	0.17958		3.5	1	3	3 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	seconds	together	21	3.6333	0.10541		3.5	1	3	3 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	own	18	0.086227	0.028301		3.8	1	6	6 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	slope	own	18	0.69436	0.072311		3.8	1	6	6 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	seconds	own	18	4.1056	0.25263		3.8	1	6	6 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	either	20	0.093017	0.024639		3.6	1	4	4 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	slope	either	20	1.1143	0.17408		3.6	1	4	4 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	seconds	either	20	3.765	0.12508		3.6	1	4	4 not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	leaning	22	0.11024	0.026363		3.55	1	2	2 not converged	b463a9cb
+alike_176	0.005	all	10000	all	converged	slope	leaning	22	1.1084	0.17097		3.55	1	2	2 not converged	b463a9cb
+alike_176	0.005	all	10000	all	converged	seconds	leaning	22	3.9045	0.18638		3.55	1	2	2 not converged	b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	either_long	10	0.14237	0.047775		28.7	1	2	2 not converged	e976bc07
+alike_176	0.005	all	10000	all	converged	slope	either_long	10	0.99725	0.30021		28.7	1	2	2 not converged	e976bc07
+alike_176	0.005	all	10000	all	converged	seconds	either_long	10	29.48	1.3903		28.7	1	2	2 not converged	e976bc07
+alike_176	0.005	all	10000	all	converged	r2	own - together	15	-0.0042561	0.0036412				9	3 together: not converged; 6 own: not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	either - together	18	-0.00028853	0.00073529				6	1 either: not converged and together: not converged; 2 together: not converged; 3 either: not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	leaning - together	19	0.00016761	0.00047278				5	3 together: not converged; 2 leaning: not converged	b463a9cb 0474563e
+alike_176	0.005	all	10000	all	converged	r2	own - leaning	18	-0.0042842	0.0031408				6	4 own: not converged; 2 own: not converged and leaning: not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	best - own	18	0.030233	0.0061548				6	6 own: not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	best - leaning	22	0.022479	0.0059929				2	2 leaning: not converged	0474563e b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	either_long - either	9	1.8656e-05	0.0005377				15	2 either_long: not converged and either: not converged; 1 either: not converged; 11 either_long: not run; 1 either_long: not run and either: not converged	e976bc07 b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	leaning_long - leaning	11	4.8545e-05	0.00054904				13	1 leaning: not converged; 11 leaning_long: not run; 1 leaning_long: not run and leaning: not converged	e976bc07 b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	either_long - together	10	-3.05e-05	0.00031211				14	2 either_long: not converged; 9 either_long: not run; 3 either_long: not run and together: not converged	e976bc07 b463a9cb
+alike_176	0.005	all	10000	all	converged	r2	leaning_long - together	12	0.00028265	0.00034276				12	9 leaning_long: not run; 3 leaning_long: not run and together: not converged	e976bc07 b463a9cb
+alike_44	0.05	all	10000	all	all	r2	best	24	0.62522	0.022095		5.4	1	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	slope	best	24	0.98777	0.013857		5.4	1	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	seconds	best	24	5.8625	0.25472		5.4	1	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	r2	together	24	0.62227	0.022291		7.55	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	slope	together	24	0.98143	0.013303		7.55	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	seconds	together	24	8.2458	0.50962		7.55	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	r2	own	24	0.61991	0.022349		7.75	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	slope	own	24	0.97637	0.013644		7.75	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	seconds	own	24	8.2458	0.5253		7.75	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	r2	either	24	0.62232	0.022298		7.7	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	slope	either	24	0.98028	0.013619		7.7	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	seconds	either	24	8.3042	0.51813		7.7	0.95833	0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	r2	leaning	24	0.62205	0.022328		9.35	0.91667	0		b463a9cb
+alike_44	0.05	all	10000	all	all	slope	leaning	24	0.98107	0.013579		9.35	0.91667	0		b463a9cb
+alike_44	0.05	all	10000	all	all	seconds	leaning	24	10.233	0.75591		9.35	0.91667	0		b463a9cb
+alike_44	0.05	all	10000	all	all	r2	own - together	24	-0.0023583	0.00066223	-0.001			0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	r2	either - together	24	4.4583e-05	0.00042895	0			0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	r2	leaning - together	24	-0.00022208	0.000246	0			0		b463a9cb 0474563e
+alike_44	0.05	all	10000	all	all	r2	own - leaning	24	-0.0021362	0.00069562				0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	r2	best - own	24	0.0053054	0.001223				0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	all	r2	best - leaning	24	0.0031692	0.0010165				0		0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	together	23	0.625	0.023106		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	slope	together	23	0.97818	0.013473		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	seconds	together	23	8.2783	0.5312		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	own	23	0.62754	0.02194		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	slope	own	23	0.97867	0.014046		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	seconds	own	23	7.8652	0.37814		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	either	23	0.63008	0.021831		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	slope	either	23	0.98268	0.014002		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	seconds	either	23	7.9304	0.37482		7.6	1	1	1 not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	leaning	22	0.63035	0.023515		9.35	1	2	2 not converged	b463a9cb
+alike_44	0.05	all	10000	all	converged	slope	leaning	22	0.97473	0.014048		9.35	1	2	2 not converged	b463a9cb
+alike_44	0.05	all	10000	all	converged	seconds	leaning	22	10.305	0.81733		9.35	1	2	2 not converged	b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	own - together	22	-0.00253	0.00067587				2	1 together: not converged; 1 own: not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	either - together	22	-6.8182e-05	0.00023981				2	1 together: not converged; 1 either: not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	leaning - together	22	-0.00021409	0.00026766				2	1 leaning: not converged; 1 leaning: not converged and together: not converged	b463a9cb 0474563e
+alike_44	0.05	all	10000	all	converged	r2	own - leaning	21	-0.0025276	0.00073483				3	2 leaning: not converged; 1 own: not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	best - own	23	0.0047026	0.0011114				1	1 own: not converged	0474563e b463a9cb
+alike_44	0.05	all	10000	all	converged	r2	best - leaning	22	0.0029268	0.0010929				2	2 leaning: not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	best	24	0.14109	0.023998		5.1	1	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	slope	best	24	1.0154	0.068434		5.1	1	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	seconds	best	24	5.1292	0.17912		5.1	1	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	together	24	0.11641	0.024727		3.5	0.91667	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	slope	together	24	1.1249	0.15081		3.5	0.91667	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	seconds	together	24	3.7167	0.1617		3.5	0.91667	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	own	24	0.097823	0.024629		3.75	0.75	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	slope	own	24	0.7102	0.064788		3.75	0.75	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	seconds	own	24	3.8958	0.14199		3.75	0.75	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	either	24	0.11678	0.024687		3.7	0.75	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	slope	either	24	1.0922	0.14042		3.7	0.75	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	seconds	either	24	3.8167	0.13735		3.7	0.75	0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	leaning	24	0.11764	0.024703		3.6	0.79167	0		b463a9cb
+alike_44	0.005	all	10000	all	all	slope	leaning	24	1.1191	0.13836		3.6	0.79167	0		b463a9cb
+alike_44	0.005	all	10000	all	all	seconds	leaning	24	3.7042	0.12121		3.6	0.79167	0		b463a9cb
+alike_44	0.005	all	10000	all	all	r2	own - together	24	-0.018584	0.0056441	-0.003			0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	either - together	24	0.00037325	0.00065434	0			0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	leaning - together	24	0.0012329	0.00053853	-0.003			0		b463a9cb 0474563e
+alike_44	0.005	all	10000	all	all	r2	own - leaning	24	-0.019817	0.0056534				0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	best - own	24	0.043268	0.0064997				0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	all	r2	best - leaning	24	0.023451	0.00533				0		0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	together	22	0.1074	0.025632		3.5	1	2	2 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	slope	together	22	1.076	0.14847		3.5	1	2	2 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	seconds	together	22	3.5818	0.098832		3.5	1	2	2 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	own	18	0.10587	0.031694		3.75	1	6	6 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	slope	own	18	0.69722	0.085289		3.75	1	6	6 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	seconds	own	18	3.8611	0.17114		3.75	1	6	6 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	either	18	0.11836	0.032071		3.55	1	6	6 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	slope	either	18	0.90936	0.11866		3.55	1	6	6 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	seconds	either	18	3.8	0.15884		3.55	1	6	6 not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	leaning	19	0.10719	0.029579		3.6	1	5	5 not converged	b463a9cb
+alike_44	0.005	all	10000	all	converged	slope	leaning	19	1.047	0.14858		3.6	1	5	5 not converged	b463a9cb
+alike_44	0.005	all	10000	all	converged	seconds	leaning	19	3.6842	0.13834		3.6	1	5	5 not converged	b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	own - together	17	-0.0070042	0.0024001				7	5 own: not converged; 1 together: not converged; 1 own: not converged and together: not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	either - together	17	8.4229e-05	0.00069909				7	5 either: not converged; 1 together: not converged; 1 either: not converged and together: not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	leaning - together	18	0.00055447	0.00060197				6	1 together: not converged; 4 leaning: not converged; 1 leaning: not converged and together: not converged	b463a9cb 0474563e
+alike_44	0.005	all	10000	all	converged	r2	own - leaning	16	-0.0071808	0.0024471				8	3 own: not converged; 3 own: not converged and leaning: not converged; 2 leaning: not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	best - own	18	0.035997	0.0060933				6	6 own: not converged	0474563e b463a9cb
+alike_44	0.005	all	10000	all	converged	r2	best - leaning	19	0.020724	0.0064068				5	5 leaning: not converged	0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	best	24	0.63632	0.02128		5.5	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	slope	best	24	0.9923	0.014202		5.5	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	seconds	best	24	5.8583	0.27226		5.5	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	together	24	0.62794	0.021453		7.85	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	slope	together	24	0.98577	0.01392		7.85	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	seconds	together	24	7.7792	0.52368		7.85	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	own	24	0.63216	0.021571		8.1	0.91667	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	slope	own	24	0.98132	0.013499		8.1	0.91667	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	seconds	own	24	8.6125	0.47603		8.1	0.91667	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	either	24	0.6322	0.021797		7.9	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	slope	either	24	0.9819	0.013712		7.9	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	seconds	either	24	8.6167	0.48412		7.9	1	0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	leaning	24	0.63224	0.02188		9.2	1	0		b463a9cb
+apart_11	0.05	all	10000	all	all	slope	leaning	24	0.98101	0.014084		9.2	1	0		b463a9cb
+apart_11	0.05	all	10000	all	all	seconds	leaning	24	10.317	0.75308		9.2	1	0		b463a9cb
+apart_11	0.05	all	10000	all	all	r2	own - together	24	0.004225	0.0018963	0.008			0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	either - together	24	0.0042588	0.0016734	0.006			0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	leaning - together	24	0.0043063	0.0017963	0.008			0		b463a9cb 0474563e
+apart_11	0.05	all	10000	all	all	r2	own - leaning	24	-8.125e-05	0.00093612				0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	best - own	24	0.0041608	0.0012389				0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	all	r2	best - leaning	24	0.0040796	0.0011528				0		0474563e b463a9cb
+apart_11	0.05	all	10000	all	converged	r2	own	22	0.63593	0.023311		8.3	1	2	2 not converged	0474563e b463a9cb
+apart_11	0.05	all	10000	all	converged	slope	own	22	0.97497	0.013953		8.3	1	2	2 not converged	0474563e b463a9cb
+apart_11	0.05	all	10000	all	converged	seconds	own	22	8.7682	0.50067		8.3	1	2	2 not converged	0474563e b463a9cb
+apart_11	0.05	all	10000	all	converged	r2	own - together	22	0.0044736	0.0020632				2	2 own: not converged	0474563e b463a9cb
+apart_11	0.05	all	10000	all	converged	r2	own - leaning	22	-6.5909e-05	0.001016				2	2 own: not converged	0474563e b463a9cb
+apart_11	0.05	all	10000	all	converged	r2	best - own	22	0.0034791	0.0011973				2	2 own: not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	best	24	0.16592	0.028318		4.7	1	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	slope	best	24	1.0669	0.074579		4.7	1	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	seconds	best	24	5.1375	0.21676		4.7	1	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	together	24	0.12072	0.02525		3.6	0.83333	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	slope	together	24	1.1553	0.17832		3.6	0.83333	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	seconds	together	24	3.7833	0.16326		3.6	0.83333	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	own	24	0.13735	0.029422		3.75	0.79167	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	slope	own	24	0.83495	0.081865		3.75	0.79167	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	seconds	own	24	3.9208	0.13726		3.75	0.79167	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	either	24	0.14137	0.029094		3.55	0.875	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	slope	either	24	1.0873	0.14727		3.55	0.875	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	seconds	either	24	3.6792	0.12712		3.55	0.875	0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	leaning	24	0.12646	0.027055		3.4	0.66667	0		b463a9cb
+apart_11	0.005	all	10000	all	all	slope	leaning	24	1.1886	0.18045		3.4	0.66667	0		b463a9cb
+apart_11	0.005	all	10000	all	all	seconds	leaning	24	3.6792	0.16789		3.4	0.66667	0		b463a9cb
+apart_11	0.005	all	10000	all	all	r2	own - together	24	0.016625	0.010348	0			0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	either - together	24	0.020643	0.0095036	0.001			0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	leaning - together	24	0.0057418	0.0040013	0.02			0		b463a9cb 0474563e
+apart_11	0.005	all	10000	all	all	r2	own - leaning	24	0.010883	0.0078926				0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	best - own	24	0.028571	0.0063201				0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	all	r2	best - leaning	24	0.039454	0.0072041				0		0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	together	20	0.10212	0.026961		3.6	1	4	4 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	slope	together	20	1.0706	0.19586		3.6	1	4	4 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	seconds	together	20	3.695	0.15017		3.6	1	4	4 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	own	19	0.12452	0.035696		3.7	1	5	5 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	slope	own	19	0.72314	0.066896		3.7	1	5	5 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	seconds	own	19	3.8368	0.1526		3.7	1	5	5 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	either	21	0.13342	0.029532		3.5	1	3	3 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	slope	either	21	1.0393	0.14564		3.5	1	3	3 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	seconds	either	21	3.5857	0.11615		3.5	1	3	3 not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	leaning	16	0.08294	0.031667		3.35	1	8	8 not converged	b463a9cb
+apart_11	0.005	all	10000	all	converged	slope	leaning	16	1.0312	0.22507		3.35	1	8	8 not converged	b463a9cb
+apart_11	0.005	all	10000	all	converged	seconds	leaning	16	3.5187	0.13454		3.35	1	8	8 not converged	b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	own - together	17	0.0071128	0.0085414				7	3 own: not converged; 2 together: not converged; 2 own: not converged and together: not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	either - together	19	0.0145	0.0090586				5	2 either: not converged and together: not converged; 1 either: not converged; 2 together: not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	leaning - together	14	-3.2629e-05	0.00049026				10	6 leaning: not converged; 2 leaning: not converged and together: not converged; 2 together: not converged	b463a9cb 0474563e
+apart_11	0.005	all	10000	all	converged	r2	own - leaning	15	0.0011119	0.0050103				9	4 own: not converged and leaning: not converged; 4 leaning: not converged; 1 own: not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	best - own	19	0.024442	0.0075162				5	5 own: not converged	0474563e b463a9cb
+apart_11	0.005	all	10000	all	converged	r2	best - leaning	16	0.029304	0.00784				8	8 leaning: not converged	0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	best	24	0.66927	0.019286		6.2	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	slope	best	24	1.0175	0.012142		6.2	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	seconds	best	24	6.65	0.31352		6.2	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	together	24	0.61787	0.020819		6.05	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	slope	together	24	1.005	0.013327		6.05	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	seconds	together	24	6.3833	0.32458		6.05	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	own	24	0.66382	0.019254		7.4	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	slope	own	24	0.99907	0.011938		7.4	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	seconds	own	24	8.0208	0.48353		7.4	1	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	either	24	0.66297	0.019404		7.95	0.91667	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	slope	either	24	0.99858	0.012027		7.95	0.91667	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	seconds	either	24	8.0917	0.44371		7.95	0.91667	0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	leaning	24	0.66194	0.019815		9	1	0		b463a9cb
+apart_176	0.05	all	10000	all	all	slope	leaning	24	0.99463	0.011618		9	1	0		b463a9cb
+apart_176	0.05	all	10000	all	all	seconds	leaning	24	9.6875	0.64668		9	1	0		b463a9cb
+apart_176	0.05	all	10000	all	all	r2	either_long	12	0.66997	0.024094		48.2	1	0		e976bc07
+apart_176	0.05	all	10000	all	all	slope	either_long	12	1.0004	0.018079		48.2	1	0		e976bc07
+apart_176	0.05	all	10000	all	all	seconds	either_long	12	50.825	2.7475		48.2	1	0		e976bc07
+apart_176	0.05	all	10000	all	all	r2	leaning_long	12	0.67029	0.023919		48.15	1	0		e976bc07
+apart_176	0.05	all	10000	all	all	slope	leaning_long	12	0.99758	0.018202		48.15	1	0		e976bc07
+apart_176	0.05	all	10000	all	all	seconds	leaning_long	12	49.95	2.3148		48.15	1	0		e976bc07
+apart_176	0.05	all	10000	all	all	r2	own - together	24	0.04595	0.0051724	0.06			0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	either - together	24	0.045091	0.0052949	0.06			0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	leaning - together	24	0.044069	0.0056921	0.06			0		b463a9cb 0474563e
+apart_176	0.05	all	10000	all	all	r2	own - leaning	24	0.0018817	0.0013701				0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	best - own	24	0.0054438	0.0014075				0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	best - leaning	24	0.0073254	0.0019287				0		0474563e b463a9cb
+apart_176	0.05	all	10000	all	all	r2	either_long - either	12	-0.0004275	0.00026238				12	12 either_long: not run	e976bc07 b463a9cb
+apart_176	0.05	all	10000	all	all	r2	leaning_long - leaning	12	-0.00026333	0.00016714				12	12 leaning_long: not run	e976bc07 b463a9cb
+apart_176	0.05	all	10000	all	all	r2	either_long - together	12	0.050278	0.0098207				12	12 either_long: not run	e976bc07 b463a9cb
+apart_176	0.05	all	10000	all	all	r2	leaning_long - together	12	0.050606	0.010736				12	12 leaning_long: not run	e976bc07 b463a9cb
+apart_176	0.05	all	10000	all	converged	r2	either	22	0.67411	0.019358		8.4	1	2	2 not converged	0474563e b463a9cb
+apart_176	0.05	all	10000	all	converged	slope	either	22	0.99483	0.012803		8.4	1	2	2 not converged	0474563e b463a9cb
+apart_176	0.05	all	10000	all	converged	seconds	either	22	8.2227	0.47221		8.4	1	2	2 not converged	0474563e b463a9cb
+apart_176	0.05	all	10000	all	converged	r2	either - together	22	0.04596	0.0056923				2	2 either: not converged	0474563e b463a9cb
+apart_176	0.05	all	10000	all	converged	r2	either_long - either	11	-0.00047455	0.00028277				13	1 either: not converged; 11 either_long: not run; 1 either_long: not run and either: not converged	e976bc07 b463a9cb
+apart_176	0.005	all	10000	all	all	r2	best	24	0.20537	0.031214		5.35	1	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	slope	best	24	1.1405	0.089598		5.35	1	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	seconds	best	24	5.6125	0.20993		5.35	1	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	together	24	0.083813	0.019717		3.3	0.95833	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	slope	together	24	1.4756	0.23576		3.3	0.95833	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	seconds	together	24	3.5917	0.16527		3.3	0.95833	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	own	24	0.1784	0.028741		3.7	0.625	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	slope	own	24	1.1634	0.1364		3.7	0.625	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	seconds	own	24	3.9	0.14383		3.7	0.625	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	either	24	0.1251	0.027405		3.45	0.41667	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	slope	either	24	1.5647	0.23905		3.45	0.41667	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	seconds	either	24	3.7042	0.16101		3.45	0.41667	0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	leaning	24	0.098639	0.024431		3.4	0.58333	0		b463a9cb
+apart_176	0.005	all	10000	all	all	slope	leaning	24	1.4834	0.21571		3.4	0.58333	0		b463a9cb
+apart_176	0.005	all	10000	all	all	seconds	leaning	24	3.6083	0.12739		3.4	0.58333	0		b463a9cb
+apart_176	0.005	all	10000	all	all	r2	either_long	12	0.14015	0.041859		26.9	0.58333	0		e976bc07
+apart_176	0.005	all	10000	all	all	slope	either_long	12	1.4507	0.31084		26.9	0.58333	0		e976bc07
+apart_176	0.005	all	10000	all	all	seconds	either_long	12	27.367	1.0864		26.9	0.58333	0		e976bc07
+apart_176	0.005	all	10000	all	all	r2	leaning_long	12	0.11869	0.039493		26.55	0.66667	0		e976bc07
+apart_176	0.005	all	10000	all	all	slope	leaning_long	12	1.5194	0.31748		26.55	0.66667	0		e976bc07
+apart_176	0.005	all	10000	all	all	seconds	leaning_long	12	29.35	1.8839		26.55	0.66667	0		e976bc07
+apart_176	0.005	all	10000	all	all	r2	own - together	24	0.094583	0.016896	0.03			0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	either - together	24	0.04129	0.011691	0.025			0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	leaning - together	24	0.014827	0.0064817	0.07			0		b463a9cb 0474563e
+apart_176	0.005	all	10000	all	all	r2	own - leaning	24	0.079756	0.015208				0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	best - own	24	0.026973	0.0063958				0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	best - leaning	24	0.10673	0.018511				0		0474563e b463a9cb
+apart_176	0.005	all	10000	all	all	r2	either_long - either	12	0.0013375	0.0029332				12	12 either_long: not run	e976bc07 b463a9cb
+apart_176	0.005	all	10000	all	all	r2	leaning_long - leaning	12	1.3092e-05	0.0015321				12	12 leaning_long: not run	e976bc07 b463a9cb
+apart_176	0.005	all	10000	all	all	r2	either_long - together	12	0.036103	0.013554				12	12 either_long: not run	e976bc07 b463a9cb
+apart_176	0.005	all	10000	all	all	r2	leaning_long - together	12	0.014645	0.0076028				12	12 leaning_long: not run	e976bc07 b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	together	23	0.080172	0.02024		3.3	1	1	1 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	slope	together	23	1.4963	0.24529		3.3	1	1	1 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	seconds	together	23	3.4478	0.085018		3.3	1	1	1 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	own	15	0.12326	0.03392		3.6	1	9	9 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	slope	own	15	1.0103	0.16261		3.6	1	9	9 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	seconds	own	15	3.6867	0.098012		3.6	1	9	9 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	either	10	0.058997	0.016873		3.35	1	14	14 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	slope	either	10	1.6108	0.42684		3.35	1	14	14 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	seconds	either	10	3.56	0.13182		3.35	1	14	14 not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	leaning	14	0.074708	0.033455		3.35	1	10	10 not converged	b463a9cb
+apart_176	0.005	all	10000	all	converged	slope	leaning	14	1.5453	0.3448		3.35	1	10	10 not converged	b463a9cb
+apart_176	0.005	all	10000	all	converged	seconds	leaning	14	3.3429	0.07611		3.35	1	10	10 not converged	b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	either_long	7	0.1236	0.066906		26.9	1	5	5 not converged	e976bc07
+apart_176	0.005	all	10000	all	converged	slope	either_long	7	1.5852	0.51562		26.9	1	5	5 not converged	e976bc07
+apart_176	0.005	all	10000	all	converged	seconds	either_long	7	26.057	0.81529		26.9	1	5	5 not converged	e976bc07
+apart_176	0.005	all	10000	all	converged	r2	leaning_long	8	0.066744	0.017677		25.7	1	4	4 not converged	e976bc07
+apart_176	0.005	all	10000	all	converged	slope	leaning_long	8	1.4418	0.4489		25.7	1	4	4 not converged	e976bc07
+apart_176	0.005	all	10000	all	converged	seconds	leaning_long	8	27.762	2.1339		25.7	1	4	4 not converged	e976bc07
+apart_176	0.005	all	10000	all	converged	r2	own - together	15	0.056313	0.017429				9	1 own: not converged and together: not converged; 8 own: not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	either - together	10	0.011319	0.0074904				14	1 either: not converged and together: not converged; 13 either: not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	leaning - together	14	0.0089352	0.0073051				10	1 leaning: not converged and together: not converged; 9 leaning: not converged	b463a9cb 0474563e
+apart_176	0.005	all	10000	all	converged	r2	own - leaning	11	0.019531	0.0058851				13	6 own: not converged and leaning: not converged; 3 own: not converged; 4 leaning: not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	best - own	15	0.013356	0.0059794				9	9 own: not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	best - leaning	14	0.066221	0.021131				10	10 leaning: not converged	0474563e b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	either_long - either	4	-0.0017273	0.0010843				20	3 either: not converged; 4 either_long: not converged and either: not converged; 1 either_long: not converged; 5 either_long: not run; 7 either_long: not run and either: not converged	e976bc07 b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	leaning_long - leaning	5	-0.00069238	0.00048663				19	1 leaning_long: not converged; 3 leaning_long: not converged and leaning: not converged; 3 leaning: not converged; 8 leaning_long: not run; 4 leaning_long: not run and leaning: not converged	e976bc07 b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	either_long - together	7	0.031566	0.020354				17	5 either_long: not converged; 11 either_long: not run; 1 either_long: not run and together: not converged	e976bc07 b463a9cb
+apart_176	0.005	all	10000	all	converged	r2	leaning_long - together	8	0.0043584	0.002255				16	4 leaning_long: not converged; 11 leaning_long: not run; 1 leaning_long: not run and together: not converged	e976bc07 b463a9cb
+apart_44	0.05	all	10000	all	all	r2	best	24	0.62324	0.023839		5.5	1	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	slope	best	24	0.9882	0.015848		5.5	1	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	seconds	best	24	6.0208	0.29654		5.5	1	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	r2	together	24	0.6045	0.024914		7.05	0.91667	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	slope	together	24	0.97935	0.014826		7.05	0.91667	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	seconds	together	24	7.4875	0.58083		7.05	0.91667	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	r2	own	24	0.61831	0.024126		8.2	0.95833	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	slope	own	24	0.97616	0.015196		8.2	0.95833	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	seconds	own	24	8.3667	0.54306		8.2	0.95833	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	r2	either	24	0.61605	0.024519		8	0.95833	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	slope	either	24	0.97589	0.015228		8	0.95833	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	seconds	either	24	8.4792	0.57807		8	0.95833	0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	r2	leaning	24	0.6148	0.025093		9.25	1	0		b463a9cb
+apart_44	0.05	all	10000	all	all	slope	leaning	24	0.9726	0.014722		9.25	1	0		b463a9cb
+apart_44	0.05	all	10000	all	all	seconds	leaning	24	10.154	0.78325		9.25	1	0		b463a9cb
+apart_44	0.05	all	10000	all	all	r2	own - together	24	0.013815	0.0033384	0.03			0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	r2	either - together	24	0.011552	0.0031762	0.03			0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	r2	leaning - together	24	0.010307	0.0024711	0.03			0		b463a9cb 0474563e
+apart_44	0.05	all	10000	all	all	r2	own - leaning	24	0.0035083	0.0020466				0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	r2	best - own	24	0.0049329	0.0014261				0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	all	r2	best - leaning	24	0.0084412	0.0028406				0		0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	r2	together	22	0.61633	0.024731		7.05	1	2	2 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	slope	together	22	0.98146	0.015513		7.05	1	2	2 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	seconds	together	22	7	0.34516		7.05	1	2	2 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	r2	own	23	0.62479	0.024274		8.3	1	1	1 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	slope	own	23	0.97068	0.014806		8.3	1	1	1 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	seconds	own	23	8.4957	0.55098		8.3	1	1	1 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	r2	either	23	0.62273	0.02464		8	1	1	1 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	slope	either	23	0.96994	0.01464		8	1	1	1 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	seconds	either	23	8.613	0.58736		8	1	1	1 not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	r2	own - together	21	0.01216	0.0024846				3	1 own: not converged; 2 together: not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	r2	either - together	21	0.010053	0.0024746				3	1 either: not converged; 2 together: not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	r2	leaning - together	22	0.01117	0.0026209				2	2 together: not converged	b463a9cb 0474563e
+apart_44	0.05	all	10000	all	converged	r2	own - leaning	23	0.0018874	0.001305				1	1 own: not converged	0474563e b463a9cb
+apart_44	0.05	all	10000	all	converged	r2	best - own	23	0.0042791	0.0013238				1	1 own: not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	best	24	0.16426	0.029137		5.05	1	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	slope	best	24	0.99011	0.07802		5.05	1	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	seconds	best	24	5.2167	0.20267		5.05	1	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	together	24	0.11191	0.023829		3.5	0.91667	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	slope	together	24	1.1918	0.20255		3.5	0.91667	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	seconds	together	24	3.8083	0.24152		3.5	0.91667	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	own	24	0.13889	0.029183		3.6	0.875	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	slope	own	24	0.7727	0.086119		3.6	0.875	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	seconds	own	24	3.7583	0.13869		3.6	0.875	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	either	24	0.13969	0.029432		3.65	0.75	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	slope	either	24	1.0017	0.15968		3.65	0.75	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	seconds	either	24	3.8	0.16297		3.65	0.75	0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	leaning	24	0.13011	0.028353		3.45	0.75	0		b463a9cb
+apart_44	0.005	all	10000	all	all	slope	leaning	24	1.1841	0.19705		3.45	0.75	0		b463a9cb
+apart_44	0.005	all	10000	all	all	seconds	leaning	24	3.4917	0.084895		3.45	0.75	0		b463a9cb
+apart_44	0.005	all	10000	all	all	r2	either_long	12	0.13754	0.037498		29.1	0.91667	0		e976bc07
+apart_44	0.005	all	10000	all	all	slope	either_long	12	1.0823	0.29392		29.1	0.91667	0		e976bc07
+apart_44	0.005	all	10000	all	all	seconds	either_long	12	29.983	1.2383		29.1	0.91667	0		e976bc07
+apart_44	0.005	all	10000	all	all	r2	leaning_long	12	0.13317	0.038094		27.8	0.91667	0		e976bc07
+apart_44	0.005	all	10000	all	all	slope	leaning_long	12	1.0682	0.28677		27.8	0.91667	0		e976bc07
+apart_44	0.005	all	10000	all	all	seconds	leaning_long	12	29.667	1.5915		27.8	0.91667	0		e976bc07
+apart_44	0.005	all	10000	all	all	r2	own - together	24	0.026984	0.013547	0.01			0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	either - together	24	0.027783	0.013469	0.01			0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	leaning - together	24	0.018202	0.0088243	0.05			0		b463a9cb 0474563e
+apart_44	0.005	all	10000	all	all	r2	own - leaning	24	0.0087823	0.0069832				0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	best - own	24	0.025368	0.0050039				0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	best - leaning	24	0.03415	0.0071044				0		0474563e b463a9cb
+apart_44	0.005	all	10000	all	all	r2	either_long - either	12	0.00038828	0.000614				12	12 either_long: not run	e976bc07 b463a9cb
+apart_44	0.005	all	10000	all	all	r2	leaning_long - leaning	12	-0.00016012	0.00022691				12	12 leaning_long: not run	e976bc07 b463a9cb
+apart_44	0.005	all	10000	all	all	r2	either_long - together	12	0.006549	0.0033365				12	12 either_long: not run	e976bc07 b463a9cb
+apart_44	0.005	all	10000	all	all	r2	leaning_long - together	12	0.002183	0.0020337				12	12 leaning_long: not run	e976bc07 b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	together	22	0.10442	0.025372		3.5	1	2	2 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	slope	together	22	1.1762	0.21976		3.5	1	2	2 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	seconds	together	22	3.85	0.26192		3.5	1	2	2 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	own	21	0.13667	0.033421		3.6	1	3	3 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	slope	own	21	0.77585	0.097637		3.6	1	3	3 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	seconds	own	21	3.719	0.15486		3.6	1	3	3 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	either	18	0.11817	0.031378		3.55	1	6	6 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	slope	either	18	1.0239	0.21161		3.55	1	6	6 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	seconds	either	18	3.6333	0.11114		3.55	1	6	6 not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	leaning	18	0.088211	0.027834		3.35	1	6	6 not converged	b463a9cb
+apart_44	0.005	all	10000	all	converged	slope	leaning	18	1.0789	0.21079		3.35	1	6	6 not converged	b463a9cb
+apart_44	0.005	all	10000	all	converged	seconds	leaning	18	3.4167	0.079315		3.35	1	6	6 not converged	b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	either_long	11	0.13367	0.040858		29.8	1	1	1 not converged	e976bc07
+apart_44	0.005	all	10000	all	converged	slope	either_long	11	1.0892	0.32189		29.8	1	1	1 not converged	e976bc07
+apart_44	0.005	all	10000	all	converged	seconds	either_long	11	30.273	1.319		29.8	1	1	1 not converged	e976bc07
+apart_44	0.005	all	10000	all	converged	r2	leaning_long	11	0.13002	0.041586		28.1	1	1	1 not converged	e976bc07
+apart_44	0.005	all	10000	all	converged	slope	leaning_long	11	1.0754	0.31405		28.1	1	1	1 not converged	e976bc07
+apart_44	0.005	all	10000	all	converged	seconds	leaning_long	11	30.036	1.6957		28.1	1	1	1 not converged	e976bc07
+apart_44	0.005	all	10000	all	converged	r2	own - together	20	0.02918	0.015117				4	2 own: not converged; 1 together: not converged; 1 own: not converged and together: not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	either - together	18	0.025213	0.014975				6	4 either: not converged; 2 either: not converged and together: not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	leaning - together	17	0.0010622	0.00041092				7	5 leaning: not converged; 1 together: not converged; 1 leaning: not converged and together: not converged	b463a9cb 0474563e
+apart_44	0.005	all	10000	all	converged	r2	own - leaning	18	0.0052275	0.0048664				6	3 own: not converged and leaning: not converged; 3 leaning: not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	best - own	21	0.019895	0.0044738				3	3 own: not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	best - leaning	18	0.025825	0.0054391				6	6 leaning: not converged	0474563e b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	either_long - either	11	0.00080267	0.00049632				13	1 either_long: not converged and either: not converged; 7 either_long: not run; 5 either_long: not run and either: not converged	e976bc07 b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	leaning_long - leaning	10	-0.00015214	0.0002288				14	1 leaning: not converged; 1 leaning_long: not converged and leaning: not converged; 4 leaning_long: not run and leaning: not converged; 8 leaning_long: not run	e976bc07 b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	either_long - together	11	0.0061834	0.0036329				13	1 either_long: not converged and together: not converged; 11 either_long: not run; 1 either_long: not run and together: not converged	e976bc07 b463a9cb
+apart_44	0.005	all	10000	all	converged	r2	leaning_long - together	11	0.0025351	0.0021942				13	1 leaning_long: not converged and together: not converged; 11 leaning_long: not run; 1 leaning_long: not run and together: not converged	e976bc07 b463a9cb
+between_11	0.05	all	10000	all	all	r2	best	24	0.62451	0.021887		5.55	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	slope	best	24	0.98816	0.013818		5.55	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	seconds	best	24	5.9875	0.27769		5.55	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	r2	together	24	0.62067	0.022263		7.85	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	slope	together	24	0.98011	0.013514		7.85	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	seconds	together	24	8.4292	0.50896		7.85	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	r2	own	24	0.62019	0.022091		7.85	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	slope	own	24	0.97887	0.013524		7.85	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	seconds	own	24	8.325	0.519		7.85	1	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	r2	either	24	0.62071	0.022199		7.85	0.95833	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	slope	either	24	0.97999	0.013575		7.85	0.95833	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	seconds	either	24	8.3667	0.50302		7.85	0.95833	0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	r2	leaning	24	0.62127	0.022115		9.25	1	0		b463a9cb
+between_11	0.05	all	10000	all	all	slope	leaning	24	0.98158	0.013454		9.25	1	0		b463a9cb
+between_11	0.05	all	10000	all	all	seconds	leaning	24	10.188	0.72568		9.25	1	0		b463a9cb
+between_11	0.05	all	10000	all	all	r2	own - together	24	-0.00048167	0.00061611	0			0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	r2	either - together	24	3.3333e-05	0.00050966	0			0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	r2	leaning - together	24	0.00059708	0.00042999	0			0		b463a9cb 0474563e
+between_11	0.05	all	10000	all	all	r2	own - leaning	24	-0.0010788	0.00045741				0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	r2	best - own	24	0.0043179	0.0011487				0		0474563e b463a9cb
+between_11	0.05	all	10000	all	all	r2	best - leaning	24	0.0032392	0.0010512				0		0474563e b463a9cb
+between_11	0.05	all	10000	all	converged	r2	either	23	0.62353	0.022999		7.9	1	1	1 not converged	0474563e b463a9cb
+between_11	0.05	all	10000	all	converged	slope	either	23	0.97681	0.013784		7.9	1	1	1 not converged	0474563e b463a9cb
+between_11	0.05	all	10000	all	converged	seconds	either	23	8.4043	0.52391		7.9	1	1	1 not converged	0474563e b463a9cb
+between_11	0.05	all	10000	all	converged	r2	either - together	23	0.00014826	0.00051861				1	1 either: not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	best	24	0.14029	0.023917		4.9	1	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	slope	best	24	1.0154	0.068476		4.9	1	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	seconds	best	24	5.2333	0.21683		4.9	1	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	together	24	0.11633	0.024795		3.65	0.91667	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	slope	together	24	1.1339	0.16433		3.65	0.91667	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	seconds	together	24	3.825	0.16143		3.65	0.91667	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	own	24	0.1033	0.024623		3.6	0.75	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	slope	own	24	0.76652	0.077385		3.6	0.75	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	seconds	own	24	3.8417	0.17916		3.6	0.75	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	either	24	0.11425	0.024834		3.6	0.875	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	slope	either	24	1.0641	0.12959		3.6	0.875	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	seconds	either	24	3.8458	0.16174		3.6	0.875	0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	leaning	24	0.11623	0.024765		3.7	0.83333	0		b463a9cb
+between_11	0.005	all	10000	all	all	slope	leaning	24	1.1664	0.16696		3.7	0.83333	0		b463a9cb
+between_11	0.005	all	10000	all	all	seconds	leaning	24	3.7042	0.11365		3.7	0.83333	0		b463a9cb
+between_11	0.005	all	10000	all	all	r2	own - together	24	-0.013028	0.0035746	0			0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	either - together	24	-0.0020725	0.0010491	0			0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	leaning - together	24	-9.9687e-05	0.00047751	-0.002			0		b463a9cb 0474563e
+between_11	0.005	all	10000	all	all	r2	own - leaning	24	-0.012929	0.0035491				0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	best - own	24	0.03699	0.0057731				0		0474563e b463a9cb
+between_11	0.005	all	10000	all	all	r2	best - leaning	24	0.024061	0.0053353				0		0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	r2	together	22	0.10717	0.025642		3.65	1	2	2 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	slope	together	22	1.078	0.16153		3.65	1	2	2 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	seconds	together	22	3.6955	0.098797		3.65	1	2	2 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	r2	own	18	0.10139	0.031457		3.75	1	6	6 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	slope	own	18	0.67922	0.072809		3.75	1	6	6 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	seconds	own	18	3.9833	0.22927		3.75	1	6	6 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	r2	either	21	0.098735	0.026097		3.5	1	3	3 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	slope	either	21	1.0697	0.14731		3.5	1	3	3 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	seconds	either	21	3.6238	0.06793		3.5	1	3	3 not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	r2	leaning	20	0.11884	0.029529		3.65	1	4	4 not converged	b463a9cb
+between_11	0.005	all	10000	all	converged	slope	leaning	20	1.1401	0.1848		3.65	1	4	4 not converged	b463a9cb
+between_11	0.005	all	10000	all	converged	seconds	leaning	20	3.64	0.11863		3.65	1	4	4 not converged	b463a9cb
+between_11	0.005	all	10000	all	converged	r2	own - together	17	-0.0078079	0.0036908				7	1 together: not converged; 5 own: not converged; 1 own: not converged and together: not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	r2	either - together	20	-0.001986	0.0012062				4	2 either: not converged; 1 either: not converged and together: not converged; 1 together: not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	r2	leaning - together	19	2.6342e-05	0.00041593				5	3 leaning: not converged; 1 together: not converged; 1 leaning: not converged and together: not converged	b463a9cb 0474563e
+between_11	0.005	all	10000	all	converged	r2	own - leaning	15	-0.0078562	0.0040125				9	3 leaning: not converged; 5 own: not converged; 1 own: not converged and leaning: not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	r2	best - own	18	0.031398	0.0063877				6	6 own: not converged	0474563e b463a9cb
+between_11	0.005	all	10000	all	converged	r2	best - leaning	20	0.023499	0.0062734				4	4 leaning: not converged	0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	best	24	0.62502	0.020969		5.85	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	slope	best	24	0.9896	0.014612		5.85	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	seconds	best	24	6.2292	0.26109		5.85	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	together	24	0.61546	0.021797		8.2	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	slope	together	24	0.97981	0.01364		8.2	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	seconds	together	24	8.6417	0.56881		8.2	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	own	24	0.62117	0.021246		8.3	0.875	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	slope	own	24	0.97817	0.01398		8.3	0.875	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	seconds	own	24	8.9958	0.58376		8.3	0.875	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	either	24	0.61985	0.021502		7.75	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	slope	either	24	0.97966	0.013533		7.75	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	seconds	either	24	8.7208	0.58777		7.75	1	0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	leaning	24	0.61999	0.021528		9.6	1	0		b463a9cb
+between_176	0.05	all	10000	all	all	slope	leaning	24	0.98043	0.013591		9.6	1	0		b463a9cb
+between_176	0.05	all	10000	all	all	seconds	leaning	24	10.258	0.72457		9.6	1	0		b463a9cb
+between_176	0.05	all	10000	all	all	r2	own - together	24	0.0057104	0.00147	0.008			0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	either - together	24	0.0043867	0.0012126	0.007			0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	leaning - together	24	0.0045233	0.0014086	0.008			0		b463a9cb 0474563e
+between_176	0.05	all	10000	all	all	r2	own - leaning	24	0.0011871	0.0012073				0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	best - own	24	0.0038508	0.0013567				0		0474563e b463a9cb
+between_176	0.05	all	10000	all	all	r2	best - leaning	24	0.0050379	0.0016283				0		0474563e b463a9cb
+between_176	0.05	all	10000	all	converged	r2	own	21	0.63404	0.021952		8.3	1	3	3 not converged	0474563e b463a9cb
+between_176	0.05	all	10000	all	converged	slope	own	21	0.9792	0.015209		8.3	1	3	3 not converged	0474563e b463a9cb
+between_176	0.05	all	10000	all	converged	seconds	own	21	8.6571	0.43015		8.3	1	3	3 not converged	0474563e b463a9cb
+between_176	0.05	all	10000	all	converged	r2	own - together	21	0.005671	0.0016653				3	3 own: not converged	0474563e b463a9cb
+between_176	0.05	all	10000	all	converged	r2	own - leaning	21	0.0017267	0.0011109				3	3 own: not converged	0474563e b463a9cb
+between_176	0.05	all	10000	all	converged	r2	best - own	21	0.0022281	0.0011119				3	3 own: not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	best	24	0.13566	0.022502		4.8	1	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	slope	best	24	1.044	0.071672		4.8	1	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	seconds	best	24	5.2917	0.23835		4.8	1	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	together	24	0.10314	0.022545		3.6	0.91667	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	slope	together	24	1.1655	0.17014		3.6	0.91667	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	seconds	together	24	3.7167	0.15819		3.6	0.91667	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	own	24	0.10556	0.023081		3.8	0.83333	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	slope	own	24	0.82061	0.077479		3.8	0.83333	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	seconds	own	24	4.0208	0.16517		3.8	0.83333	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	either	24	0.10516	0.022411		3.7	0.625	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	slope	either	24	1.1506	0.1435		3.7	0.625	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	seconds	either	24	3.8375	0.15717		3.7	0.625	0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	leaning	24	0.10438	0.022671		3.65	0.75	0		b463a9cb
+between_176	0.005	all	10000	all	all	slope	leaning	24	1.1311	0.16126		3.65	0.75	0		b463a9cb
+between_176	0.005	all	10000	all	all	seconds	leaning	24	3.7333	0.12961		3.65	0.75	0		b463a9cb
+between_176	0.005	all	10000	all	all	r2	either_long	12	0.1291	0.037568		28.15	0.91667	0		e976bc07
+between_176	0.005	all	10000	all	all	slope	either_long	12	1.0439	0.24637		28.15	0.91667	0		e976bc07
+between_176	0.005	all	10000	all	all	seconds	either_long	12	29.575	1.7883		28.15	0.91667	0		e976bc07
+between_176	0.005	all	10000	all	all	r2	leaning_long	12	0.12741	0.037635		27.55	0.91667	0		e976bc07
+between_176	0.005	all	10000	all	all	slope	leaning_long	12	1.0503	0.24544		27.55	0.91667	0		e976bc07
+between_176	0.005	all	10000	all	all	seconds	leaning_long	12	28.025	1.0138		27.55	0.91667	0		e976bc07
+between_176	0.005	all	10000	all	all	r2	own - together	24	0.0024173	0.0064628	0.002			0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	either - together	24	0.0020185	0.00085465	0.002			0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	leaning - together	24	0.0012425	0.00082399	0.002			0		b463a9cb 0474563e
+between_176	0.005	all	10000	all	all	r2	own - leaning	24	0.0011748	0.0062847				0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	best - own	24	0.0301	0.0054145				0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	best - leaning	24	0.031275	0.0077528				0		0474563e b463a9cb
+between_176	0.005	all	10000	all	all	r2	either_long - either	12	0.0015975	0.00064824				12	12 either_long: not run	e976bc07 b463a9cb
+between_176	0.005	all	10000	all	all	r2	leaning_long - leaning	12	-0.00035993	0.0010706				12	12 leaning_long: not run	e976bc07 b463a9cb
+between_176	0.005	all	10000	all	all	r2	either_long - together	12	0.0035742	0.001592				12	12 either_long: not run	e976bc07 b463a9cb
+between_176	0.005	all	10000	all	all	r2	leaning_long - together	12	0.0018858	0.00073785				12	12 leaning_long: not run	e976bc07 b463a9cb
+between_176	0.005	all	10000	all	converged	r2	together	22	0.097853	0.024019		3.6	1	2	2 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	slope	together	22	1.0929	0.16921		3.6	1	2	2 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	seconds	together	22	3.7318	0.17225		3.6	1	2	2 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	r2	own	20	0.095105	0.025655		3.8	1	4	4 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	slope	own	20	0.73621	0.078533		3.8	1	4	4 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	seconds	own	20	4.015	0.18684		3.8	1	4	4 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	r2	either	15	0.10009	0.032005		3.5	1	9	9 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	slope	either	15	0.98321	0.17279		3.5	1	9	9 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	seconds	either	15	3.5867	0.092513		3.5	1	9	9 not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	r2	leaning	18	0.09429	0.027962		3.7	1	6	6 not converged	b463a9cb
+between_176	0.005	all	10000	all	converged	slope	leaning	18	1.0995	0.20134		3.7	1	6	6 not converged	b463a9cb
+between_176	0.005	all	10000	all	converged	seconds	leaning	18	3.7389	0.17229		3.7	1	6	6 not converged	b463a9cb
+between_176	0.005	all	10000	all	converged	r2	either_long	11	0.12179	0.040368		27.9	1	1	1 not converged	e976bc07
+between_176	0.005	all	10000	all	converged	slope	either_long	11	1.0629	0.26909		27.9	1	1	1 not converged	e976bc07
+between_176	0.005	all	10000	all	converged	seconds	either_long	11	29.5	1.9572		27.9	1	1	1 not converged	e976bc07
+between_176	0.005	all	10000	all	converged	r2	leaning_long	11	0.13395	0.040599		27.7	1	1	1 not converged	e976bc07
+between_176	0.005	all	10000	all	converged	slope	leaning_long	11	0.99112	0.26093		27.7	1	1	1 not converged	e976bc07
+between_176	0.005	all	10000	all	converged	seconds	leaning_long	11	28.264	1.0793		27.7	1	1	1 not converged	e976bc07
+between_176	0.005	all	10000	all	converged	r2	own - together	20	0.0021682	0.0047378				4	2 own: not converged; 2 own: not converged and together: not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	r2	either - together	15	0.000478	0.00048535				9	7 either: not converged; 2 either: not converged and together: not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	r2	leaning - together	18	-0.00024233	0.00039321				6	4 leaning: not converged; 2 leaning: not converged and together: not converged	b463a9cb 0474563e
+between_176	0.005	all	10000	all	converged	r2	own - leaning	17	-2.2047e-05	0.0048828				7	1 own: not converged; 3 leaning: not converged; 3 own: not converged and leaning: not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	r2	best - own	20	0.025919	0.0054749				4	4 own: not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	r2	best - leaning	18	0.023039	0.0054161				6	6 leaning: not converged	0474563e b463a9cb
+between_176	0.005	all	10000	all	converged	r2	either_long - either	8	0.00065156	0.00049824				16	3 either: not converged; 1 either_long: not converged; 6 either_long: not run and either: not converged; 6 either_long: not run	e976bc07 b463a9cb
+between_176	0.005	all	10000	all	converged	r2	leaning_long - leaning	9	0.00050331	0.00058659				15	2 leaning: not converged; 1 leaning_long: not converged and leaning: not converged; 9 leaning_long: not run; 3 leaning_long: not run and leaning: not converged	e976bc07 b463a9cb
+between_176	0.005	all	10000	all	converged	r2	either_long - together	11	0.0032946	0.0017169				13	1 either_long: not converged; 10 either_long: not run; 2 either_long: not run and together: not converged	e976bc07 b463a9cb
+between_176	0.005	all	10000	all	converged	r2	leaning_long - together	11	0.0014214	0.00062803				13	1 leaning_long: not converged; 10 leaning_long: not run; 2 leaning_long: not run and together: not converged	e976bc07 b463a9cb
+between_44	0.05	all	10000	all	all	r2	best	24	0.62233	0.022159		5.4	1	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	slope	best	24	0.98522	0.014354		5.4	1	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	seconds	best	24	5.8375	0.27319		5.4	1	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	r2	together	24	0.61753	0.022387		8.05	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	slope	together	24	0.97761	0.013358		8.05	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	seconds	together	24	8.5208	0.55996		8.05	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	r2	own	24	0.61788	0.022479		8.1	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	slope	own	24	0.9747	0.01358		8.1	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	seconds	own	24	8.525	0.56994		8.1	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	r2	either	24	0.61811	0.022519		7.65	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	slope	either	24	0.97642	0.013491		7.65	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	seconds	either	24	8.5583	0.60708		7.65	0.95833	0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	r2	leaning	24	0.61873	0.022469		9.25	0.95833	0		b463a9cb
+between_44	0.05	all	10000	all	all	slope	leaning	24	0.978	0.013718		9.25	0.95833	0		b463a9cb
+between_44	0.05	all	10000	all	all	seconds	leaning	24	10.237	0.78763		9.25	0.95833	0		b463a9cb
+between_44	0.05	all	10000	all	all	r2	own - together	24	0.00035333	0.0010266	0.001			0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	r2	either - together	24	0.00058417	0.00065665	0.001			0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	r2	leaning - together	24	0.0012025	0.0006242	0.001			0		b463a9cb 0474563e
+between_44	0.05	all	10000	all	all	r2	own - leaning	24	-0.00084917	0.00098772				0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	r2	best - own	24	0.0044479	0.0012641				0		0474563e b463a9cb
+between_44	0.05	all	10000	all	all	r2	best - leaning	24	0.0035987	0.0012149				0		0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	r2	together	23	0.62352	0.022528		8.2	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	slope	together	23	0.97492	0.013666		8.2	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	seconds	together	23	8.6043	0.57831		8.2	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	r2	own	23	0.62358	0.022712		8.2	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	slope	own	23	0.97159	0.013805		8.2	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	seconds	own	23	8.6261	0.58584		8.2	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	r2	either	23	0.62323	0.022904		7.6	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	slope	either	23	0.97708	0.014075		7.6	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	seconds	either	23	8.4478	0.62348		7.6	1	1	1 not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	r2	leaning	23	0.62474	0.022612		9.2	1	1	1 not converged	b463a9cb
+between_44	0.05	all	10000	all	converged	slope	leaning	23	0.9753	0.014047		9.2	1	1	1 not converged	b463a9cb
+between_44	0.05	all	10000	all	converged	seconds	leaning	23	10.222	0.82248		9.2	1	1	1 not converged	b463a9cb
+between_44	0.05	all	10000	all	converged	r2	own - together	23	5.8261e-05	0.001027				1	1 own: not converged and together: not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	r2	either - together	22	0.00079318	0.00065209				2	1 together: not converged; 1 either: not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	r2	leaning - together	23	0.0012196	0.00065172				1	1 leaning: not converged and together: not converged	b463a9cb 0474563e
+between_44	0.05	all	10000	all	converged	r2	own - leaning	23	-0.0011613	0.00097877				1	1 own: not converged and leaning: not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	r2	best - own	23	0.0045183	0.0013183				1	1 own: not converged	0474563e b463a9cb
+between_44	0.05	all	10000	all	converged	r2	best - leaning	23	0.003357	0.0012436				1	1 leaning: not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	best	24	0.13809	0.023175		5.1	1	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	slope	best	24	1.0044	0.065646		5.1	1	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	seconds	best	24	5.2208	0.19063		5.1	1	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	together	24	0.11422	0.024237		3.55	0.83333	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	slope	together	24	1.1364	0.15086		3.55	0.83333	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	seconds	together	24	3.8167	0.1626		3.55	0.83333	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	own	24	0.098517	0.02374		3.7	0.75	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	slope	own	24	0.72187	0.068276		3.7	0.75	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	seconds	own	24	3.8542	0.13035		3.7	0.75	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	either	24	0.11311	0.023846		3.65	0.875	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	slope	either	24	1.0845	0.15677		3.65	0.875	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	seconds	either	24	3.7583	0.1624		3.65	0.875	0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	leaning	24	0.11409	0.024097		3.45	0.70833	0		b463a9cb
+between_44	0.005	all	10000	all	all	slope	leaning	24	1.1266	0.16112		3.45	0.70833	0		b463a9cb
+between_44	0.005	all	10000	all	all	seconds	leaning	24	3.7167	0.15944		3.45	0.70833	0		b463a9cb
+between_44	0.005	all	10000	all	all	r2	own - together	24	-0.015702	0.0067109	0			0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	either - together	24	-0.0011042	0.0026559	0			0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	leaning - together	24	-0.00012995	0.00059448	-0.002			0		b463a9cb 0474563e
+between_44	0.005	all	10000	all	all	r2	own - leaning	24	-0.015572	0.0065687				0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	best - own	24	0.03957	0.0072484				0		0474563e b463a9cb
+between_44	0.005	all	10000	all	all	r2	best - leaning	24	0.023998	0.0050406				0		0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	r2	together	20	0.11585	0.027843		3.5	1	4	4 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	slope	together	20	1.1026	0.16814		3.5	1	4	4 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	seconds	together	20	3.83	0.19441		3.5	1	4	4 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	r2	own	18	0.061664	0.017954		3.7	1	6	6 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	slope	own	18	0.62002	0.064869		3.7	1	6	6 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	seconds	own	18	3.8389	0.16111		3.7	1	6	6 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	r2	either	21	0.10601	0.026626		3.5	1	3	3 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	slope	either	21	1.0134	0.17096		3.5	1	3	3 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	seconds	either	21	3.7	0.17715		3.5	1	3	3 not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	r2	leaning	17	0.098981	0.029014		3.4	1	7	7 not converged	b463a9cb
+between_44	0.005	all	10000	all	converged	slope	leaning	17	1.0707	0.20841		3.4	1	7	7 not converged	b463a9cb
+between_44	0.005	all	10000	all	converged	seconds	leaning	17	3.7176	0.22348		3.4	1	7	7 not converged	b463a9cb
+between_44	0.005	all	10000	all	converged	r2	own - together	15	-0.0071815	0.0083194				9	5 own: not converged; 3 together: not converged; 1 own: not converged and together: not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	r2	either - together	19	-0.00089987	0.00337				5	1 either: not converged; 2 together: not converged; 2 either: not converged and together: not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	r2	leaning - together	15	0.00030548	0.00046936				9	5 leaning: not converged; 2 leaning: not converged and together: not converged; 2 together: not converged	b463a9cb 0474563e
+between_44	0.005	all	10000	all	converged	r2	own - leaning	13	-0.0019979	0.0061094				11	2 own: not converged and leaning: not converged; 5 leaning: not converged; 4 own: not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	r2	best - own	18	0.03911	0.0090271				6	6 own: not converged	0474563e b463a9cb
+between_44	0.005	all	10000	all	converged	r2	best - leaning	17	0.020029	0.005248				7	7 leaning: not converged	0474563e b463a9cb
+larger_11	0.05	all	10000	all	all	r2	best	12	0.60686	0.038188		6.55	1	0		b463a9cb
+larger_11	0.05	all	10000	all	all	slope	best	12	0.96398	0.019959		6.55	1	0		b463a9cb
+larger_11	0.05	all	10000	all	all	seconds	best	12	6.5333	0.37403		6.55	1	0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	together	12	0.60358	0.038838		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	slope	together	12	0.96063	0.019595		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	seconds	together	12	9.0583	0.82952		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	own	12	0.60203	0.038735		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	slope	own	12	0.95843	0.019352		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	seconds	own	12	9.1667	0.84623		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	either	12	0.60369	0.038572		8.4	1	0		b463a9cb
+larger_11	0.05	all	10000	all	all	slope	either	12	0.96173	0.019416		8.4	1	0		b463a9cb
+larger_11	0.05	all	10000	all	all	seconds	either	12	9.025	0.81074		8.4	1	0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	leaning	12	0.60409	0.03884		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	slope	leaning	12	0.96139	0.019897		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	seconds	leaning	12	9.1167	0.85279		8.45	0.91667	0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	own - together	12	-0.0015542	0.00055521	-0.001			0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	either - together	12	0.00010667	0.00064083				0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	leaning - together	12	0.00051167	0.00020179	0			0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	own - leaning	12	-0.0020658	0.00048742				0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	best - own	12	0.0048308	0.0020363				0		b463a9cb
+larger_11	0.05	all	10000	all	all	r2	best - leaning	12	0.002765	0.0020391				0		b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	together	11	0.61839	0.039329		8	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	slope	together	11	0.96452	0.021036		8	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	seconds	together	11	8.3727	0.51152		8	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	own	11	0.61658	0.039324		7.9	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	slope	own	11	0.96195	0.020847		7.9	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	seconds	own	11	8.4727	0.53054		7.9	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	leaning	11	0.61882	0.03937		7.9	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	slope	leaning	11	0.96501	0.021433		7.9	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	seconds	leaning	11	8.4	0.50632		7.9	1	1	1 not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	own - together	11	-0.0018164	0.00053611				1	1 own: not converged and together: not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	either - together	11	-0.00049636	0.00023754				1	1 together: not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	leaning - together	11	0.00042545	0.00019987				1	1 leaning: not converged and together: not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	own - leaning	11	-0.0022418	0.00049792				1	1 own: not converged and leaning: not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	best - own	11	0.0034264	0.0016152				1	1 own: not converged	b463a9cb
+larger_11	0.05	all	10000	all	converged	r2	best - leaning	11	0.0011845	0.0014114				1	1 leaning: not converged	b463a9cb
+larger_11	0.005	all	10000	all	all	r2	best	12	0.1629	0.040463		4.2	1	0		b463a9cb
+larger_11	0.005	all	10000	all	all	slope	best	12	0.95284	0.10416		4.2	1	0		b463a9cb
+larger_11	0.005	all	10000	all	all	seconds	best	12	4.375	0.12005		4.2	1	0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	together	12	0.14378	0.040342		3.7	0.91667	0		b463a9cb
+larger_11	0.005	all	10000	all	all	slope	together	12	1.0742	0.26956		3.7	0.91667	0		b463a9cb
+larger_11	0.005	all	10000	all	all	seconds	together	12	3.5833	0.11731		3.7	0.91667	0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	own	12	0.12699	0.041869		3.55	0.91667	0		b463a9cb
+larger_11	0.005	all	10000	all	all	slope	own	12	0.62041	0.083207		3.55	0.91667	0		b463a9cb
+larger_11	0.005	all	10000	all	all	seconds	own	12	3.6333	0.11503		3.55	0.91667	0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	either	12	0.14113	0.04116		3.55	1	0		b463a9cb
+larger_11	0.005	all	10000	all	all	slope	either	12	0.9503	0.17843		3.55	1	0		b463a9cb
+larger_11	0.005	all	10000	all	all	seconds	either	12	3.65	0.11514		3.55	1	0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	leaning	12	0.14453	0.040289		3.85	0.83333	0		b463a9cb
+larger_11	0.005	all	10000	all	all	slope	leaning	12	1.0701	0.26755		3.85	0.83333	0		b463a9cb
+larger_11	0.005	all	10000	all	all	seconds	leaning	12	3.6667	0.12812		3.85	0.83333	0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	own - together	12	-0.016795	0.0059738	-0.012			0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	either - together	12	-0.0026562	0.0027876				0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	leaning - together	12	0.00075241	0.00025357	-0.003			0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	own - leaning	12	-0.017548	0.0058503				0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	best - own	12	0.035916	0.0074923				0		b463a9cb
+larger_11	0.005	all	10000	all	all	r2	best - leaning	12	0.018368	0.0070646				0		b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	together	11	0.14605	0.044123		3.7	1	1	1 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	slope	together	11	1.1284	0.28926		3.7	1	1	1 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	seconds	together	11	3.6091	0.12538		3.7	1	1	1 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	own	11	0.117	0.044543		3.5	1	1	1 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	slope	own	11	0.58553	0.082754		3.5	1	1	1 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	seconds	own	11	3.6273	0.12584		3.5	1	1	1 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	leaning	10	0.14551	0.045965		3.85	1	2	2 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	slope	leaning	10	1.0815	0.32388		3.85	1	2	2 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	seconds	leaning	10	3.69	0.14488		3.85	1	2	2 not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	own - together	10	-0.018296	0.0071153				2	1 own: not converged; 1 together: not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	either - together	11	-0.0031749	0.0030003				1	1 together: not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	leaning - together	9	0.00058288	0.00027648				3	2 leaning: not converged; 1 together: not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	own - leaning	10	-0.01775	0.0070575				2	1 own: not converged and leaning: not converged; 1 leaning: not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	best - own	11	0.033776	0.0078654				1	1 own: not converged	b463a9cb
+larger_11	0.005	all	10000	all	converged	r2	best - leaning	10	0.011499	0.0064032				2	2 leaning: not converged	b463a9cb
+larger_176	0.05	all	10000	all	all	r2	best	12	0.60864	0.036849		6.35	1	0		b463a9cb
+larger_176	0.05	all	10000	all	all	slope	best	12	0.96629	0.019666		6.35	1	0		b463a9cb
+larger_176	0.05	all	10000	all	all	seconds	best	12	6.5417	0.46652		6.35	1	0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	together	12	0.60531	0.037468		8.05	1	0		b463a9cb
+larger_176	0.05	all	10000	all	all	slope	together	12	0.96254	0.019511		8.05	1	0		b463a9cb
+larger_176	0.05	all	10000	all	all	seconds	together	12	9.0333	0.94943		8.05	1	0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	own	12	0.60527	0.037963		8.45	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	slope	own	12	0.95614	0.020017		8.45	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	seconds	own	12	9.2917	1.0022		8.45	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	either	12	0.60584	0.03733		8.25	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	slope	either	12	0.96262	0.019211		8.25	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	seconds	either	12	9.0583	0.93537		8.25	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	leaning	12	0.6054	0.037467		8.45	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	slope	leaning	12	0.96097	0.019144		8.45	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	seconds	leaning	12	9.2083	0.99548		8.45	0.91667	0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	own - together	12	-3.75e-05	0.0018826	0			0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	either - together	12	0.00053	0.00052784				0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	leaning - together	12	8.9167e-05	0.0003819	0.001			0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	own - leaning	12	-0.00012667	0.0018349				0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	best - own	12	0.0033658	0.0022347				0		b463a9cb
+larger_176	0.05	all	10000	all	all	r2	best - leaning	12	0.0032392	0.0016389				0		b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	own	11	0.62076	0.037972		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	slope	own	11	0.96012	0.02149		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	seconds	own	11	8.4818	0.64664		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	either	11	0.62107	0.037334		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	slope	either	11	0.96634	0.020646		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	seconds	either	11	8.2818	0.57125		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	leaning	11	0.61627	0.039277		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	slope	leaning	11	0.96163	0.020959		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	seconds	leaning	11	8.9091	1.0401		7.5	1	1	1 not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	own - together	11	0.00013636	0.0020535				1	1 own: not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	either - together	11	0.00045364	0.00057214				1	1 either: not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	leaning - together	11	0.00012182	0.00041682				1	1 leaning: not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	own - leaning	10	0.001527	0.0015465				2	1 leaning: not converged; 1 own: not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	best - own	11	0.0019482	0.0018924				1	1 own: not converged	b463a9cb
+larger_176	0.05	all	10000	all	converged	r2	best - leaning	11	0.0035455	0.0017636				1	1 leaning: not converged	b463a9cb
+larger_176	0.005	all	10000	all	all	r2	best	12	0.15991	0.039887		4.4	1	0		b463a9cb
+larger_176	0.005	all	10000	all	all	slope	best	12	0.96034	0.10552		4.4	1	0		b463a9cb
+larger_176	0.005	all	10000	all	all	seconds	best	12	4.4333	0.079137		4.4	1	0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	together	12	0.14103	0.04025		3.5	0.83333	0		b463a9cb
+larger_176	0.005	all	10000	all	all	slope	together	12	1.039	0.24345		3.5	0.83333	0		b463a9cb
+larger_176	0.005	all	10000	all	all	seconds	together	12	3.6667	0.21544		3.5	0.83333	0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	own	12	0.1342	0.041115		3.65	0.83333	0		b463a9cb
+larger_176	0.005	all	10000	all	all	slope	own	12	0.72824	0.094025		3.65	0.83333	0		b463a9cb
+larger_176	0.005	all	10000	all	all	seconds	own	12	3.6333	0.10249		3.65	0.83333	0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	either	12	0.13971	0.040243		3.55	0.75	0		b463a9cb
+larger_176	0.005	all	10000	all	all	slope	either	12	1.0409	0.23346		3.55	0.75	0		b463a9cb
+larger_176	0.005	all	10000	all	all	seconds	either	12	3.6583	0.10763		3.55	0.75	0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	leaning	12	0.14071	0.040324		3.9	0.91667	0		b463a9cb
+larger_176	0.005	all	10000	all	all	slope	leaning	12	1.016	0.22345		3.9	0.91667	0		b463a9cb
+larger_176	0.005	all	10000	all	all	seconds	leaning	12	3.8667	0.1378		3.9	0.91667	0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	own - together	12	-0.006829	0.0068336	-0.012			0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	either - together	12	-0.0013156	0.00080949				0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	leaning - together	12	-0.00032155	0.00042197	-0.002			0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	own - leaning	12	-0.0065074	0.0066795				0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	best - own	12	0.025715	0.0066658				0		b463a9cb
+larger_176	0.005	all	10000	all	all	r2	best - leaning	12	0.019208	0.0068892				0		b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	together	10	0.11247	0.041811		3.45	1	2	2 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	slope	together	10	1.0441	0.29404		3.45	1	2	2 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	seconds	together	10	3.7	0.25949		3.45	1	2	2 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	own	10	0.13774	0.047399		3.65	1	2	2 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	slope	own	10	0.70547	0.11234		3.65	1	2	2 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	seconds	own	10	3.67	0.10858		3.65	1	2	2 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	either	9	0.116	0.046602		3.6	1	3	3 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	slope	either	9	0.97917	0.30577		3.6	1	3	3 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	seconds	either	9	3.7	0.14044		3.6	1	3	3 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	leaning	11	0.14289	0.044108		3.9	1	1	1 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	slope	leaning	11	1.0652	0.23877		3.9	1	1	1 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	seconds	leaning	11	3.8091	0.13715		3.9	1	1	1 not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	own - together	9	-0.003041	0.0077306				3	1 own: not converged and together: not converged; 1 own: not converged; 1 together: not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	either - together	9	-0.00039763	0.00040447				3	2 either: not converged and together: not converged; 1 either: not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	leaning - together	9	-0.00025096	0.00048503				3	2 together: not converged; 1 leaning: not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	own - leaning	9	-0.0031327	0.0074624				3	2 own: not converged; 1 leaning: not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	best - own	10	0.020868	0.0069328				2	2 own: not converged	b463a9cb
+larger_176	0.005	all	10000	all	converged	r2	best - leaning	11	0.018116	0.0074515				1	1 leaning: not converged	b463a9cb
+larger_44	0.05	all	10000	all	all	r2	best	12	0.60469	0.03839		6.2	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	slope	best	12	0.9639	0.02026		6.2	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	seconds	best	12	6.4	0.41028		6.2	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	together	12	0.60191	0.038902		8.35	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	slope	together	12	0.96052	0.019973		8.35	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	seconds	together	12	9.0167	0.96624		8.35	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	own	12	0.60104	0.039165		8.4	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	slope	own	12	0.95719	0.019945		8.4	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	seconds	own	12	9.0583	0.93058		8.4	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	either	12	0.60236	0.038851		8.35	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	slope	either	12	0.96072	0.019985		8.35	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	seconds	either	12	9.025	0.92974		8.35	1	0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	leaning	12	0.60161	0.039079		8.25	0.91667	0		b463a9cb
+larger_44	0.05	all	10000	all	all	slope	leaning	12	0.96081	0.020058		8.25	0.91667	0		b463a9cb
+larger_44	0.05	all	10000	all	all	seconds	leaning	12	8.9833	0.96191		8.25	0.91667	0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	own - together	12	-0.00087167	0.0009636	-0.001			0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	either - together	12	0.00044917	0.00037239				0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	leaning - together	12	-0.00029667	0.00031902	0			0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	own - leaning	12	-0.000575	0.0010081				0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	best - own	12	0.0036542	0.0017781				0		b463a9cb
+larger_44	0.05	all	10000	all	all	r2	best - leaning	12	0.0030792	0.0018707				0		b463a9cb
+larger_44	0.05	all	10000	all	converged	r2	leaning	11	0.61628	0.039678		7.6	1	1	1 not converged	b463a9cb
+larger_44	0.05	all	10000	all	converged	slope	leaning	11	0.96419	0.021658		7.6	1	1	1 not converged	b463a9cb
+larger_44	0.05	all	10000	all	converged	seconds	leaning	11	8.1727	0.5673		7.6	1	1	1 not converged	b463a9cb
+larger_44	0.05	all	10000	all	converged	r2	leaning - together	11	-0.00026	0.00034716				1	1 leaning: not converged	b463a9cb
+larger_44	0.05	all	10000	all	converged	r2	own - leaning	11	-0.00095909	0.0010211				1	1 leaning: not converged	b463a9cb
+larger_44	0.05	all	10000	all	converged	r2	best - leaning	11	0.0015809	0.0012272				1	1 leaning: not converged	b463a9cb
+larger_44	0.005	all	10000	all	all	r2	best	12	0.16195	0.040414		4.35	1	0		b463a9cb
+larger_44	0.005	all	10000	all	all	slope	best	12	0.94992	0.10454		4.35	1	0		b463a9cb
+larger_44	0.005	all	10000	all	all	seconds	best	12	4.4917	0.12819		4.35	1	0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	together	12	0.14307	0.040215		3.6	0.83333	0		b463a9cb
+larger_44	0.005	all	10000	all	all	slope	together	12	1.024	0.23612		3.6	0.83333	0		b463a9cb
+larger_44	0.005	all	10000	all	all	seconds	together	12	3.775	0.26202		3.6	0.83333	0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	own	12	0.12944	0.041217		3.5	0.83333	0		b463a9cb
+larger_44	0.005	all	10000	all	all	slope	own	12	0.73821	0.11284		3.5	0.83333	0		b463a9cb
+larger_44	0.005	all	10000	all	all	seconds	own	12	3.6167	0.13808		3.5	0.83333	0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	either	12	0.14334	0.040424		3.6	0.91667	0		b463a9cb
+larger_44	0.005	all	10000	all	all	slope	either	12	1.0322	0.25173		3.6	0.91667	0		b463a9cb
+larger_44	0.005	all	10000	all	all	seconds	either	12	3.675	0.12621		3.6	0.91667	0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	leaning	12	0.14296	0.040109		3.55	1	0		b463a9cb
+larger_44	0.005	all	10000	all	all	slope	leaning	12	1.0803	0.28318		3.55	1	0		b463a9cb
+larger_44	0.005	all	10000	all	all	seconds	leaning	12	3.5667	0.13999		3.55	1	0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	own - together	12	-0.013634	0.0047711	-0.018			0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	either - together	12	0.00026447	0.00067347				0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	leaning - together	12	-0.00011065	0.00084704	-0.003			0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	own - leaning	12	-0.013524	0.004712				0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	best - own	12	0.032513	0.0058878				0		b463a9cb
+larger_44	0.005	all	10000	all	all	r2	best - leaning	12	0.018989	0.0070702				0		b463a9cb
+larger_44	0.005	all	10000	all	converged	r2	together	10	0.11306	0.041415		3.6	1	2	2 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	slope	together	10	1.0114	0.28563		3.6	1	2	2 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	seconds	together	10	3.78	0.31721		3.6	1	2	2 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	r2	own	10	0.14094	0.048583		3.5	1	2	2 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	slope	own	10	0.78375	0.13132		3.5	1	2	2 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	seconds	own	10	3.66	0.16275		3.5	1	2	2 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	r2	either	11	0.13603	0.043553		3.6	1	1	1 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	slope	either	11	1.0498	0.27508		3.6	1	1	1 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	seconds	either	11	3.6818	0.13805		3.6	1	1	1 not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	r2	own - together	8	-0.011722	0.004693				4	2 together: not converged; 2 own: not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	r2	either - together	9	-0.0004696	0.00048807				3	2 together: not converged; 1 either: not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	r2	leaning - together	10	-0.00048978	0.00097799				2	2 together: not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	r2	own - leaning	10	-0.010192	0.0033756				2	2 own: not converged	b463a9cb
+larger_44	0.005	all	10000	all	converged	r2	best - own	10	0.033523	0.0069997				2	2 own: not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	r2	together	16	0.64128	0.039966		4	1	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	slope	together	16	1.0007	0.012408		4	1	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	seconds	together	16	4.475	0.32333		4	1	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	r2	own	16	0.66928	0.036663		5.7	0.9375	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	slope	own	16	0.99242	0.01118		5.7	0.9375	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	seconds	own	16	6.3438	0.36343		5.7	0.9375	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	r2	either	16	0.66938	0.036651		5.95	0.875	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	slope	either	16	0.99396	0.011235		5.95	0.875	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	seconds	either	16	6.3188	0.33519		5.95	0.875	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	r2	leaning	16	0.66925	0.036472		6	0.9375	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	slope	leaning	16	0.99365	0.010477		6	0.9375	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	seconds	leaning	16	6.3625	0.33836		6	0.9375	0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	r2	own - together	16	0.028001	0.0060234	.05			0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	r2	either - together	16	0.028102	0.0060538	.05			0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	r2	leaning - together	16	0.027968	0.0056217	.05			0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	all	r2	own - leaning	16	3.25e-05	0.0012627				0		b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	r2	own	15	0.67494	0.038724		5.8	1	1	1 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	slope	own	15	0.99579	0.011394		5.8	1	1	1 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	seconds	own	15	6.3933	0.38489		5.8	1	1	1 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	r2	either	14	0.6783	0.041444		5.9	1	2	2 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	slope	either	14	0.9881	0.0077351		5.9	1	2	2 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	seconds	either	14	6.35	0.38399		5.9	1	2	2 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	r2	leaning	15	0.67669	0.038169		5.8	1	1	1 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	slope	leaning	15	0.99275	0.011159		5.8	1	1	1 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	seconds	leaning	15	6.2733	0.34894		5.8	1	1	1 not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	r2	own - together	15	0.029811	0.0061415				1	1 own: not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	r2	either - together	14	0.026831	0.005859				2	2 either: not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	r2	leaning - together	15	0.029005	0.0059067				1	1 leaning: not converged	b463a9cb
+share_quantitative_176	0.05	all	10000	all	converged	r2	own - leaning	14	0.0012643	0.00095462				2	1 own: not converged; 1 leaning: not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	r2	together	32	0.58696	0.020652		4.95	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	slope	together	32	1.0153	0.015468		4.95	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	seconds	together	32	5.1469	0.35273		4.95	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	r2	own	32	0.63713	0.019058		5.65	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	slope	own	32	1.0023	0.014164		5.65	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	seconds	own	32	6.1344	0.34265		5.65	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	r2	either	32	0.63642	0.019086		5.7	0.9375	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	slope	either	32	1.002	0.014069		5.7	0.9375	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	seconds	either	32	6.2188	0.37742		5.7	0.9375	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	r2	leaning	32	0.6366	0.018969		6.05	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	slope	leaning	32	1.0023	0.01467		6.05	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	seconds	leaning	32	6.425	0.37016		6.05	0.96875	0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	r2	own - together	32	0.050172	0.0051585				0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	r2	either - together	32	0.049457	0.0051252				0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	r2	leaning - together	32	0.049643	0.0046972	.055			0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	all	r2	own - leaning	32	0.00052844	0.0013253				0		b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	r2	together	31	0.58784	0.02131		4.9	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	slope	together	31	1.0156	0.015972		4.9	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	seconds	together	31	5.1484	0.36429		4.9	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	r2	own	31	0.6396	0.019517		5.7	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	slope	own	31	0.9972	0.013655		5.7	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	seconds	own	31	6.1548	0.35326		5.7	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	r2	either	30	0.64704	0.017602		5.7	1	2	2 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	slope	either	30	1.0064	0.014562		5.7	1	2	2 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	seconds	either	30	6.26	0.40139		5.7	1	2	2 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	r2	leaning	31	0.64558	0.017258		5.8	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	slope	leaning	31	1.0015	0.01513		5.8	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	seconds	leaning	31	6.4258	0.3823		5.8	1	1	1 not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	r2	own - together	30	0.050368	0.0054317				2	1 own: not converged; 1 together: not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	r2	either - together	29	0.049748	0.0054149				3	2 either: not converged; 1 together: not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	r2	leaning - together	30	0.049954	0.0049313				2	1 leaning: not converged; 1 together: not converged	b463a9cb
+sv_10_often_176	0.05	all	10000	all	converged	r2	own - leaning	30	0.0010773	0.0012546				2	1 own: not converged; 1 leaning: not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	best	16	0.59493	0.028879		6.2	1	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	slope	best	16	1.0196	0.02106		6.2	1	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	seconds	best	16	7.3312	0.85062		6.2	1	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	together	16	0.59291	0.028723		7.8	0.875	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	slope	together	16	1.0383	0.026115		7.8	0.875	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	seconds	together	16	9.0687	0.92366		7.8	0.875	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	own	16	0.59038	0.029087		8.1	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	slope	own	16	1.0315	0.024565		8.1	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	seconds	own	16	9.375	0.89715		8.1	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	either	16	0.59271	0.028775		7.7	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	slope	either	16	1.0386	0.026129		7.7	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	seconds	either	16	9.2063	0.93182		7.7	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	leaning	16	0.593	0.028649		7.6	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	slope	leaning	16	1.0382	0.02632		7.6	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	seconds	leaning	16	8.6687	0.72213		7.6	0.9375	0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	own - together	16	-0.002525	0.00065016	-.002			0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	either - together	16	-0.0002	0.0002488	0			0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	leaning - together	16	9.4375e-05	0.000278	0			0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	own - leaning	16	-0.0026194	0.00072877				0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	best - own	16	0.0045481	0.001285				0		b463a9cb
+sv_1_176	0.05	all	10000	all	all	r2	best - leaning	16	0.0019287	0.0010999				0		b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	together	14	0.60613	0.030406		7.7	1	2	2 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	slope	together	14	1.0097	0.015854		7.7	1	2	2 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	seconds	together	14	8.6929	0.97245		7.7	1	2	2 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	own	15	0.60725	0.02533		8	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	slope	own	15	1.0367	0.025654		8	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	seconds	own	15	9.34	0.95836		8	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	either	15	0.60378	0.028394		7.3	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	slope	either	15	1.0441	0.027299		7.3	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	seconds	either	15	9.2533	0.99489		7.3	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	leaning	15	0.59097	0.030551		7.8	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	slope	leaning	15	1.0325	0.027463		7.8	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	seconds	leaning	15	8.8067	0.75778		7.8	1	1	1 not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	own - together	13	-0.0023023	0.0007765				3	2 together: not converged; 1 own: not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	either - together	13	-5.7692e-05	0.00028581				3	1 either: not converged; 2 together: not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	leaning - together	13	-2.3077e-06	0.00024067				3	2 together: not converged; 1 leaning: not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	own - leaning	14	-0.002635	0.00083071				2	1 leaning: not converged; 1 own: not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	best - own	15	0.0046453	0.0013698				1	1 own: not converged	b463a9cb
+sv_1_176	0.05	all	10000	all	converged	r2	best - leaning	15	0.001468	0.0010677				1	1 leaning: not converged	b463a9cb
