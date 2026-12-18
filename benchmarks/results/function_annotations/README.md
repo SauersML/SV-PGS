@@ -1,7 +1,7 @@
 # How much could it help a score to know what each variant does to the genome?
 
 <!-- version -->
-*Made with ee1f0360 (2026-12-16), the newest of 5 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with a3d97b7a (2026-12-17), the newest of 5 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 **Question.** `sv-pgs annotate` says for each SNV, indel and SV which genes, conserved bases and regulatory elements it changes. If the effects on a
