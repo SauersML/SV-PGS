@@ -406,8 +406,8 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
     return {name: [float(f"{value:.5g}") for value in (*np.quantile(over, (0.05, 0.5, 0.95), method="weibull"), over.mean(), float(np.squeeze(truth[name])))] for name, over in draws.items() if np.all(np.isfinite(over))}
 
 
-def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None) -> dict[str, object]:
-    """One fit of the package. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. With the true
+def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED) -> dict[str, object]:
+    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. With the true
     ``effects`` of a measured trait, also what the report on types of variants makes of the fit (``reported``)."""
     from all_of_us.effects import variant_effects
     from sv_pgs.artifact import predict, save_model
@@ -442,7 +442,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
                 store=store, store_columns=np.arange(everybody), covariates=people.covariates, covariate_names=names, covariate_columns=np.ones((1, len(names)), dtype=bool),
                 targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
                 trait_types=(TraitType.BINARY if np.unique(outcome).size == 2 else TraitType.QUANTITATIVE,), research_ids=tuple(f"p{person}" for person in range(everybody)),
-                log_variance_offset=None, budget=budget, work_dir=root / "work", seed=SEED,
+                log_variance_offset=None, budget=budget, work_dir=root / "work", seed=seed,
             ))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
@@ -528,7 +528,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
         raise ValueError(f"a measured trait's fit can't be given the true relation ({', '.join(refused)}); its exact posterior is best")
     people = region(folder, seed, train, heritability)
     design = Design.of(people)
-    about = {"region": folder.name, "seed": seed, "heritability": heritability, "train": train, "cases": cases, "records": people.genotypes.shape[0], "svs": int(np.sum(people.records["kind"] >= SVS))}
+    about = {"region": folder.name, "seed": seed, "heritability": heritability, "train": train, "cases": cases, "fit_seed": job["fit_seed"], "records": people.genotypes.shape[0], "svs": int(np.sum(people.records["kind"] >= SVS))}
     held = np.arange(people.group.size) >= people.training
     if keep is not None:
         np.savez_compressed(keep / f"{folder.name}_{job['name']}_records.npz", **{name: people.records[name] for name in ("place", "kind", "sv_length", "frequency", "harm", "in_exon")}, **{f"effect_{name}": values for name, values in people.effects.items()})
@@ -553,7 +553,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             try:
                 if method in ("svpgs", "without_svs", "given", "given_without_svs", "given_no_frequency"):
                     given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
-                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name])
+                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"])
                     per_record = found.pop("effects")
                     effects, line = per_record["mean"], line | found
                 elif method in ("best", "best_without_svs", "best_no_frequency"):
@@ -625,7 +625,7 @@ def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, st
 def fit(arguments: argparse.Namespace) -> None:
     from benchmarks.prior_study.arms import provenance
 
-    job = PLANS[arguments.plan] | {"name": arguments.plan} | ({"traits": arguments.traits} if arguments.traits else {}) | ({"methods": arguments.methods} if arguments.methods else {})
+    job = PLANS[arguments.plan] | {"name": arguments.plan, "fit_seed": arguments.fit_seed} | ({"traits": arguments.traits} if arguments.traits else {}) | ({"methods": arguments.methods} if arguments.methods else {})
     if arguments.region:
         strength, _, seed = arguments.region.partition("_")
         others = sorted(folder for folder in arguments.genomes.glob(f"{strength}_*") if folder.name != arguments.region and (folder / "sites.npz").exists())
@@ -637,7 +637,7 @@ def fit(arguments: argparse.Namespace) -> None:
     for worker in range(arguments.workers):
         free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
     environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
-    again = ["--genomes", str(arguments.genomes), "--plan", arguments.plan, *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--traits", *arguments.traits] if arguments.traits else []),
+    again = ["--genomes", str(arguments.genomes), "--plan", arguments.plan, "--fit-seed", str(arguments.fit_seed), *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--traits", *arguments.traits] if arguments.traits else []),
              *(["--methods", *arguments.methods] if arguments.methods else []), *(["--done", *map(str, arguments.done)] if arguments.done else [])]
 
     def one(name: str) -> None:
@@ -917,6 +917,7 @@ def main() -> None:
     command.add_argument("--traits", nargs="+", help="instead of the plan's")
     command.add_argument("--methods", nargs="+", help="instead of the plan's")
     command.add_argument("--region", help="fit this one here and print its lines")
+    command.add_argument("--fit-seed", type=int, default=SEED, help="the package's random numbers, not the trait's: how far two fits of the same trait are apart. Each has an --out, --done and --keep of its own")
     command.add_argument("--workers", type=int, default=1)
     command.add_argument("--threads", type=int, default=2)
     command.add_argument("--keep", type=Path, help="an existing folder for each fit's effects and log")
