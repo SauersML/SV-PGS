@@ -6,7 +6,6 @@ import os
 import pickle
 import time
 from contextlib import ExitStack, contextmanager
-from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -51,7 +50,8 @@ def _watched(held: dict):
     with ExitStack() as watching:
         watching.enter_context(kept(full_data_fit, "_mode_mixture", averaged, one_solution))
         watching.enter_context(kept(stage2_wiring, "scoring_models", lambda _given, result, _seconds: held.update(scoring=result)))
-        if find_spec("sv_pgs.learned_fit") is not None:
+        # Asked of the fit: where another version is installed too, Python finds there what this one doesn't have.
+        if hasattr(stage2_wiring, "fit_from_samples"):
             from sv_pgs import law_learning, learned_fit
 
             watching.enter_context(kept(law_learning, "learn", lambda _given, result, _seconds: held.update(learned=result)))
