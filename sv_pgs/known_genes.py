@@ -40,6 +40,8 @@ SOURCES = ("genes", "tolerance", "elements", "sequence")
 """The public tables (``function_annotations.TABLES``) that the package's is made from."""
 # Human autosomes, chr1 to chr22, and chrX: a store has no others.
 CHROMOSOMES = (*(f"chr{number}" for number in range(1, 23)), "chrX")
+_IN_A_BYTE = 4
+"""The bases that stand in one byte of the table: it has 8 bits, and 2 of them tell the 4 letters apart."""
 _COPY_NUMBER, _SNV = (VARIANT_CLASSES.index(kind) for kind in (VariantClass.COPY_NUMBER, VariantClass.SNV))
 
 
@@ -57,7 +59,7 @@ def coding_parts(genes: Sequence[Transcript]) -> I64Array:
 
 
 class CodingBases:
-    """The forward strand's bases in ``parts`` of a chromosome, by their places from 0, as ``gene_changes`` asks for them. Four stand in a byte, the first in its lowest bits."""
+    """The forward strand's bases in ``parts`` of a chromosome, by their places from 0, as ``gene_changes`` asks for them. ``_IN_A_BYTE`` of them stand in each byte, the first in its lowest bits."""
 
     def __init__(self, parts: I64Array, packed: U8Array) -> None:
         self.parts, self.packed = parts, packed
@@ -66,19 +68,20 @@ class CodingBases:
     @classmethod
     def of(cls, parts: I64Array, sequence: str) -> CodingBases:
         letters = np.frombuffer("".join(sequence[start:stop] for start, stop in parts.tolist()).encode(), dtype=np.uint8)
+        # 256: every value that a byte can have, so every letter has a place.
         number = np.full(256, len(BASES), dtype=np.uint8)
         number[list(BASES.encode())] = np.arange(len(BASES))
-        codes = np.append(number[letters], np.zeros(-letters.size % 4, dtype=np.uint8))
+        codes = np.append(number[letters], np.zeros(-letters.size % _IN_A_BYTE, dtype=np.uint8))
         if codes.max(initial=0) >= len(BASES):
             raise ValueError(f"the coding sequence has other letters than {BASES}: {sorted({chr(letter) for letter in letters[codes[:letters.size] >= len(BASES)]})}")
-        return cls(parts, (codes.reshape(-1, 4) << np.arange(0, 8, 2, dtype=np.uint8)).sum(axis=1, dtype=np.uint8))
+        return cls(parts, (codes.reshape(-1, _IN_A_BYTE) << 2 * np.arange(_IN_A_BYTE, dtype=np.uint8)).sum(axis=1, dtype=np.uint8))
 
     def __getitem__(self, place: int) -> str:
         part = int(np.searchsorted(self.parts[:, 0], place, side="right")) - 1
         if part < 0 or place >= self.parts[part, 1]:
             raise IndexError(f"no gene codes with the base {place}")
-        at = int(self._before[part]) + place - int(self.parts[part, 0])
-        return BASES[self.packed[at >> 2] >> 2 * (at & 3) & 3]
+        byte, within = divmod(int(self._before[part]) + place - int(self.parts[part, 0]), _IN_A_BYTE)
+        return BASES[(int(self.packed[byte]) >> 2 * within) % len(BASES)]
 
 
 @dataclasses.dataclass(frozen=True)
