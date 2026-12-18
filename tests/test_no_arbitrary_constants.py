@@ -351,7 +351,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('variant_typing.py', 'COMMUNITY_SV_MINIMUM_LENGTH'): ('spec', frozenset({50}), 'community SV definition, >= 50 bp; reporting label and external-record matching only'),
     ('variant_typing.py', '_core_kind_and_length'): ('external-config', frozenset({10.0, 0.1}), 'imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify)'),
     ('effect_law.py', 'SPREAD'): ('derived', frozenset({-4.5, 4.51}), 'the nodes of a log-normal, half a width apart: fewer than one record in 100,000 lies beyond the last, and even points half a deviation apart sum a normal density to all digits'),
-    ('effect_law.py', 'nodes_of'): ('derived', frozenset({1e-12}), 'keeps the logarithms of a chance and of 1 less the chance finite; no data tell so small a chance from 0'),
+    ('effect_law.py', 'by_record'): ('derived', frozenset({1e-12}), 'keeps the logarithms of a chance and of 1 less the chance finite; no data tell so small a chance from 0'),
     ('effect_law.py', 'chance_error'): ('math', frozenset({0.25}), 'the mean of two independent halves has a quarter of the variance of their difference'),
     ('effect_law.py', '_over_widths'): ('derived', frozenset({4, 1e-9}), "the four numbers of TRAIT that stand before the columns'; and 1e-9 keeps the logarithms of the share finite, which with a thousand columns comes so near 0 or 1 once in a million draws"),
     ('effect_law.py', 'factors'): ('definitional', frozenset({0.025, 0.975}), 'the ends of the 95% interval that is reported; no fit reads them'),
