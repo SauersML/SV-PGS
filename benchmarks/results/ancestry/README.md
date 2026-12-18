@@ -50,7 +50,7 @@ At heritability 0.008, closer to a real trait on so short a stretch:
 - **What the mix gives.** Compared with 30,000 Europeans in training, the mixed 30,000 raise SV-PGS' r2 on `sparse_same` by 0.15 (0.05) in mixed Africans and by 0.03 (0.02) in East Asians and cost Europeans nothing that shows. Where effects
   differ, they raise it by 0.23 (0.05) and 0.11 (0.04), and Europeans lose 0.032 (0.008).
 - **One fit of a trait is enough.** 16 of these traits were fitted three times with other random numbers. One fit's r2 scatters by 0.0010 at heritability 0.05 and by 0.0048 at 0.008 (standard deviation), and the mean of two scores is no better than one. With
-  an earlier learning step (885f1225, withdrawn) it was 0.04 and 0.17, on the 13 of these traits that ended twice.
+  an earlier learning step (885f1225, withdrawn) it was 0.04 and 0.17, on the 14 of these traits that ended twice.
 
 ## Older fits: 100,000 people, and yes/no traits
 
