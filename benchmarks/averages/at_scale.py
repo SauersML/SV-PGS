@@ -133,7 +133,7 @@ def main() -> None:
 
     with (
         prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem,
-        patch.multiple(posterior_chains, CHAINS=given.chains, READS_ON=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched),
+        patch.multiple(posterior_chains, CHAINS=given.chains, READS_ON=given.reads, LONGEST=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched),
         patch.object(learned_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)
