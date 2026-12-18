@@ -312,7 +312,7 @@ def test_a_model_part_scores_exactly_the_share_of_the_genetic_score_its_records_
     assert np.array_equal(part.scoring[0].store_rows, whole.store_rows[kept[whole.store_rows]])
     of_part = kept[whole.store_rows]
     np.testing.assert_array_equal(part.scoring[0].posterior_draws.tile(0, of_part.sum()), whole.posterior_draws.tile(0, of_part.size)[of_part])
-    assert {term: values.tolist() for term, values in part.certificate.items()} == {term: [values[1]] for term, values in model.certificate.items()}
+    np.testing.assert_equal({term: values.tolist() for term, values in part.certificate.items()}, {term: [values[1]] for term, values in model.certificate.items()})
     covariates = generator.normal(size=(_SAMPLES, _COVARIATES))
     prediction = predict_models((model, part, rest), DosageStore.open(store_root), np.arange(_SAMPLES), covariates, cpu_budget())
     means = prediction.genetic
