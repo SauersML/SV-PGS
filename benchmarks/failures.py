@@ -321,20 +321,14 @@ def told(error: BaseException) -> str:
 
 def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]]:
     """What the package makes of each trait of ``data``: ``fitted_rows``, or the error that ended the call."""
+    from benchmarks import fitting
     from sv_pgs import fit_model
-    from sv_pgs.config import TraitType
-    from sv_pgs.config import InputError
+    from sv_pgs.config import InputError, TraitType
 
     work_dir.mkdir(exist_ok=True)
-    everyone, traits, width = np.arange(data.targets.shape[0]), len(data.kinds), data.covariates.shape[1]
     started, seconds = time.perf_counter(), None
     try:
-        request = fit_model.FitRequest(
-            store=store, store_columns=everyone, covariates=data.covariates, covariate_names=tuple(f"c{index}" for index in range(width)),
-            covariate_columns=np.ones((traits, width), dtype=bool), targets=np.where(data.training, data.targets, np.nan), training=data.training,
-            model_names=tuple(f"trait{index}" for index in range(traits)), trait_types=tuple(TraitType(kind) for kind in data.kinds),
-            research_ids=tuple(f"p{person}" for person in everyone), log_variance_offset=None, budget=budget, work_dir=work_dir, seed=3,
-        )
+        request = fitting.request(store, data.covariates, data.targets, data.training, trait_types=tuple(map(TraitType, data.kinds)), budget=budget, work_dir=work_dir, seed=3)
         if data.memory is None and (needed := fit_model.needed_memory(request)) is not None:
             request = replace(request, budget=replace(budget, host_bytes=needed))
         model = fit_model.fit(request)

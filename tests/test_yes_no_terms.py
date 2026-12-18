@@ -7,14 +7,15 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import host_kernels, piece_chains, yes_no_terms
+from sv_pgs import host_kernels, piece_chains, visits, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import SUMS, Law, PieceChains, _Laws, chains_of, laid, shared_by_chains
+from sv_pgs.piece_chains import PieceChains, chains_of
 from sv_pgs.piece_sweeps import Pieces, entering
+from sv_pgs.visits import SUMS, Law, Laws, laid, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
 from tests.test_piece_chains import in_one_read, read
 from tests.test_piece_sweeps import Source
@@ -132,7 +133,7 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
     terms = np.stack([cases, 1.0 / root, chance]).astype(np.float32)
     weights, variances = np.array([0.9, 0.06, 0.03, 0.01]), np.array([1e-7, 1e-3, 0.1, 4.0])
     law = Law(np.log(weights)[None], np.log(variances)[None], np.zeros(members))
-    laws = _Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
+    laws = Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
     products, squares = np.repeat((cases * root)[:, None], sizes.size, axis=1).astype(np.float32), np.tile(square, (sizes.size, 1))
     (_chains, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
     nodes, points = own.close.shape[3], own.line.size
@@ -145,7 +146,7 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
             curve, (unit, _per, peak) = own.curve[0, :, j] * np.array([less, less, 1.0, less * less]), own.units[0, :, j] / less
             for shift in (0.0, 0.4 * peak, -2.0, 3.0):
                 tight, centre, narrow, wide, lines, powers = (np.empty(max(nodes, points), dtype=np.float32) for _ in range(6))
-                of_narrow, of_wide, first, last, mean, spread, _steep = piece_chains._weigh_own(
+                of_narrow, of_wide, first, last, mean, spread, _steep = visits._weigh_own(
                     line, own.mass[here], own.whole[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, lines, powers,
                     np.empty(points, dtype=np.int32),
                 )
@@ -170,7 +171,7 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
     members, root, owner = square.size, np.sqrt(square), np.repeat(np.arange(3), 2)
     terms = np.stack([cases, 1.0 / root, chance]).astype(np.float32)
     law = Law(np.log([[0.9, 0.06, 0.04]]), np.log([[1e-7, 0.1, 4.0]]), np.zeros(members), rates=np.array([[0.0, 1.0, 1.0]]), stretches=np.array([[1.0, 1.0, 1.0]]))
-    laws = _Laws(*laid([law] * 3, 1), np.zeros((3, members), dtype=np.int64), np.zeros((3, members)), np.ones((3, members)))
+    laws = Laws(*laid([law] * 3, 1), np.zeros((3, members), dtype=np.int64), np.zeros((3, members)), np.ones((3, members)))
     products, squares = np.repeat((cases * root)[:, None], owner.size, axis=1).astype(np.float32), np.tile(square, (owner.size, 1))
     near = np.zeros((owner.size, members), dtype=np.float32)
     far = near.copy()
@@ -178,7 +179,7 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
 
     def lots(effect: np.ndarray, room: int) -> tuple[list, int]:
         broker = MemoryBroker({HOST: room})
-        monkeypatch.setattr(piece_chains, "current_broker", lambda: broker)
+        monkeypatch.setattr(visits, "current_broker", lambda: broker)
         return list(shared_by_chains({0: terms, 2: terms}, squares, laws, owner, np.zeros(owner.size), products, np.arange(members), np.ones(members), effect)), broker.peaks[HOST]
 
     ((_chains, close),), _peak = lots(near, 1 << 40)
@@ -232,7 +233,7 @@ def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> 
 
     def ran(room: int) -> tuple[np.ndarray, np.ndarray, int]:
         broker = MemoryBroker({HOST: room})
-        monkeypatch.setattr(piece_chains, "current_broker", lambda: broker)
+        monkeypatch.setattr(visits, "current_broker", lambda: broker)
         chains = begun([0, 1], Source())
         for _turn in range(3):
             read(chains, problem, np.ones(2 * count))

@@ -3,7 +3,7 @@
 # tested_on, which are scenario, method and scored in fits.tsv.
 data = "made-up traits on public 1000 Genomes haplotypes, and public tables of the human genome"
 cores = 16
-memory_gb = 8
+memory_gb = 28  # for the densities, which take 80 minutes; the other limits take 7.2 GB and 4 to 6 minutes each
 
 [[step]]  # the people and records, and the tables that the annotations and the truth are read from; conservation is the largest file
 commit = "4416905699a0"
@@ -40,4 +40,4 @@ run = 'python -m benchmarks.function_prior limit --cohort $DATA/wide --function 
 
 [[step]]  # the priors in the package's own form
 commit = "a3d97b7ae"
-run = 'python -m benchmarks.function_prior limit --cohort $DATA/wide --function $OUT/function.npz --people 10000 --heritability 0.05 --laws share --priors "density, none" "density, true" "density, annotations" --workers 16 --out $OUT/densities.tsv'
+run = 'python -m benchmarks.function_prior limit --cohort $DATA/wide --function $OUT/function.npz --people 10000 --heritability 0.05 --laws share --priors "density, none" "density, true" "density, annotations" --sweeps 2000 --workers 16 --out $OUT/densities.tsv'

@@ -27,24 +27,32 @@ _FLOAT64_BYTES = np.dtype(np.float64).itemsize
 # Philox4x32-10 (Salmon et al. 2011, Random123's philox.h): the round multipliers, the Weyl key increments and the
 # round count; outputs are 32-bit words.
 _PHILOX_MULTIPLIERS = (0xD2511F53, 0xCD9E8D57)
+# Philox4x32 Weyl key increments (Salmon et al. 2011; Random123 philox.h).
 _PHILOX_WEYL = (0x9E3779B9, 0xBB67AE85)
+# Philox4x32-10: the ten rounds Salmon et al. 2011 recommend (Crush-resistant with margin).
 _PHILOX_ROUNDS = 10
+# Philox4x32 words are 32 bits.
 _WORD_BITS = 32
+# The low 32 bits of a uint64.
 _WORD_MASK = np.uint64(0xFFFFFFFF)
 # A 53-bit uniform from two 32-bit words (genrand_res53, Matsumoto and Nishimura's MT19937 reference): the top 27 bits
 # of the first word and the top 26 of the second, (a 2^26 + b) / 2^53, the full float64 mantissa.
 _HIGH_SHIFT = 5
+# 6, 26: genrand_res53 (Matsumoto and Nishimura, MT19937 reference): (a >> 5) 2^26 + (b >> 6), over 2^53.
 _LOW_SHIFT = 6
 _LOW_BITS = 26
+# The float64 significand is 53 bits.
 _MANTISSA_BITS = 53
 _OPEN_UNIFORM_UPPER = float(np.nextafter(1.0, 0.0))
 
+# How often a range is to hold the truth; no fit reads it.
 LEVEL = 0.9
 """The level of every range."""
 
 MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
 WEIGHT_STREAM = 2
+# The number of the random stream a draw's prior comes from, after those of the members, the components and the weights.
 PRIOR_STREAM = 3
 
 

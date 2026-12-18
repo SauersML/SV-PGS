@@ -63,6 +63,8 @@ FIT_TOLERANCE = 1.0 / 64.0
 # What one person's level nodes may take, in bytes. It bounds which points are tried, so it is part of the model: neither the memory that is
 # free nor the number of threads decides it. Noise that fits its readings needs a few hundred nodes a person (``level_posterior``), a
 # thousandth of that; a point that asks for more is a trial step gone far astray.
+# 64 MiB for one person's level nodes, about a thousand times what a density that fits its readings needs, chosen by hand: refuse a density by what its nodes
+# would add to the likelihood instead.
 NODE_BYTES = 1 << 26
 # The share's average ends on a side where the next weight is below this part of all. Left out, a tail of weight w moves an average
 # by at most sqrt(w) of its posterior standard deviation (Cauchy and Schwarz), here an eighth of one.
@@ -70,6 +72,7 @@ SHARE_TOLERANCE = FIT_TOLERANCE
 _EPSILON = float(np.finfo(np.float64).eps)
 _HALF_PRECISION = _EPSILON**0.5
 _LOG_TWO_PI = float(np.log(2.0 * np.pi))
+# float64 itemsize.
 _FLOAT64_BYTES = 8
 
 
@@ -222,6 +225,7 @@ def _tail_holds(own, edge, side, reach, step, widest, level_variance, bounds, he
     and four for m > 0 (modes at +-sqrt(m) tau), the largest value past the start at max(start, sqrt(m) tau).
     """
     last = np.max(side * own)
+    # 3, 4: moments m = 0, 1, 2; |T|^m N(T; 0, tau^2) has four monotone pieces for m > 0 (two for m = 0).
     start, totals = side * edge, np.full(3, -np.inf)
     while True:
         end = start + reach if start < last else np.inf
@@ -316,6 +320,7 @@ def _certified_step(own, levels, spacings, smooth, near, step, level_variance, l
             along = (reading - level) / near
             total += _log_noise((reading - level) * (reading - level), height * height, heights, rates)
             sine = 2.0 * across / (np.sqrt((1.0 + across) * (1.0 + across) + along * along) + np.sqrt((1.0 - across) * (1.0 - across) + along * along))
+            # 6, 3: moments m = 0, 1, 2; arcsin x >= x + x^3 / 6 for x >= 0, the first two terms of a series without a negative one.
             turn += sine + sine * sine * sine / 6.0  # at most its arc
         growth[node], turns[node] = total, turn
         needed += spacings[node] * density
@@ -340,6 +345,7 @@ def _certified_step(own, levels, spacings, smooth, near, step, level_variance, l
     return certified, needed / certified
 
 
+# The names of the three ways in which a person's sums end.
 _DONE, _PAST_NODES, _NOT_FINITE = range(3)
 
 
@@ -351,6 +357,7 @@ def _person_posterior(
     step, centre, below, above = grid[0, person], grid[1, person], grid[2, person], grid[3, person]
     near, side = grid[4, person], grid[5, person]
     log_prior = -0.5 * (_LOG_TWO_PI + np.log(level_variance))
+    # 3, 0.25: moments m = 0, 1, 2; the relative tolerance split: half to the trapezoid rule, a quarter to each truncated tail.
     log_totals, tail = np.empty(3), np.empty(3)
     if searching or not abs(centre) < smooth:
         # From the likeliest of the prior's mean and the readings: a way from elsewhere could take any number of nodes.
@@ -502,6 +509,8 @@ def level_posterior(
     with the smallest d, which then doubles while that needs fewer. A person who needs more nodes than NODE_BYTES holds ends with
     PastMemoryBudget.
     """
+    # 4, 3, 7: a quarter of the relative tolerance to each truncated tail (budget ln(4 / tolerance)); a person's three summary entries and three sums an
+    # occasion; the seven numbers that a node holds.
     persons, budget, occasion_counts = first.shape[0] - 1, float(np.log(4.0 / relative_tolerance)), np.diff(first)
     widest = float(np.sqrt(2.0 * budget * level_variance))
     if not (level_variance > 0.0 and np.isfinite(widest) and np.all(np.isfinite(residuals))):
@@ -655,6 +664,8 @@ class _Model:
                 step = np.zeros(point.parameters.size)
                 step[free] = scale * (vectors @ (along * inverse))
                 reached = self.at(point.parameters + step, point.posterior.grid)
+                # 0.25, 16: the damping's factor and the part of the promised gain that a step must reach: every step taken rises and the undamped one certifies
+                # the end, so they change the time alone.
                 if reached is not None and reached.value - point.value > 0.25 * promised:
                     break
                 damping = max(16.0 * damping, 1.0 / 16.0)
@@ -727,6 +738,7 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
     others = np.setdiff1d(np.arange(point.parameters.size), (*model.held, place))
     across = point.information[others, place]
     left = point.information[place, place] - 2.0 * share * (1.0 - share) - float(across @ scipy.linalg.pinvh(point.information[np.ix_(others, others)]) @ across)
+    # 3: the standard logistic's variance, pi^2 / 3.
     step = 1.0 / float(np.sqrt(max(left, 0.0) + 3.0 / np.pi**2))
     points = {0: point}
     for side in (1, -1):
@@ -786,6 +798,7 @@ def fit_occasion_model(occasions: Occasions) -> OccasionModelFit:
     Some people (``_some``) are fitted first, about sqrt(n) and then n^(3/4) of the n. They cost next to nothing, and each fit starts
     where the last one ended. That sets only the cost."""
     last: tuple[_Model, F64Array] | None = None
+    # n^(1/2), n^(3/4) and all of the n people one after the other, each n^(1/4) times the one before; the smaller fits set only the cost.
     for share in (0.5, 0.75, 1.0):
         model = _Model(occasions if share == 1.0 else _some(occasions, int(occasions.person_count**share)))
         point = model.fit(model.start(1.0) if last is None else model.carried(*last))

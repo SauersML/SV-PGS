@@ -13,6 +13,7 @@ from sv_pgs.card_shares import Share, alone
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
 
+# A launch's threads: eight warps of 32, as everywhere; no result depends on it.
 _THREADS = 256
 KEPT = "predictor", "chance", "weights", "pull"
 """What ``LogOdds`` has of each person."""

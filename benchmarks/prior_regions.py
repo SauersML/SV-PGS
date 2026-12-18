@@ -32,7 +32,6 @@ import contextlib
 import dataclasses
 import json
 import resource
-import tempfile
 import time
 import traceback
 from collections.abc import Iterator
@@ -42,7 +41,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.stats import norm
 
-from benchmarks import simulate
+from benchmarks import fitting, simulate
 from benchmarks.judge import accuracy, beyond, score_beyond
 from benchmarks.prior_study.arms import (
     density_hyperparameters,
@@ -51,11 +50,8 @@ from benchmarks.prior_study.arms import (
     replaced,
 )
 from sv_pgs import full_data_fit, progress, stage2_wiring
-from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore, StoreRowReader
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
-from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.scale_mixture import (
     MixtureHyperparameters, ScaleMixturePrior, class_log_density, log_normal_hyperparameters, log_scale,
     prior_second_moment, scale_mixture_prior, transfer_hyperparameters,
@@ -173,13 +169,7 @@ class Problem:
     def fitted(self, seed: int, orders: int | None = None) -> stage2_wiring.FittedModels:
         """The package's fit, with whatever stands in for its parts at the time."""
         covariates = np.column_stack([np.ones(self.training.size), self.covariates[self.training]])
-        values = self.values[self.training][:, None]
-        with tempfile.TemporaryDirectory(prefix="prior_regions_", ignore_cleanup_errors=True) as place:
-            return stage2_wiring.fit_models(
-                store=self.store, store_columns=self.training, covariates=covariates, covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool),
-                targets=values, training=np.ones(values.shape, dtype=bool), trait_types=[TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE],
-                log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=seed, draw_count=DRAW_COUNT, mode_orders=orders,
-            )
+        return fitting.inside(self.store, self.training, covariates, self.values[self.training][:, None], seed=seed, mode_orders=orders)
 
 
 class Seen(Exception):

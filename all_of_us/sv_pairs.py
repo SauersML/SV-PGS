@@ -21,6 +21,7 @@ from sv_pgs.variant_typing import sequence_resolved_kind_and_length, trimmed_all
 
 MINIMUM_SIZE_RATIO = 0.5
 MINIMUM_RECIPROCAL_OVERLAP = 0.5
+# GATK-SV re-clustering rule.
 MAXIMUM_BREAKPOINT_DISTANCE = 100
 # (kind in the first source, kind in the second) that may describe one event.
 COMPATIBLE_KINDS = frozenset(
@@ -140,6 +141,7 @@ def candidate_pairs(first: SvSites, second: SvSites) -> SvCandidatePairs:
     )
 
 
+# Chosen by hand, until this replaces it: pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold.
 MINIMUM_PAIRING_Z = 5.0
 """A candidate pair is one event where the Fisher z of its two genotypes' correlation reaches this."""
 # Fisher's z needs n > 3 for its standard error 1 / sqrt(n - 3).
@@ -149,4 +151,5 @@ MINIMUM_CORRELATION_SAMPLES = 4
 def _fisher_z(correlation: float, sample_count: int) -> float:
     # Rounding can put a perfect correlation a hair past 1; |r| = 1 is infinite evidence.
     with np.errstate(divide="ignore"):
+        # Fisher z has standard error 1/sqrt(n - 3), so n > 3.
         return float(np.arctanh(np.clip(correlation, -1.0, 1.0)) * np.sqrt(sample_count - 3))

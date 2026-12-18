@@ -25,6 +25,7 @@ from sv_pgs._typing import I64Array, NDArray, U8Array
 from sv_pgs.compiled import compiled
 
 STORE_FORMAT = "svpgs-store-v1"
+# 254, 255: 8-bit store format; a CRC32C is 4 bytes.
 MAXIMUM_CODE = 254
 MISSING_CODE = 255
 # Minimizes the worst relative read-time regret over request runs of at least one Stage 0 tile,
@@ -35,7 +36,9 @@ ZSTD_LEVEL = 3
 Codec = Literal["raw", "zstd"]
 
 _ZARR_METADATA_FILE = "zarr.json"
+# uint64 maximum as the unwritten-chunk sentinel.
 _UNWRITTEN_CHUNK = np.uint64(2**64 - 1)
+# 16, 4: 8-bit store format; a CRC32C is 4 bytes.
 _SHARD_INDEX_ENTRY_BYTES = 16
 _CRC32C_BYTES = 4
 _ZARR_DATA_TYPES = {
@@ -109,6 +112,7 @@ class CodeArrayLayout:
 
 
 def _code_array_metadata(layout: CodeArrayLayout) -> dict[str, Any]:
+    # 3: Zarr format version 3.
     return {
         "zarr_format": 3,
         "node_type": "array",
@@ -509,6 +513,7 @@ class CodeArray:
 
 
 def _column_metadata(dtype: np.dtype[Any], length: int, attributes: Mapping[str, Any]) -> dict[str, Any]:
+    # 3: Zarr format version 3.
     return {
         "zarr_format": 3,
         "node_type": "array",

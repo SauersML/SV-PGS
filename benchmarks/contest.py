@@ -49,9 +49,10 @@ TOOLS = {"svpgs": "SV-PGS", "ridge": "this repository", "logistic_ridge": "this 
          "gmrm": "GMRM f561d2c4", "bayesr": "GMRM f561d2c4", "gvamp": "gVAMP 44117e98", "prscs": "PRS-CS fbc9ec01", "elastic": "LDAK 7.01", "megaprs": "LDAK 7.01", "megaprs_annotated": "LDAK 7.01"}
 """The program behind each method, at the version that ``r_environment.sh`` or ``rivals_environment.sh`` installs."""
 COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
-           "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size",
+           "processor", "note", "tested", "trait_r2_of_all", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size",
            "true_slope", "in_interval", "open_gain", "best_other", *profile_log.ROW)
-"""Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome. The
+"""Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2_of_all`` the share of the
+outcome's whole variance that the score explains beyond the covariates. The
 variances are those of the genetic value in the test people: what a quantitative fit of SV-PGS expects, and the true one.
 ``cases`` are the training people's. The expected
 ones are against each person's true risk, and ``log_loss_saved`` is what the score takes off the log loss of the covariates
@@ -163,6 +164,8 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
             scores["predictive_mean"] = np.clip(scores["predictive_mean"], np.nextafter(0.0, 1.0), np.nextafter(1.0, 0.0))
         found = compare_commits.evaluate(cohort, trait, scores)
         kind, outcome, genetic, covariates = compare_commits.trait_of(cohort, trait)
+        if kind == "quantitative":  # the contest's ``r2`` (CONTEST.md) has always been a share of the outcome's whole variance
+            found["r2"] = found.pop("trait_r2") * float(judge.beyond(covariates, outcome).var() / outcome.var())
         if kind == "binary" and found.pop("calibration_slope", None) is not None and (score := score_on_the_log_odds(covariates, scores)).any():
             found["calibration_slope"] = slope_of_the_log_odds(covariates, score, outcome)
         if (known := f"genetic_risk_{trait}") in traits:
@@ -386,7 +389,7 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
             name, _, seed = path.parent.name.rpartition("_s")
             scenario, _, heritability = name.rpartition("_h") if "_h" in name else (cohort.name, "", None)  # a gene's expression has its own cohort
             row = run | {"scenario": scenario, "heritability": heritability, "seed": seed, "trained": "all", "people": int(training.sum()), "records": records, "variants": variants,
-                         "method": path.stem, "scored": "all", "r2": run.get("genetic_r2"), "slope": run.get("calibration_slope"), "tested": int((~training).sum()), "trait_r2": run.get("r2"),
+                         "method": path.stem, "scored": "all", "r2": run.get("genetic_r2"), "slope": run.get("calibration_slope"), "tested": int((~training).sum()), "trait_r2_of_all": run.get("r2"),
                          "cases": int(outcome.sum()) if compare_commits.kind_of(outcome) == "binary" else None, "log_loss": -run["log_density"] if "log_density" in run and "auc" in run else None,
                          "tool": TOOLS.get(path.stem, "this repository"), "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {' '.join(reason.splitlines()[-1].split())}"}
             lines.append("\t".join(cell(row.get(column)) for column in COLUMNS))

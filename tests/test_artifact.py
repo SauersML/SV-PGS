@@ -23,6 +23,7 @@ from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, sites_md5
 from sv_pgs.draw_laws import range_of
 from sv_pgs.effect_law import SavedLaw
+from sv_pgs.effects_by_type import effect_report
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
 from sv_pgs.fit_model import certificate_parts
@@ -481,6 +482,15 @@ def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_score
                 weak.warn_endings()
                 said = [message.split()[0] for message in caplog.messages if "it found no genetic variance it can measure" in message]
                 assert said == [model.model_names[index]] * nothing
+
+
+def test_two_fits_are_reported_together_as_each_is_alone(store_root: Path) -> None:
+    models = [_model(np.random.default_rng(seed), store_root) for seed in (9, 10)]
+    models[1] = replace(models[1], certificate={**models[1].certificate, "effective_effects": np.array([0.0, 5.0])})  # its first trait found nothing
+    with DosageStore.open(store_root) as store:
+        together, first, second = ([[(*row[:5], f"{row[5]:.6g}", *row[6:]) for row in rows] for rows in effect_report(asked, store, np.arange(_SAMPLES), {"t2d/fold0": 0.1}, 10**9, 2)]
+                                   for asked in (models, models[:1], models[1:]))
+    assert str(together) == str(first + second) and [row[-1] for row in together[1] if row[0] == "ldl/fold0"] == ["the fit found no genetic variance it can measure"]
 
 
 def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:

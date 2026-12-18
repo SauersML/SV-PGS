@@ -54,7 +54,7 @@ def fit_rows(cohort: Path, results: Path) -> pd.DataFrame:
     """The rows of both fits as every experiment has them. The gene is the scenario, and r2 is that of the outcome."""
     text = contest.rows([cohort.with_name(cohort.name + ending) for ending in ARMS.values()], results, ["svpgs"], ["expression_s*"])
     rows = pd.read_csv(io.StringIO(text), sep="\t", dtype=str, keep_default_na=False)
-    return rows.assign(scenario=cohort.name, heritability="", r2=rows["trait_r2"]).drop(columns=["trait_r2", "auc"])
+    return rows.assign(scenario=cohort.name, heritability="", r2=rows["trait_r2_of_all"]).drop(columns=["trait_r2_of_all", "auc"])
 
 
 def read_gene(cohort: Path, results: Path, family: np.ndarray, held_out: np.ndarray) -> tuple[pd.DataFrame, dict, pd.DataFrame]:

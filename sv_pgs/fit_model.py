@@ -40,6 +40,8 @@ from sv_pgs import stage2_wiring
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
+# Chosen by hand: the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the
+# scorer needs.
 DRAW_COUNT = 64
 
 

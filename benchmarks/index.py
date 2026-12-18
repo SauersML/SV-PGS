@@ -200,7 +200,7 @@ def read_result(folder: Path, history: History) -> Result:
     if not answered and not fitted:  # what a plan lacks isn't missing yet
         problems = [UNREAD if commits else PLAN]
     return Result(folder.name, scripts, commits, history.day[known[commits[0]]] if commits and known[commits[0]] else "",
-                  any(whole in history.sampled for whole in known.values()), bool(fitted) or answered and bool(re.search("SV-PGS|the package", page)),
+                  any(whole in history.sampled for whole in known.values()), "othing here comes from the package's fit" not in page and (bool(fitted) or answered and bool(re.search("SV-PGS|the package", page))),
                   spread(row.get("seed") or "" for row in rows), data, time, problems)
 
 

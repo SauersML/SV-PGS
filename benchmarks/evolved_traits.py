@@ -71,7 +71,6 @@ SPACING, NODES, BELOW = 1.0, 10, 24
 """The relation's lattice of log variances per allele: ``NODES`` steps down from its top, and a node without effect ``BELOW`` steps down."""
 CHAINS, BURN, SWEEPS = 2, 500, 2_500
 MEMORY = 6_000_000_000
-COVARIATES = ("age", "sex")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -373,16 +372,16 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
     posterior's draws, the mean over them, and the truth from the true ``effects`` per allele. All of it is about the people in training and the records that
     were fitted. ``share`` is the report's, ``variance`` that share of the draw's genetic variance, and ``apart`` the sum of the records' own variances, without LD."""
     from benchmarks.variant_effects import WORKING_BYTES, known
-    from sv_pgs.effects_by_type import ALL, Layout, covariances, drawn, quantities, variant_types
+    from sv_pgs.effects_by_type import ALL, Fitted, Layout, covariances, drawn, quantities, variant_types
 
     rows, records = np.asarray(scoring.store_rows), people.records
-    frequency, length, unit = records["frequency"][rows], records["sv_length"][rows].astype(np.float64), CODES_PER_ALLELE / np.asarray(scoring.signed_scales, dtype=np.float64)
+    frequency, length, scales = records["frequency"][rows], records["sv_length"][rows].astype(np.float64), np.asarray(scoring.signed_scales, dtype=np.float64) / CODES_PER_ALLELE
     classes = np.char.replace(np.array(CLASSES)[records["kind"][rows]], "sv_", "").astype(object)
     layout = Layout.of(variant_types(classes, length), records["chromosome"][rows], records["position"][rows], frequency, length)
 
-    def genotypes(start: int, stop: int) -> np.ndarray:
-        dosages = people.genotypes[rows[start:stop], : people.training].astype(np.float32)
-        return (dosages - dosages.mean(axis=1, keepdims=True)) * unit[start:stop, None].astype(np.float32)
+    def centred(some: np.ndarray) -> np.ndarray:
+        dosages = people.genotypes[some, : people.training].astype(np.float32)
+        return dosages - dosages.mean(axis=1, keepdims=True)
 
     def numbers(found: Mapping[tuple[str, str], np.ndarray], apart: np.ndarray) -> dict[str, np.ndarray]:
         whole = found[ALL, "genetic_variance"]
@@ -391,7 +390,7 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
             told |= {f"{kind} share": found[kind, "share"], f"{kind} variance": found[kind, "share"] * whole, f"{kind} apart": apart[group].sum(axis=0)}
         return told
 
-    tally, values = drawn(scoring.posterior_draws, unit, layout, genotypes, people.training, WORKING_BYTES, 1)
+    (tally, values), = drawn([Fitted(scoring.posterior_draws, rows, scales, layout)], centred, np.ones(len(people.genotypes)), people.training, WORKING_BYTES, 1)
     draws = numbers(quantities(tally, covariances(values)), tally.held.sum(axis=2))
     true, own = effects[rows], effects[rows] ** 2 * 2 * frequency * (1 - frequency)
     members = [np.flatnonzero(layout.index == kind) for kind in range(len(layout.types))]
@@ -400,15 +399,17 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
     return {name: [float(f"{value:.5g}") for value in (*np.quantile(over, (0.05, 0.5, 0.95), method="weibull"), over.mean(), float(np.squeeze(truth[name])))] for name, over in draws.items() if np.all(np.isfinite(over))}
 
 
-def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED) -> dict[str, object]:
-    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. With the true
+def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED,
+         annotated: bool = True) -> dict[str, object]:
+    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. Not
+    ``annotated``: the law knows the variants' frequencies, types and lengths, and nothing of genes and exons. With the true
     ``effects`` of a measured trait, also what the report on types of variants makes of the fit (``reported``)."""
     from all_of_us.effects import variant_effects
+    from benchmarks import fitting
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.fit_model import FitRequest, fit
+    from sv_pgs.fit_model import fit
     from sv_pgs.model_acceptance import found_nothing, subset_refusals
 
     count, everybody = people.genotypes.shape
@@ -419,7 +420,6 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         codes[records["kind"] >= SVS] = 0
     if given is not None:
         records |= {"record": np.arange(count, dtype=np.float64), "annotation_names": np.array(["record"])}
-    names = (*COVARIATES, *(f"group{place}" for place in range(people.covariates.shape[1] - len(COVARIATES))))
     budget = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
@@ -432,12 +432,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         peak_gb(start=True)
         started = time.perf_counter()
         with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
-            model = fit(FitRequest(
-                store=store, store_columns=np.arange(everybody), covariates=people.covariates, covariate_names=names, covariate_columns=np.ones((1, len(names)), dtype=bool),
-                targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
-                trait_types=(TraitType.BINARY if np.unique(outcome).size == 2 else TraitType.QUANTITATIVE,), research_ids=tuple(f"p{person}" for person in range(everybody)),
-                log_variance_offset=None, budget=budget, work_dir=root / "work", seed=seed,
-            ))
+            model = fit(fitting.request(store, people.covariates, outcome[:, None], training, annotated_prior=annotated, budget=budget, work_dir=root / "work", seed=seed))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
         save_model(root / "model", model)
@@ -548,9 +543,9 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             if relation is None and method.startswith(("given", "best")):
                 continue
             try:
-                if method in ("svpgs", "without_svs", "given", "given_without_svs", "given_no_frequency"):
+                if method in ("svpgs", "without_svs", "without_annotations", "given", "given_without_svs", "given_no_frequency"):
                     given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
-                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"])
+                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"], method != "without_annotations")
                     per_record = found.pop("effects")
                     effects, line = per_record["mean"], line | found
                 elif method in ("best", "best_without_svs", "best_no_frequency"):
@@ -591,7 +586,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
 
 EVERY = [f"{trait}_evolved" for trait in TRAITS]
 OTHERS = ["ridge", "ldpred2", "ldpred2_rare", "megaprs", "megaprs_rare"]
-FULL = ["svpgs", "without_svs", "best", "best_without_svs", "best_no_frequency", *OTHERS]
+FULL = ["svpgs", "without_svs", "without_annotations", "best", "best_without_svs", "best_no_frequency", *OTHERS]
 OF_100_000, OF_500_000 = 0.0034, 0.0172
 """The region's heritability at which 10,000 people know as much about each variant as 100,000 or 500,000 do in a trait of heritability .5
 over 2,900 megabases: .5 x 2 / 2,900 times ten or fifty."""
@@ -759,7 +754,7 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
         about = {
             "scenario": " ".join(filter(None, (line["strength"], trait, form))) + (f", {line['cases']} cases" if line["cases"] else ""), "heritability": line["heritability"], "seed": line["seed"],
             "trained": LABELS[next(iter(train))] if len(train) == 1 else "all", "people": sum(train.values()), "records": line["records"], "variants": "without SVs" if str(line["method"]).endswith("without_svs") else "all",
-            "method": {"without_svs": "svpgs", "best_without_svs": "best", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
+            "method": {"without_svs": "svpgs", "without_annotations": "svpgs_without_annotations", "best_without_svs": "best", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
             "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "fit_seed": line.get("fit_seed"), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
             **{name: line.get(name) for name in ("seconds", "peak_gb", "cores", "commit", "python", "processor", "open_gain", "best_other", *profile_log.ROW)},
         }

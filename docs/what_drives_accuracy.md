@@ -1,15 +1,16 @@
 # What drives accuracy
 
 <!-- version -->
-*Most results behind this page were made before d0c49a9b (2026-12-17). Since then measured traits are fitted in another way, so where the page speaks of the fit it says how the package did, and not how it does now, unless it says so.*
+*8 of the 9 results behind this page were made before d0c49a9b (2026-12-17). Since then measured traits are fitted in another way, so the page says how the package did, and not how it does now.*
 <!-- /version -->
 
 What the experiments in [`benchmarks/results`](../benchmarks/README.md#results) say when they are put side by side. First
 what lies in the people and their genotypes, whatever the method, then what the fit itself loses.
 
 Accuracy is r2, the squared correlation of the score with the true genetic value in people who weren't used for
-training. ± is one standard error over the simulated traits. A finding is *shown* if its 95% interval stays clear of
-zero on ten traits or more, *likely* if it does so on fewer, and otherwise *a hint*.
+training. Newer results give it a minus sign where the score points the wrong way. ± is one standard error over the
+simulated traits. A finding is *shown* if its 95% interval stays clear of zero on ten traits or more, *likely* if it does
+so on fewer, and otherwise *a hint*.
 
 All of it comes from simulated traits, unless it says otherwise. Most of them lie in one region of chromosome 22 that
 explains about 60 times as much of the trait as such a region does in reality

@@ -47,6 +47,7 @@ from sv_pgs.config import VariantClass
 from sv_pgs.memory_broker import HOST, begin, broker_for, current_broker
 
 MANIFEST_FILE = "MANIFEST.json"
+# 127, 2000: 8-bit store format; a CRC32C is 4 bytes.
 CODES_PER_DOSAGE = 127
 MAXIMUM_DOSAGE_MILLI = 2000
 VARIANT_CLASSES = tuple(VariantClass)
@@ -66,6 +67,7 @@ def encode_dosage_milli(dosage_milli: NDArray) -> U8Array:
         raise TypeError(f"dosage_milli must be an integer array; got dtype {milli.dtype}.")
     if milli.size and (int(milli.min()) < 0 or int(milli.max()) > MAXIMUM_DOSAGE_MILLI):
         raise ValueError(f"dosage_milli must lie in [0, {MAXIMUM_DOSAGE_MILLI}].")
+    # round-half-up integer division in milli units.
     return ((milli.astype(np.uint32) * CODES_PER_DOSAGE + 500) // 1000).astype(np.uint8)
 
 
@@ -90,6 +92,7 @@ def statistic_column_directory(root: Path, half_index: int, chromosome: str, col
 
 def chromosome_number(chromosome: str) -> int:
     """Autosome number of a 'chrK' store chromosome."""
+    # Human autosomes chr1-chr22.
     if not chromosome.startswith("chr") or not chromosome[3:].isdigit() or not 1 <= int(chromosome[3:]) <= 22:
         raise ValueError(f"store chromosomes are chr1..chr22; got {chromosome!r}.")
     return int(chromosome[3:])

@@ -273,7 +273,7 @@ def read(cohorts: Path, fits: Path, data: Path, out: Path) -> None:
         for result in sorted((fits / cohort.name).glob("*/*.json")):
             trait, method = result.parent.name, result.stem
             row = pd.read_csv(io.StringIO(contest.rows([cohort], fits, [method], [trait])), sep="\t", dtype=str, keep_default_na=False)
-            row = row.drop(columns=["trait_r2", "auc", "cases", "log_loss"]).assign(scenario=trait, scored=cohort.name)
+            row = row.drop(columns=["trait_r2_of_all", "auc", "cases", "log_loss"]).assign(scenario=trait, scored=cohort.name)
             if result.with_suffix(".npz").exists():
                 outcome, score = within(cross, traits[trait][held_out]), within(cross, np.load(result.with_suffix(".npz"))["genetic_mean"])
                 along, size = outcome @ score, score @ score
