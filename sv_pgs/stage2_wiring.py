@@ -39,6 +39,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs import THREADS_STARTED_TOO_EARLY, law_learning, posterior_chains
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest
+from sv_pgs.first_fit import Ended
 from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
 from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
@@ -571,6 +572,7 @@ def _fit_group(
     now: BoolArray | None = None,
     mode_orders: int | None = None,
     laws: Sequence[GivenLaw | None] | None = None,
+    begun: Sequence[Ended | None] | None = None,
 ) -> list[ModelFit | None]:
     """One group (``model_groups``) of the request's ``models``, on the sorted store columns ``training_columns``, everybody it doesn't hold out, which its
     covariates, targets and ``training`` [n, models] follow: who counts for which model. ``covariate_columns`` [models, k]: the covariates of each,
@@ -760,7 +762,7 @@ def _fit_group(
         if isinstance(own, _LawRecords):
             learned = fit_from_samples(
                 gaussian, statistics, view, own.places, law_columns, own.columns, own.scale, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), folder=work_dir,
-                given=None if laws is None else laws[genetic[column]],
+                given=None if laws is None else laws[genetic[column]], begun=None if begun is None else begun[genetic[column]],
             )
             scoring, = scoring_models(learned, statistics, [trait_type], seed=_seed(seed, 2), records=own.places, folder=work_dir)
             return ModelFit(
@@ -977,10 +979,11 @@ def fit_models(
     mode_orders: int | None = None,
     first: Sequence[int] | None = None,
     laws: Sequence[GivenLaw | None] | None = None,
+    begun: Sequence[Ended | None] | None = None,
 ) -> FittedModels | None:
     """Every model of ``fit_model.fit``, a group at a time (``_fit_group``, which says what the options do). With ``first``, only those
     models are fitted now, and it returns None unless every other one was there already. ``laws``: for each model the law of its effects, or None where it is learned; only a measured trait's can be
-    given, and an ``identity`` has to name it.
+    given, and an ``identity`` has to name it. ``begun``: for each model how an earlier fit of it on some of these people ended, or None; an ``identity`` has to name that fit, too.
 
     Each finished model is a unit (``sv_pgs.finished``) of its own, models/<model>/ in the folder ``restart`` (by default one in
     ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
@@ -1070,6 +1073,7 @@ def fit_models(
                         now[group],
                         **({} if mode_orders is None else {"mode_orders": mode_orders}),
                         **({} if laws is None else {"laws": [laws[int(model)] for model in group]}),
+                        **({} if begun is None else {"begun": [begun[int(model)] for model in group]}),
                     )
             except TooLittleMemory:
                 raise
