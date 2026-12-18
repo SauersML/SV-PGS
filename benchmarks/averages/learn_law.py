@@ -35,8 +35,10 @@ from benchmarks.compare_commits import said
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
 from sv_pgs.annotation_design import LawColumns, standardized_terms
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.compiled import compiled
-from sv_pgs.effect_law import FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS, Nodes, OwnColumns, Update, by_node, factors, level_of, nodes_of, second_moment, slopes_of
+from sv_pgs.effect_law import FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS, Excess, Nodes, OwnColumns, Update, by_node, factors, level_of, nodes_of, second_moment, slopes_of
+from sv_pgs.prior_average import law_excess
 
 REGION = 1500
 SIDE_BY_SIDE = 4
@@ -274,16 +276,23 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
     (effect, explained), way, promised = products.start(), [], []
+    varies = np.diag(products.gram) > 0.0
+
+    def excess_of(numbers: np.ndarray) -> Excess:
+        # A yes/no trait's effects are counted on 0 and 1: those on the log odds times the mean weight, which is its noise.
+        noise = products.noise(explained)
+        return law_excess(nodes_of(numbers, columns, base), varies, columns, noise if type(products) is Products else LOGISTIC_VARIANCE * noise**2)
+
     for turn in range(rounds):
         by, first = (1, 0) if turn == 0 else (share, turn % share)
         with said(f"round {turn + 1} of {rounds}"):
             parts, _means = products.swept(products.priors(each(update.numbers, columns, base)), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
         moved = range(first, stretches, by)
-        gain = update.take(moved, [slopes_of(own, columns[products.stretches[at]], update.pieces) for own, at in zip(parts, moved, strict=True)])
+        gain = update.take(moved, [slopes_of(own, columns[products.stretches[at]], update.pieces) for own, at in zip(parts, moved, strict=True)], excess_of(update.numbers))
         promised.append(round(gain, 1))
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
             way.append({"round": turn, "promised": round(gain, 2), "noise": round(products.noise(explained), 5), "numbers": np.round(update.numbers[: len(TRAIT)], 2).tolist()})
-    return {**update.found(), "way": way, "promised": promised, "seconds": round(time.perf_counter() - began, 1)}
+    return {**update.found(excess_of), "way": way, "promised": promised, "seconds": round(time.perf_counter() - began, 1)}
 
 
 def spread_of(gram: np.ndarray, people: int) -> np.ndarray:

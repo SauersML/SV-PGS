@@ -10,10 +10,10 @@ from collections.abc import Callable, Generator, Sequence
 from functools import cache
 
 import numpy as np
-from scipy.special import logsumexp, ndtr
+from scipy.special import expit, logsumexp, ndtr
 
 from sv_pgs._typing import BoolArray, F64Array
-from sv_pgs.effect_law import Nodes
+from sv_pgs.effect_law import Excess, Nodes, OwnColumns
 from sv_pgs.scale_mixture import OwnPlaces, ScaleMixturePrior, _density_and_scale, class_log_density
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -66,6 +66,18 @@ def law_heritability(law: Nodes, own: BoolArray) -> Heritability:
     return _heritability(parts, np.column_stack([chances, 1.0 - chances]), law.log_variance, law.log_scale[own], [(left, 1.0 - part), (left + 1, part)])
 
 
+def law_excess(law: Nodes, own: BoolArray, columns: OwnColumns | F64Array, noise: float) -> Excess:
+    """The prior of the heritability that a law expects (``size_prior``), as the law is learned with it. ``own``: the trait's records among the law's, ``columns`` its columns for all of these. ``noise``:
+    the variance that nothing explains, in the unit of the law's."""
+    acting = np.clip(law.acting[own], _EPSILON, 1.0 - _EPSILON)
+    (left, part), (row, down) = _between(np.log(acting) - np.log1p(-acting)), _between(law.log_scale[own])
+    odds, tables, by_number = law_heritability(law, own).with_slopes(-float(np.log(noise)), law)
+    by_record = np.zeros((2, 3, own.size))
+    by_record[:, :, own] = sum(share * along * tables[:, :, left + right, row + above] for right, share in ((0, 1.0 - part), (1, part)) for above, along in ((0, 1.0 - down), (1, down)))
+    slopes = np.concatenate([by_number, *(each @ columns for each in by_record)], axis=1)
+    return Excess(0.5 * (odds[1] - float(np.log(HERITABILITY_MEDIAN_ODDS))), 0.5 * slopes[1], (slopes[2] - slopes[0]) / (odds[2] - odds[0]))
+
+
 def _between(values: F64Array) -> tuple[np.ndarray, F64Array]:
     """Each value's place among those one step apart from the lowest on: the one below it, and its way to the next."""
     place = (values - values.min()) / HERITABILITY_STEP
@@ -94,7 +106,8 @@ class Heritability:
 
     def __init__(self, parts: F64Array, mixed: F64Array, log_variances: F64Array, held: F64Array) -> None:
         # A record is in at most four of these, however many classes and scales there are.
-        classes, scales = np.nonzero(held)
+        classes, scales = self._cells = np.nonzero(held)
+        self._size = held.shape
         self._scales, self._rows = np.unique(scales, return_inverse=True)
         self._parts, self._mixed, self._held, self._log_variances = parts, mixed[classes], held[classes, scales], log_variances
         self._points = np.arange(np.log(_EPSILON), np.log(-np.log(_EPSILON)), HERITABILITY_STEP)
@@ -119,13 +132,44 @@ class Heritability:
     def _at(self, step: float) -> tuple[float, float]:
         """Both where u times the factor lies so many steps above the integral's first point. Factors a whole number of steps apart ask for the same ones, so each is kept."""
         if step not in self._known:
-            grown = HERITABILITY_STEP * (step + self._scales[:, None]) + self._log_variances + (self._points[0] + np.log(2.0))  # the log of 2 u v
+            grown = self._grown(step)
             each = -0.5 * np.logaddexp(0.0, grown)
             means = self._log_means(each)
             # The mean of u v (1 + 2 u v)^(-3/2) over the mean of (1 + 2 u v)^(-1/2), summed over the records.
             falls = logsumexp(self._log_means(grown - np.log(2.0) + 2.0 * each + each) - means, b=self._held)
             self._known[step] = float(np.sum(self._held * means)), float(falls)
         return self._known[step]
+
+    def _grown(self, step: float) -> F64Array:
+        """The log of 2 u v [scales, nodes]."""
+        return HERITABILITY_STEP * (step + self._scales[:, None]) + self._log_variances + (self._points[0] + np.log(2.0))
+
+    def with_slopes(self, log_factor: float, law: Nodes) -> tuple[F64Array, F64Array, F64Array]:
+        """The log odds of h under the ``law`` that this is of, with all variances one ``HERITABILITY_STEP`` lower, as they are and one higher [3]; their slopes in one record's log odds of acting and in its
+        log scale [2, 3, classes, scales], where there are records; and those in the law's own numbers [3, numbers]."""
+        size, chance = self._points.size, self._mixed[:, 0]
+        steps = log_factor / HERITABILITY_STEP + np.arange(-1, size + 1)
+        logs = np.array([self._at(step)[0] for step in steps])
+        odds, pulls = np.empty(3), np.zeros((3, steps.size))
+        for at in range(3):
+            here = slice(at, at + size)
+            odds[at], share, left = self._shares(logs[here])
+            # h is 1 less the weighted sum of e^logs, so all of its slopes go through these.
+            pulls[at, here] = -self._weights * (np.exp(logs[here] - share) + np.exp(logs[here] - left))
+        prior, often, bent = self._mixed @ self._parts, np.zeros((3, chance.size, law.acts.size)), np.zeros((3, chance.size, law.acts.size))
+        for step, pull in zip(steps, pulls.T, strict=True):
+            grown = self._grown(step)
+            each = -0.5 * np.logaddexp(0.0, grown)
+            part = prior * np.exp(each - each.max(axis=1, keepdims=True))[self._rows]
+            part /= part.sum(axis=1, keepdims=True)
+            often += pull[:, None, None] * part
+            bent += pull[:, None, None] * (part * (-0.5 * expit(grown))[self._rows])
+        by_cell, tables = np.stack([often @ law.acts - chance * often.sum(axis=2), bent.sum(axis=2)]), np.zeros((2, 3, *self._size))
+        classes, scales = self._cells
+        tables[:, :, classes, scales] = by_cell
+        by_number = (self._held @ often) @ law.rates.T + (self._held @ bent) @ law.stretches.T
+        by_number[:, 0] = by_cell[0] @ self._held
+        return odds, tables, by_number
 
     def _log_means(self, logs: F64Array) -> F64Array:
         """The log of the mean of e^``logs`` [scales, nodes], none above 0, for the records of each class and scale. Of a mean near 1 its distance from 1 is summed, of one near 0 itself, so that

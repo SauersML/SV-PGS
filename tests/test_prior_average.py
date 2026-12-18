@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from scipy.special import expit, ndtr
 
-from sv_pgs import full_data_fit
+from sv_pgs import effect_law, full_data_fit
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.effect_law import nodes_of, second_moment
 from sv_pgs.full_data_fit import (
@@ -19,7 +19,7 @@ from sv_pgs.full_data_fit import (
     stage0_lattice,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
-from sv_pgs.prior_average import HERITABILITY_MEDIAN_ODDS, expected_heritability, heritability_prior, law_heritability, size_prior, variance_walk
+from sv_pgs.prior_average import HERITABILITY_MEDIAN_ODDS, expected_heritability, heritability_prior, law_excess, law_heritability, size_prior, variance_walk
 from sv_pgs.prior_search import fit_place
 from sv_pgs.scale_mixture import (
     AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, kind_log_density, log_normal_hyperparameters, over_more_records, prior_over, prior_records,
@@ -489,3 +489,30 @@ def test_a_whole_yes_no_fit_averages_both_peaks_and_names_one_without_a_fixed_po
         note = f"model {model}: the average over its priors is without one variance for every effect"
         assert not any(line.startswith(note) for line in whole.certificate.refusals)
         assert any(line.startswith(note) for line in alone.certificate.refusals)
+
+
+@pytest.mark.parametrize("own_numbers, variance", [
+    ((-5.8, 0.0, -3.0, 3.0), 1.0), ((-1.4, 0.0, -1.0, 1.5), 1.0), ((2.9, 1.4, 0.0, 0.0), 1.0), ((-5.8, 0.0, -3.0, 4.0), 300.0), ((-1.4, -0.7, 1.0, -2.0), 1e4), ((-3.5, 0.0, 0.0, 0.0), 1e-4)])
+def test_the_slopes_of_the_prior_on_the_share_are_differences_of_its_density(own_numbers: tuple[float, ...], variance: float) -> None:
+    rng, count, noise, first = np.random.default_rng(5), 2_609, 3.29, len(effect_law.TRAIT)
+    columns, base, own = effect_law.OwnColumns(rng.normal(size=count), rng.normal(size=(count, 2))), rng.normal(size=count), rng.random(count) < 0.8
+    odds, width, second, ratio = own_numbers
+    numbers = np.concatenate([[odds, np.log(variance / count) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * variance / count), second, ratio], 0.2 * rng.normal(size=6)])
+
+    def density(at: np.ndarray) -> float:
+        share, slope = law_heritability(nodes_of(at, columns, base), own).with_slope(-np.log(noise))
+        return -0.125 * (share - np.log(HERITABILITY_MEDIAN_ODDS)) ** 2 + slope
+
+    excess = law_excess(nodes_of(numbers, columns, base), own, columns, noise)
+    expected = np.array([(density(numbers + 0.02 * one) - density(numbers - 0.02 * one)) / 0.04 for one in np.eye(numbers.size)])
+    np.testing.assert_allclose(excess.lean - excess.far * excess.slope, expected, atol=0.02 + 0.03 * np.abs(expected).max())
+    # The quadratic beside a trait that says nothing has these slopes at the numbers, and those of the small variance's prior around a twentieth of what the acting records add.
+    whole, linear = effect_law.with_share(np.zeros((numbers.size, numbers.size)), np.zeros(numbers.size), numbers, excess)
+
+    def tied(at: np.ndarray) -> float:
+        nodes = nodes_of(at[:first], np.zeros((1, 0)), np.zeros(1))
+        acting = nodes.acting[0] * np.exp(at[1] + 0.5 * np.exp(2.0 * at[2])) * (1.0 + np.exp(at[4] + at[5])) / (1.0 + np.exp(at[4]))
+        return -0.5 * ((at[3] - np.log(0.05 * acting)) / 3.0) ** 2
+
+    beside = np.array([(tied(numbers + 1e-4 * one) - tied(numbers - 1e-4 * one)) / 2e-4 for one in np.eye(numbers.size)])
+    np.testing.assert_allclose(linear - whole @ numbers - (excess.lean - excess.far * excess.slope), beside, atol=1e-5)
