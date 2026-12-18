@@ -156,11 +156,12 @@ def stacked_scores(
 class Tested:
     """Two methods' partial r^2 of one trait on the same people, in one report cell, each as a sum over traits takes it (``summand``), and the trait's
     ``weight`` in the relative gain of the sums: its people over its ``liability_scale``, which is the precision that its number of people and its share of
-    cases give a gain, whatever the gain is."""
+    cases give a gain, whatever the gain is. ``converged`` is whether every fit of both arms did."""
 
     pair: tuple[str, str]
     cell: tuple[str, str]
     trait: str
+    converged: bool
     weight: float
     candidate: Measured
     baseline: Measured
@@ -181,11 +182,11 @@ def _leaders(shares: Mapping[str, float]) -> str:
     return f"{', '.join(names)} of {len(shares)} traits: more than half of the baseline's weighted sum, and so of the relative gain"
 
 
-def _across_row(tested: Tested, relative: tuple[float, float, float], share: float, note: str = "") -> tuple[Any, ...]:
+def _across_row(tested: Tested, relative: tuple[float, float, float], share: float, *notes: str) -> tuple[Any, ...]:
     gain = tested.gain
     return ACROSS_TRAITS.row(
         *tested.pair, *tested.cell, tested.trait, *relative, *with_interval(gain.estimate, gain.standard_error),
-        gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score)), tested.baseline.estimate, share, notes=(note,),
+        gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score)), tested.baseline.estimate, share, notes=notes,
     )
 
 
@@ -196,7 +197,10 @@ def across_traits(tested: Sequence[Tested]) -> dict[str, Rows]:
     The number for all traits is the relative gain of the weighted sums, and beside it stands the plain mean of the traits' gains. The weights
     (``Tested``) never read a result. Unweighted, the rarest diseases have the largest errors by far on the scale of the liability and drown what
     the others gain. And weighted by the errors that were found (a fixed effect), a trait that nothing predicts, or whose two scores are nearly
-    the same, has the smallest error, so that such traits take nearly all of the weight."""
+    the same, has the smallest error, so that such traits take nearly all of the weight.
+
+    A trait with a fit that didn't converge isn't counted (benchmarks/bench_real/SV_GAIN_PRESPEC.txt, amendment 8), since its gain measures where
+    the optimizer stopped. It keeps its own row."""
     tables: dict[str, Rows] = {table.name: [] for table in (ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY)}
     by_comparison: dict[tuple[tuple[str, str], tuple[str, str]], list[Tested]] = {}
     for one in tested:
@@ -205,18 +209,26 @@ def across_traits(tested: Sequence[Tested]) -> dict[str, Rows]:
     for (pair, cell), traits in by_comparison.items():
         if len(traits) < 2:
             continue
-        candidates, baselines = [one.candidate for one in traits], [one.baseline for one in traits]
-        whole = sum(one.weight for one in traits)
-        weights, equal = [one.weight / whole for one in traits], [1.0 / len(traits)] * len(traits)
-        mean = Tested(pair, cell, ALL_TRAITS, whole, weighted_sum(candidates, equal), weighted_sum(baselines, equal))
-        everything.append(mean)
-        summed = weighted_sum(baselines, weights)
-        relative = relative_gain(weighted_sum(candidates, weights), summed)
-        # Shares of a sum that may be 0 say nothing.
-        known = np.isfinite(relative[0])
-        shares = {one.trait: weight * one.baseline.estimate / summed.estimate if known else math.nan for one, weight in zip(traits, weights)}
-        tables[ACROSS_TRAITS.name].append(_across_row(mean, relative, 1.0, _leaders(shares) if known else ""))
-        tables[ACROSS_TRAITS.name] += [_across_row(one, relative_gain(one.candidate, one.baseline), shares[one.trait]) for one in traits]
+        counted = [one for one in traits if one.converged]
+        said, shares = f"{len(counted)} of {len(traits)} traits", {}
+        if counted:
+            candidates, baselines = [one.candidate for one in counted], [one.baseline for one in counted]
+            whole = sum(one.weight for one in counted)
+            weights, equal = [one.weight / whole for one in counted], [1.0 / len(counted)] * len(counted)
+            mean = Tested(pair, cell, ALL_TRAITS, True, whole, weighted_sum(candidates, equal), weighted_sum(baselines, equal))
+            everything.append(mean)
+            summed = weighted_sum(baselines, weights)
+            relative = relative_gain(weighted_sum(candidates, weights), summed)
+            # Shares of a sum that may be 0 say nothing.
+            if np.isfinite(relative[0]):
+                shares = {one.trait: weight * one.baseline.estimate / summed.estimate for one, weight in zip(counted, weights)}
+            tables[ACROSS_TRAITS.name].append(_across_row(mean, relative, 1.0, said, _leaders(shares) if shares else ""))
+        else:
+            tables[ACROSS_TRAITS.name].append(ACROSS_TRAITS.row(*pair, *cell, ALL_TRAITS, notes=(said, "")))
+        tables[ACROSS_TRAITS.name] += [
+            _across_row(one, relative_gain(one.candidate, one.baseline), shares.get(one.trait, math.nan), "yes" if one.converged else "no", "")
+            for one in traits
+        ]
         between = covariance([one.gain for one in traits])
         tables[TRAIT_COVARIANCE.name] += [
             TRAIT_COVARIANCE.row(*pair, *cell, traits[first].trait, traits[second].trait, between[first, second])

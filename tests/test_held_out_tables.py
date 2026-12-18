@@ -85,7 +85,7 @@ def test_the_traits_together_show_a_gain_that_the_predictable_ones_have(factor: 
             shared, own = error / np.sqrt(families) * generator.standard_normal((2, families))
             baseline, candidate = _drawn(strength, shared), _drawn(np.sqrt(factor) * strength, 0.95 * shared + np.sqrt(1.0 - 0.95**2) * own)
             taken = (weighted_sum((summand(one, None),), (scale,)) for one in (candidate, baseline))
-            tested.append(Tested(("with_sv", "snv_indel"), ("all", "all"), str(trait), 1.0 / scale, *taken))
+            tested.append(Tested(("with_sv", "snv_indel"), ("all", "all"), str(trait), True, 1.0 / scale, *taken))
         rows = [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits(tested)["across_traits.tsv"]]
         assert sum(float(row["share_of_sum"]) for row in rows[1:]) == pytest.approx(1.0, abs=1e-4)
         low, high = float(rows[0]["relative_ci_low"]), float(rows[0]["relative_ci_high"])
@@ -94,6 +94,28 @@ def test_the_traits_together_show_a_gain_that_the_predictable_ones_have(factor: 
         above.append(low > 0.0)
     assert np.mean(found) == pytest.approx(factor - 1.0, abs=0.003) and np.mean(held) > 0.9
     assert np.mean(above) > 0.9 if factor > 1.0 else np.mean(above) < 0.06
+
+
+def test_a_trait_whose_fit_did_not_converge_has_a_row_and_no_part_in_the_main_number() -> None:
+    """Its SV arm lost half of its r^2 because it stopped early. The first row is the same as without the trait and says that it counts 2 of 3."""
+    generator, families = np.random.default_rng(22), 400
+
+    def table(*converged: bool) -> list[dict[str, str]]:
+        tested = [Tested(("with_sv", "snv_indel"), ("all", "all"), name, done, 1.0, *arms) for (name, arms), done in zip(traits.items(), converged)]
+        return [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits(tested)["across_traits.tsv"]]
+
+    errors = 0.007 / np.sqrt(families) * generator.standard_normal((3, families))
+    traits = {
+        name: [summand(_drawn(strength, error), None) for strength in (np.sqrt(factor) * 0.2, 0.2)]
+        for name, factor, error in zip(("first", "second", "stopped"), (1.04, 1.04, 0.5), errors, strict=True)
+    }
+    without, beside, everything = table(True, True), table(True, True, False), table(True, True, True)
+    assert without[0]["counted"] == "2 of 2 traits" and beside[0]["counted"] == "2 of 3 traits"
+    assert {**beside[0], "counted": ""} == {**without[0], "counted": ""} and beside[1:3] == without[1:]
+    assert float(everything[0]["relative_gain"]) < 0.0 < float(beside[0]["relative_gain"])
+    assert (beside[3]["trait"], beside[3]["counted"], beside[3]["share_of_sum"]) == ("stopped", "no", "") and float(beside[3]["relative_gain"]) < -0.4
+    none = table(False, False)
+    assert none[0]["counted"] == "0 of 2 traits" and none[0]["relative_gain"] == "" and [row["trait"] for row in none[1:]] == ["first", "second"]
 
 
 def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
