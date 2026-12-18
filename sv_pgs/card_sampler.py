@@ -381,9 +381,10 @@ class CardSampler:
         owner, sizes = cupy.asarray(laws[:, 0], dtype=np.int32), cupy.asarray(laws[:, 1])
         return _Points(count, *cupy.asarray(filled), len(laws), owner, sizes, cupy.asarray(law_of.ravel(), dtype=np.int32))
 
-    def resize(self, factors: np.ndarray, targets: Any) -> None:
-        """All effects of each chain times its factor, and their variances times its square. ``targets`` [trait][person]: the residuals without any effect."""
-        on_card, residuals = self._cupy.asarray(factors, dtype=np.float64), self.state.residuals
+    def resize(self, factors: np.ndarray, kept: np.ndarray, targets: Any) -> None:
+        """All effects of each chain times its factor, or 0 where they aren't ``kept``, and their variances times its square. ``targets`` [trait][person]: the residuals without any
+        effect."""
+        on_card, residuals = self._cupy.asarray(factors * kept, dtype=np.float64), self.state.residuals
         self._launch("resize")((factors.size,), (_THREADS,), (residuals, targets, on_card, self.state.owner, np.int32(residuals.shape[1])))
         self.effect *= on_card.astype(np.float32)
         self.sizes += 2.0 * np.log(factors)

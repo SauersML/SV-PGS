@@ -40,7 +40,7 @@ from sv_pgs.first_fit import Ended
 from sv_pgs.gene_records import WithGenes
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.progress import log, tell, timing
-from sv_pgs.published_parts import explained, parts_of, with_published
+from sv_pgs.published_parts import parts_of, with_published
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.score_files import PublishedScore
 from sv_pgs import stage2_wiring
@@ -349,7 +349,6 @@ def fit(request: FitRequest) -> FittedModel | None:
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
         first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
         begun=None if earlier is None else [Ended.of(earlier, name, None if genes is None else np.flatnonzero(genes.store_row >= 0)) for name in request.model_names],
-        known=explained(len(published), covariates, adjusted, request.targets, request.training) if published else None,
         names=request.model_names,
     )
     if fitted is None:

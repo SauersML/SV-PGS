@@ -102,7 +102,8 @@ A measured trait that the package names gets one value for each person from all 
   people have such readings, by the unit's label.
 - Zero, a negative number and "less than" or "more than" are left out. `excluded_row_counts` counts them by reason.
 - An impossible value under a right unit, such as 9,999,999, stays in and hardly moves the person's value: these traits have no range of plausible values. The
-  same holds for a reading whose unit's label is wrong. `n_persons_with_gross_errors` says how many people have such readings, as far as the readings tell.
+  same holds for a reading whose unit's label is wrong. `n_persons_with_gross_errors` and `gross_error_share` estimate how many people and
+  which share of the readings that concerns. In a made-up LDL table, 706 readings were counted where 670 had been made wrong.
 - `mean_target_reliability` says how good the people's values are, and `repeatability` how well two ordinary readings of one person agree.
 
 This was tested on made-up readings, not yet on real health records. A measured trait can also come from a table of your own, as an entry in `traits`:

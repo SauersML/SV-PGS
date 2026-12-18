@@ -52,7 +52,7 @@ FAULTS = (
 SAMPLED = "d0c49a9b"
 """From this commit on, 17 December 2026, a measured trait's effects are sampled. A fit from before it says nothing about how the package does now."""
 VERSION = re.compile(r"<!-- version -->\n.*?<!-- /version -->\n\n", re.DOTALL)
-COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b|(?<=`)\d{8}(?=`)")
+COMMIT = re.compile(r"(?<!/commit/)\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b(?!\]\(https://github\.com/(?!SauersML/SV-PGS/))|(?<=`)\d{8}(?=`)")
 """In a text: one with digits alone has to stand as code, or it could be any number."""
 MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w/]+\.(?:py|sh|R))\b|\buv run (?:--\S+ \S+ )*python (benchmarks/[\w/]+\.py)")
 NO_FIT, NOT_OF_THE_PACKAGE = "othing here is a fit", "othing here comes from the package's fit"
@@ -105,7 +105,7 @@ class History:
 
     def full(self, commit: str) -> str | None:
         if "/" in commit or "-" in commit:  # a tag
-            return subprocess.run(["git", "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"], cwd=REPOSITORY, capture_output=True, text=True).stdout.strip() or None
+            return subprocess.run(["git", "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"], cwd=REPOSITORY, capture_output=True, text=True, check=False).stdout.strip() or None
         return next((known for known in self.day if known.startswith(commit)), None)
 
     def since(self, commit: str) -> set[str]:

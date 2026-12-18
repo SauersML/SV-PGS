@@ -17,32 +17,35 @@ import zlib
 from collections import Counter, deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
 import zstandard
 
-from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
-from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, ZSTD_LEVEL
+from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, ZSTD_LEVEL
 from sv_pgs.config import InputError, VariantClass
 from sv_pgs.copy_number import copy_number_codes_per_unit, modal_copy_numbers
 from sv_pgs.dosage_store import (
-    CODES_PER_DOSAGE, MAXIMUM_DOSAGE_MILLI, VARIANT_CLASSES, DosageStore, HalfSamples, VariantTable, encode_dosage_milli,
+    CHROMOSOME_NAMES, CHROMOSOMES, CODES_PER_DOSAGE, MAXIMUM_DOSAGE_MILLI, VARIANT_CLASSES, DosageStore, HalfSamples, VariantTable, encode_dosage_milli,
     sites_md5, write_half_codes, write_half_samples, write_manifest, write_variant_columns,
 )
 from sv_pgs.finished import IDENTITY_FILE, NOT_STATED, Unit, chromosome_identity, digest, file_digest, remove_tree
 from sv_pgs.genome_build import BUILDS as _TOLD_BY_PLACES, FILE, build_of, known_places, not_of
 from sv_pgs.progress import kept_in, spelled, tell
-from sv_pgs.tables import read_table, write_packed
+from sv_pgs.tables import read_table, write_packed, write_table
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, REPLACED_BASE, alt_is_symbolic_or_breakend, replaced_bases, structural_variant_class_from_token, variant_class_and_length
+from sv_pgs.x_copies import HAPLOID, MOST_UNSURE, OneCopy, X, counted, outside_the_ends, told, who_has_one
 
 # The INFO fields in which the plain imputation tools report their own r^2: GLIMPSE2 and IMPUTE5
 # write INFO, Beagle 5 DR2, Minimac4 R2. A plain batch's header declares exactly one of them.
 REPORTED_R2_FIELDS = ("INFO", "DR2", "R2")
 SITES_FILE, CODES = "sites.vcf.gz", "CODES"
 """The store's records with their alleles, one ALT each, in its order and without genotypes; and the fact in it that says how many codes a copy number has for each copy."""
+X_FILE = "x_copies.tsv"
+"""How many copies of X each person has, in a store that has X."""
 STRETCH_BASES = 10_000_000
 """By hand: the bases of a chromosome that one piece of a VCF or BCF takes. The store is the same for any number: a stop costs each processor the piece it is at, and each piece opens the file anew. What
 opening it costs, measured as the import begins, replaces the number."""
@@ -51,6 +54,11 @@ PIECE_RECORDS = 20_000
 _TOLD_EVERY = 60.0
 """Seconds between two lines about how far the import is: a minute. Nothing that is written depends on it."""
 _NOT_A_VARIANT = ("*", "<*>", "<NON_REF>")
+_NAMES_OF_X = frozenset({"x", "23", "xy", "25", "par1", "par2"})
+"""PLINK gives the ends that X shares with Y a number or names of their own; their places are X's."""
+_OTHER_SEQUENCE = "not on chromosomes 1 to 22 or X"
+_MEN = {"1": True, "m": True, "male": True, "2": False, "f": False, "female": False}
+"""Whether somebody is a man, by PLINK's numbers and in words."""
 _GRCH38 = (
     248_956_422, 242_193_529, 198_295_559, 190_214_555, 181_538_259, 170_805_979, 159_345_973, 145_138_636, 138_394_717, 133_797_422, 135_086_622, 133_275_309,
     114_364_328, 107_043_718, 101_991_189, 90_338_345, 83_257_441, 80_373_285, 58_617_616, 64_444_167, 46_709_983, 50_818_468, 156_040_895,
@@ -158,34 +166,44 @@ class Site:
 StatedSvs = Mapping[str, tuple[str, float]]
 """The type and the length that the table of ``--svs`` gives, by the record's ID."""
 Records = Iterator[tuple[int | None, Site | str, U8Array | None]]
-"""A chromosome's number, the site and everybody's codes; or None and why a record is left out."""
+"""A chromosome's number, the site and everybody's codes; or None and why a record is left out. On X the codes are as the file has them, ``x_copies`` settles them."""
 
 
 def chromosome_of(name: str) -> int | None:
-    """The number of an autosome, however the file writes it; None for every other sequence."""
+    """The number of an autosome or of X, however the file writes it; None for every other sequence."""
     plain = name.lower().removeprefix("chr")
-    return int(plain) if plain.isdigit() and 1 <= int(plain) <= 22 else None  # people have 22 pairs of autosomes
+    return X if plain in _NAMES_OF_X else CHROMOSOMES.get(f"chr{plain.lstrip('0')}")
 
 
-def _coded(values: NDArray, where: str) -> tuple[U8Array, float]:
-    """ALT dosages, NaN where there is none, as codes, and the share of people who have one. Whoever has none gets the others' mean."""
+def _coded(values: NDArray, where: str, chromosome: int) -> tuple[U8Array, float]:
+    """ALT dosages, NaN where there is none, as codes, and the share of people who have one. Whoever has none gets the others' mean (``_filled``)."""
     called = ~np.isnan(values)
     milli = np.rint(values[called].astype(np.float64) * 1000.0)  # the store counts in thousandths of an allele
     if milli.size and not 0 <= milli.min() <= milli.max() <= MAXIMUM_DOSAGE_MILLI:
         raise InputError(f"{where}: a dosage is {values[called][np.argmax(np.abs(milli - 1000))]:g}; a dosage of an ALT allele lies between 0 and 2")
     codes = np.empty(values.shape[0], dtype=np.uint8)
     codes[called] = encode_dosage_milli(milli.astype(np.int64))
-    if milli.size < values.shape[0] and milli.size:
-        codes[~called] = np.rint(codes[called].mean())
-    return codes, milli.size / values.shape[0]
+    return _filled(codes, called, chromosome), milli.size / values.shape[0]
 
 
-def _dosage_quality(codes: U8Array) -> float:
-    """How well a record is imputed, where the file doesn't say: the variance of its dosages over that of genotypes at its frequency."""
+def _filled(codes: U8Array, called: BoolArray, chromosome: int) -> U8Array:
+    """The mean of the others' codes for whoever has no value; on X a mark, because the others' aren't on one scale yet."""
+    if not called.all():
+        codes[~called] = MISSING_CODE if chromosome == X or not called.any() else np.rint(codes[called].mean())
+    return codes
+
+
+def _dosage_quality(codes: U8Array, spread: float = 1.0) -> float:
+    """How well a record is imputed, where the file doesn't say: the variance of its dosages over that of genotypes at its frequency, which is ``spread`` times that of two copies."""
     dosage = codes / CODES_PER_DOSAGE
     frequency = dosage.mean() / 2.0
-    expected = 2.0 * frequency * (1.0 - frequency)
+    expected = 2.0 * frequency * (1.0 - frequency) * spread
     return float(min(1.0, dosage.var() / expected)) if expected > 0 else 0.0
+
+
+def _estimated(codes: U8Array, chromosome: int) -> float:
+    """``_dosage_quality``; on X there is none before the codes are settled."""
+    return float("nan") if chromosome == X else _dosage_quality(codes)
 
 
 def _typed(position: int, ref: str, alt: str, sv_type: str | None, sv_length: float | None, end: int | None, stated: tuple[str, float] | None) -> tuple[str | None, VariantClass, float]:
@@ -199,10 +217,10 @@ def _typed(position: int, ref: str, alt: str, sv_type: str | None, sv_length: fl
     return sv_type, VariantClass.OTHER_COMPLEX_SV if kind == VariantClass.COPY_NUMBER else kind, length
 
 
-def _turned(ref: str, alt: str, values: NDArray) -> tuple[str, str, NDArray]:
+def _turned(ref: str, alt: str, values: NDArray, copies: NDArray | float = 2.0) -> tuple[str, str, NDArray]:
     """The alleles of a record of a PLINK or BGEN file and the dosages of the second. An allele without a sequence, such as <DEL>, is what has changed, and the other one the reference, whichever the
-    file names first: PLINK orders the two by how common they are."""
-    return (alt, ref, 2.0 - values) if alt_is_symbolic_or_breakend(ref) and not alt_is_symbolic_or_breakend(alt) else (ref, alt, values)
+    file names first: PLINK orders the two by how common they are. ``copies``: how many each person's value counts, one where a BGEN file gives a man's X so."""
+    return (alt, ref, copies - values) if alt_is_symbolic_or_breakend(ref) and not alt_is_symbolic_or_breakend(alt) else (ref, alt, values)
 
 
 def _named(identifier: str | None, chromosome: int, position: int, ref: str, alt: str, kind: VariantClass, length: float) -> str:
@@ -210,8 +228,8 @@ def _named(identifier: str | None, chromosome: int, position: int, ref: str, alt
     if identifier and identifier != ".":
         return identifier
     if max(len(ref), len(alt)) <= COMMUNITY_SV_MINIMUM_LENGTH and not alt_is_symbolic_or_breakend(alt):
-        return f"chr{chromosome}:{position}:{ref}:{alt}"
-    return f"chr{chromosome}:{position}:{kind.value}:{length:g}"
+        return f"{CHROMOSOME_NAMES[chromosome]}:{position}:{ref}:{alt}"
+    return f"{CHROMOSOME_NAMES[chromosome]}:{position}:{kind.value}:{length:g}"
 
 
 # ---- VCF and BCF
@@ -276,7 +294,7 @@ def _vcf_pieces(path: Path) -> tuple[list[tuple[Any, ...]], str | None]:
     return pieces, build
 
 
-def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSvs) -> Records:
+def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSvs, haploid: I64Array) -> Records:
     from cyvcf2 import VCF
 
     declared = declared_header_fields(path)
@@ -289,7 +307,7 @@ def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSv
             continue
         chromosome, position, ref = chromosome_of(record.CHROM), int(record.POS), str(record.REF)
         if chromosome is None:
-            yield None, "not on chromosomes 1 to 22", None
+            yield None, _OTHER_SEQUENCE, None
             continue
         alts = [str(alt) for alt in record.ALT]
         if not alts:
@@ -299,20 +317,23 @@ def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSv
         sv_type, end, sv_lengths = info.get("SVTYPE"), info.get("END"), info.get("SVLEN")
         sv_lengths = [] if sv_lengths is None else np.abs(np.atleast_1d(sv_lengths)).astype(float).tolist()
         fields = record.FORMAT
+        alleles = record.genotype.array()[columns, :-1] if "GT" in fields and (chromosome == X or len(alts) > 1) else None  # -1 where one is missing, -2 where somebody has fewer
+        if chromosome == X and alleles is not None:
+            haploid += (alleles[:, 0] >= 0) & (alleles[:, 1:] == -2).all(axis=1)
         if has_copies and "CN" in fields and (sv_type == "CNV" or alts[0].startswith("<CN")):
             copies = record.format("CN")[columns, 0]
             called = copies >= 0
             if not called.any():
                 yield None, "without a genotype", None
                 continue
-            if copies.max() > MAXIMUM_CODE:
-                raise InputError(f"{where}: a copy number of {copies.max()}; {MAXIMUM_CODE} is the largest that can be stored")
-            units, origin = int(copy_number_codes_per_unit(copies[called].max())), -int(modal_copy_numbers(copies[None], called[None])[0])
-            codes = np.where(called, copies, 0).astype(np.int64) * units
-            codes[~called] = np.rint(codes[called].mean())
+            most = int(copies[called].max()) * (2 if chromosome == X else 1)  # a man's one copy counts as two
+            if most > MAXIMUM_CODE:
+                raise InputError(f"{where}: a copy number of {copies.max()}; {MAXIMUM_CODE} is the largest that can be stored" + ", and on chromosome X half of it" * (chromosome == X))
+            units, origin = int(copy_number_codes_per_unit(most)), -int(modal_copy_numbers(copies[None], called[None])[0])
+            codes = _filled((np.where(called, copies, 0).astype(np.int64) * units).astype(np.uint8), called, chromosome)
             length = sv_lengths[0] if sv_lengths else float((end or position) - position)
             identifier = _named(record.ID, chromosome, position, ref, "<CNV>", VariantClass.COPY_NUMBER, length)
-            yield chromosome, Site(position, identifier, ref, "<CNV>", "CNV", end, VariantClass.COPY_NUMBER, length, float(called.mean()), False, units, origin), codes.astype(np.uint8)
+            yield chromosome, Site(position, identifier, ref, "<CNV>", "CNV", end, VariantClass.COPY_NUMBER, length, float(called.mean()), False, units, origin), codes
             continue
         dosages = record.format("DS") if has_dosage and "DS" in fields else None
         r2 = None if reported is None else info.get(reported)
@@ -326,19 +347,18 @@ def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSv
                 if "GT" not in fields:
                     yield None, "without a genotype", None
                     continue
-                if len(alts) == 1:
+                if alleles is None:
                     calls = record.gt_types[columns]
                     values = np.where(calls == 3, np.nan, calls)  # cyvcf2 writes 3 where somebody has no call
                 else:
-                    alleles = record.genotype.array()[columns, :-1]
                     values = np.where((alleles == -1).any(axis=1), np.nan, (alleles == place + 1).sum(axis=1))
-            codes, share = _coded(values, where)
+            codes, share = _coded(values, where, chromosome)
             if not share:
                 yield None, "without a genotype", None
                 continue
             own = r2[place] if isinstance(r2, tuple) and len(r2) == len(alts) else r2
             # Minimac's R2 is a ratio of variances and can pass 1.
-            quality = share if not imputed else min(max(float(own), 0.0), 1.0) if isinstance(own, (int, float)) and np.isfinite(own) else _dosage_quality(codes)
+            quality = share if not imputed else min(max(float(own), 0.0), 1.0) if isinstance(own, (int, float)) and np.isfinite(own) else _estimated(codes, chromosome)
             identifier = record.ID if len(alts) == 1 else names[place] if len(names) == len(alts) else f"{record.ID}:{place + 1}" if record.ID else None
             own_length = None if not sv_lengths else sv_lengths[place] if len(sv_lengths) == len(alts) else sv_lengths[0]
             kind_of, kind, length = _typed(position, ref, alt, sv_type, own_length, end, svs.get(identifier or ""))
@@ -356,6 +376,12 @@ _PLINK_VALUES = np.array([2.0, np.nan, 1.0, 0.0], dtype=np.float32)[(np.arange(2
 def _plink_width(people: int) -> int:
     """The bytes of a record: 4 people share one."""
     return -(-people // 4)
+
+
+def _plink_men(path: Path) -> list[bool | None]:
+    """Whether each of the people is a man; None where the file doesn't say."""
+    rows = (line.split() for line in path.with_suffix(".fam").read_text().splitlines() if line.strip())
+    return [_MEN.get(sex.lower()) for _family, _name, _father, _mother, sex, *_trait in rows]
 
 
 def _plink_people(path: Path) -> list[str]:
@@ -383,7 +409,7 @@ def _plink_pieces(path: Path) -> list[tuple[Any, ...]]:
     return [(first, min(PIECE_RECORDS, records - first), edges[first], edges[min(first + PIECE_RECORDS, records)]) for first in range(0, records, PIECE_RECORDS)]
 
 
-def _plink_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSvs) -> Records:
+def _plink_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSvs, _haploid: I64Array) -> Records:
     first, count, start, stop = piece
     with open(path.with_suffix(".bim"), "rb") as handle:
         handle.seek(start)
@@ -395,13 +421,13 @@ def _plink_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: Stated
         name, identifier, _morgans, at, alt, ref = line.split()
         chromosome, position = chromosome_of(name), int(at)
         if chromosome is None:
-            yield None, "not on chromosomes 1 to 22", None
+            yield None, _OTHER_SEQUENCE, None
             continue
         if alt == "0":
             yield None, "without an ALT allele", None
             continue
         ref, alt, values = _turned(ref, alt, _PLINK_VALUES[row].reshape(-1)[:people][columns])
-        codes, share = _coded(values, f"{path}, {name}:{at}")
+        codes, share = _coded(values, f"{path}, {name}:{at}", chromosome)
         if not share:
             yield None, "without a genotype", None
             continue
@@ -457,6 +483,14 @@ def _bgen_people(path: Path) -> list[str]:
     return names
 
 
+def _bgen_men(path: Path) -> list[bool | None]:
+    """Whether each of the people is a man, by the column ``sex`` of the .sample file; None where it doesn't say."""
+    beside = path.with_suffix(".sample")
+    head, _types, *rows = [line.split() for line in beside.read_text().splitlines() if line.strip()] if beside.exists() else ([], [])
+    at = next((place for place, name in enumerate(head) if name.lower() == "sex"), None)
+    return [None] * _bgen_header(path).people if at is None else [_MEN.get(row[at].lower()) for row in rows]
+
+
 def _bgen_site(handle: Any) -> tuple[str, str, int, list[str], int]:
     """A record's chromosome, ID, position and alleles, and how many bytes its genotypes take, which come next."""
     def text(size: str) -> str:
@@ -487,25 +521,32 @@ def _bgen_pieces(path: Path) -> list[tuple[Any, ...]]:
     return [(starts[first], min(PIECE_RECORDS, header.records - first)) for first in range(0, header.records, PIECE_RECORDS)]
 
 
-def _bgen_dosages(block: bytes, where: str) -> F64Array:
-    """The dosages of the second allele from the probabilities of a record with two alleles, NaN where a person has none. A probability takes 1 to 32 bits: with 8, 16 or 32 it is a whole number of
-    bytes and read as such, else bit by bit."""
+def _bgen_dosages(block: bytes, where: str, chromosome: int) -> tuple[F64Array, BoolArray]:
+    """The dosages of the second allele from the probabilities of a record with two alleles, NaN where a person has none; and who has one copy of the chromosome. A probability takes 1 to 32 bits: with
+    8, 16 or 32 it is a whole number of bytes and read as such, else bit by bit."""
     form = "<IHBB"
     count, _alleles, fewest, most = struct.unpack_from(form, block)
-    if (fewest, most) != (2, 2):
-        raise InputError(f"{where}: somebody has {fewest if fewest != 2 else most} copies of an autosome; everybody needs two")
+    if most != 2 or fewest != 2 and (fewest != 1 or chromosome != X):
+        raise InputError(f"{where}: somebody has {fewest if fewest != 2 else most} copies of {CHROMOSOME_NAMES[chromosome]}; everybody needs two" + ", or one" * (chromosome == X))
     head = struct.calcsize(form)
     states, (phased, bits), data = np.frombuffer(block, np.uint8, count, head), block[head + count : head + count + 2], block[head + count + 2 :]
+    single = (states & 63) == 1  # the lowest six bits are the copies, and there is a probability for each
+    total = 2 * count - int(np.count_nonzero(single))
     if bits in (8, 16, 32):
-        whole = np.frombuffer(data, f"<u{bits // 8}", 2 * count).astype(np.float64)
+        whole = np.frombuffer(data, f"<u{bits // 8}", total).astype(np.float64)
     else:
-        whole = np.unpackbits(np.frombuffer(data, np.uint8), bitorder="little")[: 2 * count * bits].reshape(-1, bits) @ (2.0 ** np.arange(bits))
-    first, second = whole.reshape(count, 2).T / (2.0**bits - 1.0)
+        whole = np.unpackbits(np.frombuffer(data, np.uint8), bitorder="little")[: total * bits].reshape(-1, bits) @ (2.0 ** np.arange(bits))
+    whole /= 2.0**bits - 1.0
+    if total == 2 * count:
+        first, second = whole.reshape(count, 2).T
+    else:
+        last = np.cumsum(2 - single.astype(np.int64)) - 1
+        first, second = whole[np.where(single, last, last - 1)], whole[last]
     # Phased: the chance of the first allele on each of the two chromosomes. Otherwise: of two copies of it, and of one. The highest bit of a state, 0x80, says that the person has none.
-    return np.where(states & 0x80, np.nan, 2.0 - first - second if phased else 2.0 - 2.0 * first - second)
+    return np.where(states & 0x80, np.nan, np.where(single, 1.0 - first, 2.0 - first - second if phased else 2.0 - 2.0 * first - second)), single
 
 
-def _bgen_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSvs) -> Records:
+def _bgen_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSvs, haploid: I64Array) -> Records:
     start, count = piece
     compression = _bgen_header(path).compression
     with open(path, "rb") as handle:
@@ -514,17 +555,19 @@ def _bgen_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedS
             name, identifier, position, alleles, size = _bgen_site(handle)
             block, where, chromosome = handle.read(size), f"{path}, {name}:{position}", chromosome_of(name)
             if chromosome is None or len(alleles) != 2:
-                yield None, "not on chromosomes 1 to 22" if chromosome is None else "with more than two alleles, which a BGEN file can't give here", None
+                yield None, _OTHER_SEQUENCE if chromosome is None else "with more than two alleles, which a BGEN file can't give here", None
                 continue
             if compression:
                 block = zlib.decompress(block[4:]) if compression == 1 else zstandard.ZstdDecompressor().decompress(block[4:], struct.unpack_from("<I", block)[0])
-            ref, alt, values = _turned(*alleles, _bgen_dosages(block, where)[columns])
-            codes, share = _coded(values, where)
+            dosages, single = _bgen_dosages(block, where, chromosome)
+            haploid += single[columns]
+            ref, alt, values = _turned(*alleles, dosages[columns], np.where(single[columns], 1.0, 2.0))
+            codes, share = _coded(values, where, chromosome)
             if not share:
                 yield None, "without a genotype", None
                 continue
             sv_type, kind, length = _typed(position, ref, alt, None, None, None, svs.get(identifier))
-            yield chromosome, Site(position, _named(identifier, chromosome, position, ref, alt, kind, length), ref, alt, sv_type, None, kind, length, _dosage_quality(codes), True), codes
+            yield chromosome, Site(position, _named(identifier, chromosome, position, ref, alt, kind, length), ref, alt, sv_type, None, kind, length, _estimated(codes, chromosome), True), codes
 
 
 # ---- One file, and one piece of it
@@ -532,13 +575,14 @@ def _bgen_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedS
 
 @dataclass(frozen=True)
 class Source:
-    """A file of genotypes: whose they are, the pieces it is read in, and what reads one."""
+    """A file of genotypes: whose they are, the pieces it is read in, what reads one, and what it says of its genome build and of who is a man."""
 
     path: Path
     people: list[str]
     pieces: list[tuple[Any, ...]]
-    records: Callable[[Path, tuple[Any, ...], Any, StatedSvs], Records]
+    records: Callable[[Path, tuple[Any, ...], Any, StatedSvs, I64Array], Records]
     build: str | None
+    men: list[bool | None]
 
     @classmethod
     def of(cls, path: Path) -> Source:
@@ -546,11 +590,11 @@ class Source:
         if name.endswith((".vcf", ".vcf.gz", ".vcf.bgz", ".bcf")):
             people = _vcf_people(path)
             pieces, build = _vcf_pieces(path)
-            return cls(path, people, pieces, _vcf_records, build)
+            return cls(path, people, pieces, _vcf_records, build, [None] * len(people))
         if name.endswith(".bed"):
-            return cls(path, _plink_people(path), _plink_pieces(path), _plink_records, None)
+            return cls(path, _plink_people(path), _plink_pieces(path), _plink_records, None, _plink_men(path))
         if name.endswith(".bgen"):
-            return cls(path, _bgen_people(path), _bgen_pieces(path), _bgen_records, None)
+            return cls(path, _bgen_people(path), _bgen_pieces(path), _bgen_records, None, _bgen_men(path))
         raise InputError(f"{path}: the name should end in .vcf, .vcf.gz, .bcf, .bed (PLINK 1) or .bgen. For PLINK 2's .pgen, `plink2 --pfile NAME --export bgen-1.2 bits=8` writes a .bgen")
 
     def fingerprint(self) -> str:
@@ -571,7 +615,7 @@ class _Work(NamedTuple):
 class _Reading:
     """What all pieces have in common; each process gets it once."""
 
-    files: list[tuple[Path, Callable[[Path, tuple[Any, ...], Any, StatedSvs], Records], Any]]
+    files: list[tuple[Path, Callable[[Path, tuple[Any, ...], Any, StatedSvs, I64Array], Records], Any]]
     """Of each source its path, what reads a piece, and the places in it of the people who are kept."""
     people: int
     svs: StatedSvs
@@ -586,6 +630,10 @@ def _begin(reading: _Reading) -> None:
     _READING[:] = [reading]
 
 
+_ON_X = "x.npy"
+"""A piece's ``x_copies.counted``, where it has records on X."""
+
+
 def _write_part(folder: Path, number: int, codes: U8Array, sites: Sequence[Site]) -> None:
     """A run of records of one chromosome: the frames of its codes, as many records each as a chunk of the store has, where each ends, and the sites."""
     with open(folder / f"{number}.codes", "wb") as handle:
@@ -596,11 +644,16 @@ def _write_part(folder: Path, number: int, codes: U8Array, sites: Sequence[Site]
     (folder / f"{number}.tsv").write_text("".join(site.line() for site in sites))
 
 
-def _end_part(folder: Path, parts: list[tuple[int, int]], known: I64Array, chromosome: int, codes: U8Array, sites: Sequence[Site]) -> None:
-    """Write a run of records, and count what tells the genome build."""
+def _end_part(folder: Path, parts: list[tuple[int, int]], known: I64Array, on_x: list[I64Array], chromosome: int, codes: U8Array, sites: Sequence[Site]) -> None:
+    """Write a run of records, and count what tells the genome build and who has one copy of X."""
     _write_part(folder, len(parts), codes, sites)
     parts.append((chromosome, len(sites)))
-    known += known_places(chromosome, np.array([site.position for site in sites], dtype=np.int64), [(site.ref, site.alt) for site in sites]).sum(axis=2)
+    positions = np.array([site.position for site in sites], dtype=np.int64)
+    found = known_places(chromosome, positions, [(site.ref, site.alt) for site in sites])
+    known += found.sum(axis=2)
+    if chromosome == X:
+        units = np.array([site.codes_per_unit for site in sites])
+        on_x.append(counted(codes, positions, units, np.array([site.kind == VariantClass.COPY_NUMBER for site in sites]), found[:, 1]))
 
 
 def _read_piece(work: _Work) -> None:
@@ -609,25 +662,30 @@ def _read_piece(work: _Work) -> None:
     path, records, columns = reading.files[work.file]
     parts: list[tuple[int, int]] = []
     left_out: Counter[str] = Counter()
+    known, on_x, haploid = np.zeros((len(_TOLD_BY_PLACES), 2), dtype=np.int64), list[I64Array](), np.zeros(reading.people, dtype=np.int64)
     codes, sites, current, said = np.empty((reading.at_once, reading.people), dtype=np.uint8), list[Site](), 0, time.monotonic()
-    known, counts = np.zeros((len(_TOLD_BY_PLACES), 2), dtype=np.int64), list[list[int]]()
+    counts: list[list[int]] = []
     with work.unit.make(parts=parts, left_out=left_out, known=counts) as folder:
-        for chromosome, site, own in records(path, work.piece, columns, reading.svs):
+        for chromosome, site, own in records(path, work.piece, columns, reading.svs, haploid):
             if chromosome is None or isinstance(site, str) or own is None:
                 left_out[str(site)] += 1
                 continue
             if sites and (chromosome != current or len(sites) == reading.at_once):
-                _end_part(folder, parts, known, current, codes[: len(sites)], sites)
+                _end_part(folder, parts, known, on_x, current, codes[: len(sites)], sites)
                 sites = []
                 if not work.piece and time.monotonic() - said > _TOLD_EVERY:
-                    tell(f"{path.name}: {sum(count for _chromosome, count in parts):,} records read, now at chr{chromosome}:{site.position:,}")
+                    tell(f"{path.name}: {sum(count for _chromosome, count in parts):,} records read, now at {CHROMOSOME_NAMES[chromosome]}:{site.position:,}")
                     said = time.monotonic()
             current = chromosome
             codes[len(sites)] = own
             sites.append(site)
         if sites:
-            _end_part(folder, parts, known, current, codes[: len(sites)], sites)
+            _end_part(folder, parts, known, on_x, current, codes[: len(sites)], sites)
         counts += known.tolist()
+        if on_x:
+            tells = np.sum(on_x, axis=0)
+            tells[HAPLOID] = haploid
+            np.save(folder / _ON_X, tells)
 
 
 def _read_all(works: Sequence[_Work], reading: _Reading, workers: int) -> None:
@@ -662,14 +720,15 @@ class _Parts:
     """A chromosome's records as the pieces left them, one after the other."""
 
     def __init__(self, people: int) -> None:
-        self.people, self.sites = people, list[Site]()
+        self.people, self.sites, self.file = people, list[Site](), list[int]()
         self._files: list[tuple[Path, NDArray, int]] = []
         self._starts = [0]
 
-    def add(self, folder: Path, number: int) -> None:
+    def add(self, folder: Path, number: int, file: int) -> None:
         with open(folder / f"{number}.tsv", encoding="utf-8") as lines:
             own = [Site.of(line) for line in lines]
         self.sites += own
+        self.file += [file] * len(own)
         self._files.append((folder / f"{number}.codes", np.concatenate([[0], np.load(folder / f"{number}.ends.npy")]), len(own)))
         self._starts.append(len(self.sites))
 
@@ -712,6 +771,44 @@ def _blocks(parts: _Parts, order: I64Array, threads: int) -> Iterator[U8Array]:
             yield ahead.popleft().result()
 
 
+def _settled(blocks: Iterator[U8Array], sites: list[Site], file: I64Array, alone: OneCopy) -> Iterator[U8Array]:
+    """X's rows with everybody's values on one scale; and in ``sites``, as each row passes, what follows from them."""
+    first = 0
+    for raw in blocks:
+        own = sites[first : first + len(raw)]
+        numbers, imputed = np.array([site.kind == VariantClass.COPY_NUMBER for site in own]), np.array([site.imputed for site in own])
+        codes, share, spread = alone.settled(raw, np.array([site.position for site in own], dtype=np.int64), file[first : first + len(raw)], numbers, imputed)
+        for row, site in enumerate(own):
+            quality = float(share[row]) if not site.imputed else site.quality if np.isfinite(site.quality) else _dosage_quality(codes[row], float(spread[row]))
+            origin = -int(modal_copy_numbers(codes[row : row + 1] // site.codes_per_unit, np.ones((1, codes.shape[1]), dtype=bool))[0]) if numbers[row] else site.value_origin
+            sites[first + row] = replace(site, quality=quality, value_origin=origin)
+        yield codes
+        first += len(raw)
+
+
+def _one_copy(works: Sequence[_Work], sources: Sequence[Source], people: Sequence[str], build: str, stated: Mapping[str, bool], positions: I64Array) -> OneCopy:
+    """Who has one copy of X (``x_copies``), whose records are at these ``positions``. ``stated``: whether somebody is a man, by the table of ``--sex``."""
+    if build == NOT_STATED:
+        raise InputError("a man has one copy of chromosome X outside the ends that it shares with Y. Where these lie depends on the genome build, which the files have too few common SNVs to tell: say it with --build")
+    said = {name: man for source in sources for name, man in zip(source.people, source.men) if man is not None} | dict(stated)
+    men = {place: said[name] for place, name in enumerate(people) if name in said}
+    by_file = []
+    for number in range(len(sources)):
+        counts = [np.load(work.unit.place / _ON_X) for work in works if work.file == number and (work.unit.place / _ON_X).exists()]
+        by_file.append(np.sum(counts, axis=0) if counts else None)
+    none = np.zeros_like(next(counts for counts in by_file if counts is not None))
+    by_file = [none if counts is None else counts for counts in by_file]
+    one, unsure = who_has_one(np.sum(by_file, axis=0), build, men)
+    if unsure.mean() > MOST_UNSURE and outside_the_ends(positions, build).any():
+        raise InputError(
+            f"whether {np.count_nonzero(unsure):,} of the {len(people):,} people, such as {people[int(np.argmax(unsure))]}, have one copy of chromosome X or two can't be told: the files have too few common SNVs "
+            "there and don't say who is a man. Give a table with the columns id and sex with --sex"
+        )
+    for line in told(one, unsure, men, people):
+        tell(line)
+    return OneCopy.of(build, one, by_file)
+
+
 def _vcf_line(chromosome: str, site: Site) -> str:
     facts = [f"SVTYPE={site.sv_type}"] * (site.sv_type is not None) + [f"END={site.end}"] * (site.end is not None)
     if (site.sv_type is not None or site.alt.startswith("<")) and np.isfinite(site.length):
@@ -729,15 +826,15 @@ _VCF_HEAD = f"""##fileformat=VCFv4.2
 """
 
 
-def _write_chromosome(root: Path, chromosome: str, sites: Sequence[Site], blocks: Iterator[U8Array], people: int, build: str) -> tuple[dict[str, Any], str]:
-    """Write a chromosome's codes and variant table; its identity and the md5 of its sites."""
+def _write_chromosome(root: Path, chromosome: str, sites: Sequence[Site], blocks: Iterator[U8Array], people: int, build: str, with_x: bool) -> tuple[dict[str, Any], str]:
+    """Write a chromosome's codes and variant table; its identity and the md5 of its sites. ``with_x``: the store has X, so each record says whether it is there, and a fit learns what that changes."""
     count = len(sites)
     sums, squares = write_half_codes(root, 0, chromosome, count, people, blocks, codec="zstd")
     position = np.array([site.position for site in sites], dtype=np.int64)
     identifiers = [site.identifier.encode() for site in sites]
     lengths = np.array([site.length for site in sites], dtype=np.float64)
     table = VariantTable(
-        chromosome=np.full(count, chromosome_of(chromosome), dtype=np.int8),
+        chromosome=np.full(count, CHROMOSOMES[chromosome], dtype=np.int8),
         position=position,
         genetic_position_cm=position / 1e6,  # 1e6: a centimorgan for a million bases, about the genome's mean; nothing in a fit reads it
         ref_length=np.array([len(site.ref) for site in sites], dtype=np.int32),
@@ -750,6 +847,7 @@ def _write_chromosome(root: Path, chromosome: str, sites: Sequence[Site], blocks
         sum_code2=squares.astype(np.uint64),
         annotations={
             "quality": np.array([site.quality for site in sites], dtype=np.float64), "sv_length": lengths,
+            **({"chromosome_X": np.full(count, float(chromosome == CHROMOSOME_NAMES[X]))} if with_x else {}),
             REPLACED_BASE: replaced_bases((site.ref for site in sites), (site.alt for site in sites)),
         },
         annotation_legends={},
@@ -798,9 +896,20 @@ def stated_svs(path: Path | None) -> dict[str, tuple[str, float]]:
     return {name: (kind.upper(), length) for name, kind, length in zip(table["id"], table["type"], lengths)}
 
 
-def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, threads: int, memory_bytes: int, build: str | None = None) -> None:
+def stated_men(path: Path | None) -> dict[str, bool]:
+    """The table of ``--sex``: whether somebody is a man, by the ``id``, for everybody whose ``sex`` it gives."""
+    if path is None:
+        return {}
+    table = read_table(path)
+    if missing := {"id", "sex"} - set(table):
+        raise InputError(f"{path} needs the columns id and sex (male or female, or 1 or 2 as in PLINK's files); {', '.join(sorted(missing))} isn't there")
+    return {name: _MEN[sex.lower()] for name, sex in zip(table["id"], table["sex"]) if sex.lower() in _MEN}
+
+
+def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, threads: int, memory_bytes: int, build: str | None = None, sex: Path | None = None) -> None:
     """``sv-pgs import``: write the genotypes of ``files`` as the store ``store``, for the people whom all of them have. ``svs`` is a table of the types and lengths of
-    structural variants, for files that can't say them, and ``build`` (BUILDS) the genome build of files that don't tell it."""
+    structural variants, for files that can't say them, ``build`` (BUILDS) the genome build of files that don't tell it, and ``sex`` a table of who is a man, for files
+    with chromosome X that don't."""
     if store.exists():
         raise FileExistsError(f"{store} exists already. Choose another name, or delete it")
     for path in files:
@@ -810,13 +919,13 @@ def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, threa
     folder.mkdir(parents=True, exist_ok=True)
     with kept_in(folder / "log.txt"):
         tell(f"import: working in {folder}. You can stop it at any time; the same command goes on from there")
-        _import(files, folder, svs, threads, memory_bytes, build)
+        _import(files, folder, svs, threads, memory_bytes, build, stated_men(sex))
     os.rename(folder / "store", store)
     remove_tree(folder)
     tell(f"import: done, {store} is ready for `sv-pgs fit` and `sv-pgs score`")
 
 
-def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int, memory_bytes: int, build: str | None) -> None:
+def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int, memory_bytes: int, build: str | None, men: Mapping[str, bool]) -> None:
     """Write the store into ``folder``, where the pieces are kept too."""
     sources = [Source.of(path) for path in files]
     said = {source.build: str(source.path) for source in sources if source.build} | ({build: "--build"} if build else {})
@@ -834,10 +943,10 @@ def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int,
         facts = {"file": source.fingerprint(), "places": file_digest(FILE), "people": digest(people), "svs": digest(sorted((name, kind, repr(length)) for name, (kind, length) in stated.items()))}
         works += [_Work(number, piece, Unit(folder / f"{number}.{index}", {**facts, "piece": repr(piece)})) for index, piece in enumerate(source.pieces)]
     if not works:
-        raise InputError(f"{', '.join(str(path) for path in files)}: no records on chromosomes 1 to 22")
+        raise InputError(f"{', '.join(str(path) for path in files)}: no records on chromosomes 1 to 22 or X")
     tell(f"reading {len(people):,} people from {', '.join(path.name for path in files)} on {threads} processors")
     _read_all(works, _Reading(read_from, len(people), stated, at_once), threads)
-    _write_store(works, people, folder / "store", _build(sources, works, build), [path.name for path in files], stated, threads)
+    _write_store(works, sources, people, folder / "store", _build(sources, works, build), men, stated, threads)
 
 
 def _seen(counts: I64Array) -> str:
@@ -875,16 +984,17 @@ def _build(sources: Sequence[Source], works: Sequence[_Work], stated: str | None
     return next(iter(builds), NOT_STATED)
 
 
-def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: str, names: list[str], stated: StatedSvs, threads: int) -> None:
+def _write_store(works: Sequence[_Work], sources: Sequence[Source], people: list[str], root: Path, build: str, men: Mapping[str, bool], stated: StatedSvs, threads: int) -> None:
     if root.exists():
         remove_tree(root)
-    found: dict[int, list[tuple[Path, int]]] = {}
+    names = [source.path.name for source in sources]
+    found: dict[int, list[tuple[Path, int, int]]] = {}
     left_out: Counter[str] = Counter()
     for work in works:
         values = (work.unit.record() or {})["values"]
         left_out.update(values["left_out"])
         for number, (chromosome, _records) in enumerate(values["parts"]):
-            found.setdefault(chromosome, []).append((work.unit.place, number))
+            found.setdefault(chromosome, []).append((work.unit.place, number, work.file))
     for reason, count in left_out.items():
         tell(f"left out: {count:,} records {reason}")
     if not found:
@@ -892,24 +1002,28 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
 
     def parts_of(chromosome: int) -> _Parts:
         parts = _Parts(len(people))
-        for place, number in found.get(chromosome, ()):
-            parts.add(place, number)
+        for place, number, file in found.get(chromosome, ()):
+            parts.add(place, number, file)
         return parts
+
+    alone = _one_copy(works, sources, people, build, men, np.array([site.position for site in parts_of(X).sites], dtype=np.int64)) if X in found else None
 
     kinds: Counter[str] = Counter()
     imputed: list[float] = []
     unmeasured: list[str] = []
     identities, md5s, counts, matched = {}, [], [], 0
-    chromosomes = [f"chr{number}" for number in sorted(found)]
+    chromosomes = [CHROMOSOME_NAMES[number] for number in sorted(found)]
     root.mkdir()
     with write_packed(root / SITES_FILE) as sites_file:
         sites_file.write(_VCF_HEAD + f"##reference={build}\n" + "".join(f"##contig=<ID={name}>\n" for name in chromosomes) + "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
         for chromosome in chromosomes:
-            parts = parts_of(int(chromosome[3:]))
+            parts = parts_of(CHROMOSOMES[chromosome])
             order = np.argsort([site.position for site in parts.sites], kind="stable")
             sites = [parts.sites[place] for place in order.tolist()]
             blocks = _blocks(parts, order, threads)
-            identities[chromosome], md5 = _write_chromosome(root, chromosome, sites, blocks, len(people), build)
+            if alone is not None and CHROMOSOMES[chromosome] == X:
+                blocks = _settled(blocks, sites, np.array(parts.file, dtype=np.int64)[order], alone)
+            identities[chromosome], md5 = _write_chromosome(root, chromosome, sites, blocks, len(people), build, alone is not None)
             sites_file.writelines(_vcf_line(chromosome, site) for site in sites)
             kinds.update(site.kind.value for site in sites)
             imputed += [site.quality for site in sites if site.imputed]
@@ -925,6 +1039,8 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
         raise InputError(f"none of the {len(stated):,} IDs in the table of structural variants is in {', '.join(names)}; the table has {', '.join(list(stated)[:3])}")
     if stated:
         tell(f"{matched:,} of the {len(stated):,} structural variants in the table are in the files")
+    if alone is not None:
+        write_table(root / X_FILE, ("id", "copies"), zip(people, np.where(alone.one, 1, 2).tolist()))
     _finish(root, chromosomes, counts, md5s, identities, people)
     tell(f"{len(people):,} people, {sum(counts):,} records: " + ", ".join(f"{count:,} {kind}" for kind, count in kinds.most_common()))
     if imputed:
