@@ -582,7 +582,9 @@ def chains_of(part: Part, count: int) -> Part:
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
     """The host's bytes of ``chains``, beside the laws they share and the sums of their sets. Each holds its effects, of every person its weight, image and carried residual in single
     and its mask and residual in double precision, for the moment in which a read begins the weighted residual twice more (while the chains are made it is less), and what it finds at a piece, also for ``numbers`` of the
-    law. The piece's terms under each node, and what was seen of the nodes, are there once for each processor."""
+    law. The piece's terms under each node, and what was seen of the nodes, are there once for each processor.
+
+    Fits begin a read one after the other, and only then are they laid side by side (``_OneSet``), one array by person at a time: that has its room where the weighted residuals were."""
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("weight", "image", "carried")) + double * len(("mask", "residual", "weighted", "weighted by person"))
     at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
@@ -638,6 +640,11 @@ def _alike(wanted: Sequence[PieceChains]) -> list[list[PieceChains]]:
         else:
             found.append(chains)
     return sets
+
+
+def widest_set(chains: int, fits: int) -> int:
+    """The most chains that a set of so many ``fits`` has, none of them with more than ``chains`` (``_alike``)."""
+    return min(fits * chains, max(chains, _TOGETHER))
 
 
 class _Weighed:

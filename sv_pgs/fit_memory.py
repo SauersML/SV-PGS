@@ -24,7 +24,7 @@ from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
-from sv_pgs.piece_chains import chains_bytes, explained_bytes
+from sv_pgs.piece_chains import chains_bytes, explained_bytes, widest_set
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
 from sv_pgs.product_statistics import BLOCK_RECORDS
@@ -212,7 +212,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates))
     saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
-    together = learning.traits * max(chains, learning.sampling)  # the chains in one product
+    together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
     return once_bytes(size, together) + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 

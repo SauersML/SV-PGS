@@ -349,7 +349,7 @@ class Journal(_Course):
             wait([self._writing])
         self._saves, self._running, self._new = number, False, False
         self._saved, self._waited = began, time.monotonic() - began
-        timing("fit_journal", self._waited, saves=number, answers=len(self._answers), copied=round(copied * size / GB, 3))
+        timing("fit_journal", self._waited, saves=number, answers=len(self._answers), copied=f"{copied * size / GB:.3f}")
 
     def _taken(self) -> tuple[int, dict[int, Laid], Laid, set[int]]:
         """The fit as it is now: the save's number, what is written with it, its course, and all the numbers that this needs."""

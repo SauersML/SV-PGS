@@ -596,6 +596,7 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
     # A set has a largest size, and a fit goes into the first that has room for it.
     monkeypatch.setattr(piece_chains, "_TOGETHER", 6)
     assert [[together.index(own) for own in those] for those in piece_chains._alike(together)] == [[0, 2], [1]]
+    assert [piece_chains.widest_set(chains, fits) for chains, fits in ((3, 1), (3, 2), (4, 9), (7, 2))] == [3, 6, 6, 7]
 
 
 def test_fits_with_other_covariates_and_people_have_their_own_bits_in_one_set() -> None:
