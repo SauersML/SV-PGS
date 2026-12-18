@@ -25,7 +25,7 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, VariantTable
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, record_lengths
 from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
@@ -350,15 +350,6 @@ def drawn(
     with ThreadPoolExecutor(workers) as pool, threadpool_limits(1, user_api="blas"):
         each(pool, add, range(0, law.shape[0], step))
     return tally, values
-
-
-def record_lengths(table: VariantTable) -> F64Array:
-    """Each record's length in bases: its ``sv_length`` where the store has one, else by how much its alleles differ in length; NaN for a
-    record other than an SNV where neither says anything."""
-    lengths = np.abs(np.asarray(table.ref_length, dtype=np.float64) - np.asarray(table.alt_length, dtype=np.float64))
-    lengths[(lengths == 0) & (np.asarray(table.variant_class) != VARIANT_CLASS_LEGEND.index(SNV))] = np.nan
-    stated = np.asarray(table.annotations.get("sv_length", lengths), dtype=np.float64)
-    return np.where(np.isfinite(stated), stated, lengths)
 
 
 REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "left_of_prior", "chance_it_matters", "note")

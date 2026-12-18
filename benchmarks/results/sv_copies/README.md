@@ -1,5 +1,9 @@
 # How much of a causal SV does the best score hold if near copies of it are around?
 
+<!-- version -->
+*Made with da5fcc69 (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Not decided. Two formulas were to be told apart on 28 structural variants (SVs) with near copies: the best score holds .73 of what is the SV's
 own, one formula says .66 (off by .070, standard error .073), the other .83 (off by -.101, .058). Both are within two standard errors.
 

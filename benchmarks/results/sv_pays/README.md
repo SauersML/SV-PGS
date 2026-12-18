@@ -1,5 +1,9 @@
 # When does a structural variant pay, beyond the people times the variance it explains?
 
+<!-- version -->
+*Made with a6be28f8 (2026-12-16), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** All of this is from simulated people. What SVs add falls with the errors in their calls: calls that agree with the truth with an r2 of 0.95 keep 0.87 of the gain, with 0.8 about half and
 with 0.5 a fifth. A neighbour that is nearly the same record as the SV in the training people costs nothing at home. In an ancestry where it says nothing about the SV it costs accuracy from an r2 of about 0.9 on, and at an r2
 of 1 everything that the SVs add there. A thousand admixed Africans among 10,000 training people make the whole score much better in admixed Africans, but hardly change what SVs add per share of the variance. If all that is
@@ -200,18 +204,4 @@ All fits were made again at b69653a6, which doesn't have that stage. Everything 
 
 ## Run it again
 
-`COHORT` is the cohort `wide` and `tagging.npz` its table, both as in [`sv_gain`](../sv_gain/README.md). The expectations:
-
-    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --measurement tagged_0.9 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 --workers 8 --out tagged_0.9
-    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --trained EUR+AFR_admixed:300 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 --workers 8 --out mix_300
-    uv run python -m benchmarks.prior_study.traits --cohort COHORT --seeds 18 --heritabilities 0.2 \
-        --scenarios sv_10_often sv_10_often_binary_50 sv_10_often_binary_10 sv_10_often_binary_2
-    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --heritability 0.2 --cases 0.02 --trained all --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 --workers 8 --out cases_0.02
-    uv run python -m benchmarks.sv_pays predict --tags tagged_* --mixes mix_* --cases cases_* --commit COMMIT
-
-and the same with the other values. A fit, one for each value:
-
-    uv run python -m benchmarks.prior_study.arms fit --cohort COHORT --arm one_density --measurement misread_0.8 --train 10000 \
-        --train-group all --scenarios sv_10_often --heritabilities 0.05 --seeds 3 --out FITS
-    uv run python -m benchmarks.sv_pays rows --cohort COHORT --results FITS --tagging tagging.npz
-    uv run python -m benchmarks.summarize
+[`run.toml`](run.toml) has the commands. The scripts of the expectations and the verdicts are no longer on main but at `4416905699a0`.

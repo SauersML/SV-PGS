@@ -172,7 +172,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('device_sweep.py', 'GRAM_COLUMNS'): ('derived', frozenset({16}), "panels whose columns are decoded together: a sixteenth of a decoding and a launch per panel, and three dense arrays of 512 columns, 1.2 GB at 100,000 people"),
     ('piece_sweeps.py', 'PIECE'): ('derived', frozenset({1024}), 'the records with one correlation for all orders and traits: 2 kB a record, which stays in a core\'s share of the third-level cache. The solution does not depend on it'),
     ('piece_sweeps.py', '_PRODUCTS'): ('derived', frozenset({10.0}), 'measured: a visit\'s products with the genotypes took 4 to 23 passes over its members at 100,000 people, 2.5 to 4.4 at 12,000. Another value changes the time: 3 took 2 to 3 % more, and solves ended no lower with either'),
-    ('linked_effects.py', '_SIDE'): ('derived', frozenset({64}), 'the records eliminated at once, whose columns stay in a core\'s second-level cache; it changes the time alone'),
     ('piece_sweeps.py', '_SIDE'): ('derived', frozenset({64}), 'the rows and columns of a table written with their mirror image: 8 kB each, so both stay in the first-level cache; it changes the time alone'),
     ('piece_sweeps.py', '_SQUARE'): ('derived', frozenset({128}), 'the members whose first laws one task makes; it changes the time alone'),
     ('piece_sweeps.py', '(_LN2_HIGH, _LN2_LOW)'): ('math', frozenset({0.693147180369123816490, 1.90821492927058770002e-10}), 'log 2 split after 32 bits (fdlibm, e_exp.c)'),

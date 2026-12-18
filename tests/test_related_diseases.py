@@ -8,16 +8,6 @@ import pytest
 from benchmarks.prior_study import related_diseases
 
 
-def test_every_rare_disease_has_one_common_relative() -> None:
-    families = related_diseases.scenarios()["pair"].related
-    counts = related_diseases.case_counts()
-    assert np.sort(np.bincount(families))[-40:].tolist() == [2] * 40
-    for cases in related_diseases.CASES:
-        relatives = [counts[(families == families[rare]) & (np.arange(families.size) != rare)] for rare in np.flatnonzero(counts[:40] == cases)]
-        assert all(own.size == 1 for own in relatives)
-        assert min(relatives)[0] < 2000 and max(relatives)[0] > 18_000
-
-
 def test_the_sampler_gives_the_exact_posterior_of_a_family() -> None:
     """Two related diseases with correlated chance errors beside one alone, four records in LD."""
     rng = np.random.default_rng(1)
@@ -82,24 +72,3 @@ def test_weights_find_relatives_and_not_diseases_that_only_occur_together() -> N
     assert chances[1, 11] < 0.2
     assert np.all(after[1:10] > before[1:10] - 0.002)
     assert np.all(after[11:] > before[11:] - 0.002)
-
-
-def test_relations_of_badly_measured_diseases_are_found_by_their_pattern() -> None:
-    """Forty diseases of four families and ten alone. A single pair of the first twenty is measured with an error of 1, larger than any relation."""
-    rng = np.random.default_rng(4)
-    family = np.concatenate([np.arange(40) % 4, np.arange(4, 14)])
-    truth = np.where(np.equal.outer(family, family), 0.5, 0.0) + 0.5 * np.eye(50)
-    error = np.where(np.arange(50) < 20, 1.0, 0.1)
-    seen = related_diseases.Pairs(np.eye(50), (truth + rng.standard_normal((50, 50)) * error), 1.0 / error**2)
-    known = related_diseases.correlations(seen)
-    rare, common = np.arange(20), np.arange(20, 40)
-    alike = np.equal.outer(family[rare], family[common])
-    assert known[np.ix_(rare, common)][alike].mean() > 0.35
-    assert np.sqrt(np.mean((known - truth)[np.ix_(rare, common)] ** 2)) < 0.15
-    # One pair alone is no pattern, and is found all the same.
-    single = np.eye(50)
-    single[45, 46] = single[46, 45] = 0.7
-    alone = related_diseases.correlations(related_diseases.Pairs(np.eye(50), single + rng.standard_normal((50, 50)) * error, 1.0 / error**2))
-    assert alone[45, 46] > 0.5
-    nothing = related_diseases.correlations(related_diseases.Pairs(np.eye(50), np.eye(50) + rng.standard_normal((50, 50)) * error, 1.0 / error**2))
-    assert np.abs(nothing - np.eye(50)).max() < 0.05

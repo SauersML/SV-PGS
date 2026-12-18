@@ -1,5 +1,9 @@
 # What does a rare disease gain from a common relative?
 
+<!-- version -->
+*Made with ce4e83f8 (2026-12-17). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *The question, the design, the guesses and the rule were written down before the first fit (1a98eca1).*
 
 **Answer.** With one common relative whose effects have a correlation of .5, a disease with 200 cases gets an r2 of .044 in place of .005 (gain .040, standard error .003), and one with 500 cases

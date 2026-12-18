@@ -33,11 +33,11 @@ from sv_pgs.artifact import (
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.content_identity import named_digest
 from sv_pgs.data import InputError
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5, write_column
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.finished import named_digest
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
@@ -516,25 +516,36 @@ def test_an_unconverged_fit_says_what_was_left_or_that_nobody_knows() -> None:
     assert "a gain of 3 nats" in known and "not known" in before and before.endswith("promised 12.5 nats") and never.endswith("not known at the state it returned")
 
 
-def test_the_score_command_leaves_out_the_models_whose_fit_failed(tmp_path: Path, store_root: Path, caplog, capsys) -> None:
+def test_the_models_whose_fit_failed_are_named_and_cost_the_others_no_score(tmp_path: Path, store_root: Path, caplog, capsys) -> None:
     model = _model(np.random.default_rng(9), store_root)
     failed, scored = model.model_names
     samples, covariates = np.arange(5), np.zeros((5, _COVARIATES))
     np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
+    broken = {}
     for name, met, refusals, status in (
         ("one", [False, True], ("model 0: the fit failed: no start",), FAILED_FITS), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start"), 1),
     ):
-        broken = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
-        save_model(tmp_path / name, broken)
+        broken[name] = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
+        save_model(tmp_path / name, broken[name])
         assert main(["score", str(tmp_path / name), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / f"{name}.scores.npz")]) == status
     lines = capsys.readouterr().err.splitlines()
-    (refused,) = [line for line in lines if "Model cannot be scored: " in line]
-    assert f"{failed} FAILED: " in caplog.text and "no start" in refused and not (tmp_path / "both.scores.npz").exists()
+    (refused,) = [line for line in lines if line.startswith("sv-pgs score: no model has a fit")]
+    assert f"{failed} FAILED: " in caplog.text and all(f"{name} FAILED: no start" in refused for name in model.model_names) and not (tmp_path / "both.scores.npz").exists()
     assert f"sv-pgs score: {failed} FAILED, its model has no effects: no start" in lines
     with np.load(tmp_path / "one.scores.npz") as scores:
         assert (scores["model_names"].tolist(), scores["failed"].tolist(), scores["failed_reasons"].tolist()) == ([scored], [failed], ["no start"])
-        expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())
-        np.testing.assert_allclose(scores["genetic_mean"][:, 0], expected.genetic.means[:, 1], rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+        written = scores["genetic_mean"]
+    # From Python the same, also beside a fit of which nothing is left.
+    with DosageStore.open(store_root) as store:
+        expected = predict(model, store, samples, covariates, cpu_budget())
+        one = predict(broken["one"], store, samples, covariates, cpu_budget())
+        beside = predict_models((broken["both"], broken["one"]), store, samples, covariates, cpu_budget())
+        with pytest.raises(InputError, match="no model has a fit"):
+            predict(broken["both"], store, samples, covariates, cpu_budget())
+    assert (one.model_names, one.failed, expected.failed) == ((scored,), {failed: "no start"}, {}) and beside.model_names == (scored,)
+    for means in (written, one.genetic.means, beside.genetic):
+        np.testing.assert_allclose(means, expected.genetic.means[:, [1]], rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+    np.testing.assert_allclose(one.predictive_variance, expected.predictive_variance[:, [1]], rtol=1e-12)
 
 
 def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_scores(store_root: Path, caplog) -> None:

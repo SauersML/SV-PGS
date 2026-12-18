@@ -1,5 +1,9 @@
 # Do variants that break the same gene in the same way help each other in a polygenic score?
 
+<!-- version -->
+*Made with ff92a7e3 (2026-12-16), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *The question, the design and the rule were written down before anything was simulated. A later change says when it was made, and why.*
 
 **Question.** Most structural variants (SVs) are too rare to be measured one by one, and one that nobody in training carries gets no

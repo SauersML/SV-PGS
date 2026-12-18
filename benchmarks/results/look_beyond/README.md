@@ -1,5 +1,9 @@
 # Do yes/no scores get better if no solve ends before a look beyond its end?
 
+<!-- version -->
+*Made with f7c632fd (2026-12-17).*
+<!-- /version -->
+
 **Answer.** No. With the look, r2 changed by -.0002 (standard error .0005) over 234 yes/no traits, and in none of the four settings did it rise by more than
 its standard error. The fits took 1.7% more processor time. So the look was taken out.
 

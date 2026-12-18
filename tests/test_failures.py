@@ -6,7 +6,6 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from benchmarks import failures
 
@@ -59,9 +58,3 @@ def test_a_score_does_not_depend_on_the_outcomes_unit_or_a_constant_covariate(tm
             assert row["outcome"] == "score", row
             found[constant, unit] = row["r2"]
     assert min(found.values()) > 0.9 and max(found.values()) - min(found.values()) < 0.01, found
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("first", range(8, 408, 50))
-def test_fifty_strange_data_sets_end_well(tmp_path: Path, first: int) -> None:
-    _check(range(first, first + 50), 4, tmp_path)

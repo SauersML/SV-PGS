@@ -23,7 +23,7 @@ from all_of_us import bucket, run as study_run
 from all_of_us.bucket import DownloadFailed, GcsRemote
 from all_of_us.mirror import PushIncomplete, bases_of, fetch_units, push, supersede
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, key_at, superseded
-from sv_pgs.units import RECORD, UNDER_WAY, Unit, discard, facts
+from sv_pgs.finished import RECORD, UNDER_WAY, Unit, discard, facts
 from tests.directory_remote import DirectoryRemote, bring
 
 
@@ -59,7 +59,7 @@ def _tree(root: Path) -> dict[str, bytes]:
 
 
 def _unit(run: Path, name: str, inputs: str = "inputs", payload: bytes = b"gram") -> Unit:
-    """The unit restart/``name`` (``sv_pgs.units``) made from ``inputs``."""
+    """The unit restart/``name`` (``sv_pgs.finished``) made from ``inputs``."""
     unit = Unit(run / "restart" / name, facts({"inputs": inputs}))
     with unit.make() as folder:
         _write(folder / "ld" / "gram.f32", payload)
@@ -500,21 +500,21 @@ def test_the_first_failed_download_ends_the_others(tmp_path: Path, monkeypatch) 
 
 
 def test_a_download_keeps_the_digest_of_every_byte_it_wrote_so_the_store_digest_reads_none_of_them(tmp_path: Path, monkeypatch) -> None:
-    from sv_pgs import content_identity
+    from sv_pgs import finished
 
     run, remote = _stores(tmp_path / "run", ("store", "measurement", "direct_sv")), DirectoryRemote(tmp_path / "mirror")
-    monkeypatch.delenv(content_identity.RESTORED_DIGESTS, raising=False)
-    expected = {step: content_identity.tree_digest(run / step / "store") for step in ("store", "measurement", "direct_sv")}
+    monkeypatch.delenv(finished.RESTORED_DIGESTS, raising=False)
+    expected = {step: finished.tree_digest(run / step / "store") for step in ("store", "measurement", "direct_sv")}
     push(run, remote)
-    monkeypatch.setenv(content_identity.RESTORED_DIGESTS, str(tmp_path / "restored-digests"))
+    monkeypatch.setenv(finished.RESTORED_DIGESTS, str(tmp_path / "restored-digests"))
     restored = tmp_path / "restored"
     bring(restored, remote)
 
     def unread(path, stamp):
         pytest.fail(f"{path} was read again after its download")
 
-    monkeypatch.setattr(content_identity, "_hashed", unread)
-    assert {step: content_identity.tree_digest(restored / step / "store") for step in expected} == expected
+    monkeypatch.setattr(finished, "_hashed", unread)
+    assert {step: finished.tree_digest(restored / step / "store") for step in expected} == expected
 
 
 def test_a_record_on_the_mirror_does_not_hide_a_missing_file(tmp_path: Path) -> None:

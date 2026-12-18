@@ -6,12 +6,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, record_lengths
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import (
     ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Finding, Layout, Tally, covariances, drawn, finding,
-    partners, quantities, record_lengths, taught, undetermined, variant_types, verdict, without_trend,
+    partners, quantities, taught, undetermined, variant_types, verdict, without_trend,
 )
 from tests.oracles import draws_of
 
@@ -65,7 +65,7 @@ def test_lengths_come_from_the_store_or_from_the_alleles() -> None:
     table = SimpleNamespace(ref_length=np.array([1, 80, 1, 600, 1]), alt_length=np.array([1, 1, 5, 600, 1]), variant_class=np.array(kinds, dtype=np.uint8), annotations={})
     np.testing.assert_array_equal(record_lengths(table), [0, 79, 4, np.nan, np.nan])
     table.annotations["sv_length"] = np.array([np.nan, np.nan, 4, 600, 3_000])
-    np.testing.assert_array_equal(record_lengths(table), [0, 79, 4, 600, 3_000])
+    np.testing.assert_array_equal(record_lengths(table), [np.nan, np.nan, 4, 600, 3_000])  # where the store doesn't know, a symbolic allele's name doesn't either
 
 
 def test_partners_are_the_nearest_small_variants_of_the_same_frequency(study) -> None:

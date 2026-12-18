@@ -29,14 +29,12 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, NDArray
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import REPORT, effect_report
-from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
     BatchReducer,
     GeneticScores,
@@ -45,7 +43,8 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals, what_was_left
+from sv_pgs.finished import layout_digest, named_digest, portable, tree_digest
+from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -255,9 +254,17 @@ def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
     )
 
 
-def _without_failed(model: FittedModel) -> FittedModel:
-    """``model`` without those whose fit failed, which are never scored; as it is where none or every one did."""
-    return model_subset(model, [name for name in model.model_names if name not in model.failed]) if 0 < len(model.failed) < len(model.model_names) else model
+def _with_fit(models: Sequence[FittedModel]) -> tuple[list[FittedModel], dict[str, str]]:
+    """``models`` without those whose fit failed, which are never scored, and these by name, each with the reason. Refused where none is left."""
+    left, failed = [], {}
+    for model in models:
+        own = model.failed
+        failed |= own
+        if len(own) < len(model.model_names):
+            left.append(model_subset(model, [name for name in model.model_names if name not in own]) if own else model)
+    if not left:
+        raise InputError(f"no model has a fit, so there is nothing to score. {'; '.join(f'{name} FAILED: {reason}' for name, reason in failed.items())}")
+    return left, failed
 
 
 def model_part(model: FittedModel, name: str, kept_records: BoolArray, part_name: str) -> FittedModel:
@@ -338,7 +345,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
 
 
 def _arrays_sha256(path: Path) -> str:
-    """The SHA-256 of arrays.npz, which ``save_model`` writes and ``load_model`` checks. ``content_identity.file_digest`` cannot
+    """The SHA-256 of arrays.npz, which ``save_model`` writes and ``load_model`` checks. ``finished.file_digest`` cannot
     serve: under a mounted bucket it is the object's generation, size and CRC32C."""
     with open(path, "rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -402,19 +409,25 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
 
 @dataclass(frozen=True)
 class MeanScores:
-    """Posterior-mean genetic scores and linear predictors (with the intercept and covariates), [samples, models]."""
+    """Posterior-mean genetic scores and linear predictors (with the intercept and covariates), [samples, ``model_names``]. The
+    models without a fit have no column: ``failed`` names them, each with the reason."""
 
+    model_names: tuple[str, ...]
+    failed: dict[str, str]
     genetic: F64Array
     linear_predictor: F64Array
 
 
 @dataclass(frozen=True)
 class Prediction:
-    """Predictions [samples, models]. ``genetic`` holds the posterior-mean scores and their variances over K draws of the
+    """Predictions [samples, ``model_names``]. The models without a fit have no column: ``failed`` names them, each with the reason.
+    ``genetic`` holds the posterior-mean scores and their variances over K draws of the
     fitted law (``fast_scoring``); ``linear_predictor`` adds the intercept and the covariates. ``predictive_mean`` is that for a
     quantitative trait and P(y = 1) for a binary one, over the covariates' own variance and one genetic variance for everyone
     (``ScoringModel.genetic_variance``); ``predictive_variance`` is the predictor's variance over the draws plus the noise's, or p (1 - p)."""
 
+    model_names: tuple[str, ...]
+    failed: dict[str, str]
     genetic: GeneticScores
     linear_predictor: F64Array
     predictive_mean: F64Array
@@ -444,10 +457,9 @@ def _checked_people(store: DosageStore, sample_indices: NDArray, covariates: NDA
 
 def _checked_store(models: Sequence[FittedModel], store: DosageStore) -> None:
     """Refuse a store whose records are not the training store's: the same variants, alleles, order and dosage units
-    (``feature_identity.layout_digest``). A store that does not record its alleles must be the training store itself."""
+    (``finished.layout_digest``). A store that does not record its alleles must be the training store itself."""
     layout, whole = sites_digest(store.root), None
     for model in models:
-        require_scorable(model)
         if layout != model.provenance.sites_digest:
             raise InputError(
                 f"{store.root} has a different variant layout than the store the model was fitted on: a model scores only a store "
@@ -482,25 +494,27 @@ def predict_models(
     covariates: F64Array,
     budget: ComputeBudget,
 ) -> MeanScores:
-    """The mean scores of every model of every fitted model in ``models``, in order, from one read of the store.
+    """The mean scores of every model with a fit of every fitted model in ``models``, in order, from one read of the store.
 
     The fitted models were saved separately but must share their covariates (``covariate_names``, which ``covariates``
     follows without the intercept). ``sample_indices`` are ascending."""
     if any(model.covariate_names != models[0].covariate_names for model in models):
         raise ValueError("models scored in one read must share their covariate names.")
+    models, failed = _with_fit(models)
     _checked_store(models, store)
     samples, values = _checked_people(store, sample_indices, covariates, models[0].covariate_names)
     genetic, linear_predictor = _scores(models, store, samples, values, budget, None)
-    return MeanScores(genetic.means, linear_predictor)
+    return MeanScores(tuple(name for model in models for name in model.model_names), failed, genetic.means, linear_predictor)
 
 
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
-    """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
+    """Score the models of ``model`` that have a fit on the store columns ``sample_indices``, distinct and in any order, whose covariates are
     ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model whose
     search did not settle (``prior_settled``) has no variances (NaN) unless its posterior was ``sampled``: its draws spread about the state it stopped at, not about
     a solution, where sampled ones spread as the posterior at the prior it returns. One
     that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
     predictive variance stands, since what a fit does not explain is in its noise."""
+    (model,), failed = _with_fit([model])
     _checked_store([model], store)
     samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
     drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
@@ -534,6 +548,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     predictive_variance[:, ~known] = np.nan
     given = np.argsort(order)
     return Prediction(
+        model_names=model.model_names, failed=failed,
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],
         predictive_mean=predictive_mean[given], predictive_variance=predictive_variance[given],
     )
@@ -554,7 +569,8 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
     people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
     if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
         raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
-    names, failed, model = model.model_names, model.failed, _without_failed(model)
+    names = model.model_names
+    (model,), failed = _with_fit([model])
     if prevalence is not None:
         prevalence = np.asarray(prevalence)[[names.index(name) for name in model.model_names]]
     with DosageStore.open(store_path) as store:
@@ -580,7 +596,6 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
-    failed, model = model.failed, _without_failed(model)
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(
@@ -594,6 +609,7 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         values = values[:, [names.index(name) for name in model.covariate_names]]
     with DosageStore.open(store_path) as store:
         prediction = predict(model, store, people["sample_indices"], values, budget)
+    model = model_subset(model, prediction.model_names)
     unsampled = ~np.asarray(model.certificate["sampled"], dtype=bool) & np.isfinite(prediction.genetic.variances).all(axis=0)
     if unsampled.any():
         LOGGER.warning(
@@ -605,8 +621,8 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
             np.savez(
                 handle,
                 model_names=np.array(model.model_names),
-                failed=np.array(list(failed), dtype=str),
-                failed_reasons=np.array(list(failed.values()), dtype=str),
+                failed=np.array(list(prediction.failed), dtype=str),
+                failed_reasons=np.array(list(prediction.failed.values()), dtype=str),
                 converged=model.converged,
                 penalty_weights=model.certificate["penalty_weights"],
                 never_tried=model.certificate["never_tried"],
@@ -620,4 +636,4 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
             handle.flush()
             os.fsync(handle.fileno())
         os.rename(staging / output.name, output)
-    return failed
+    return prediction.failed

@@ -1,5 +1,9 @@
 # Do variants that break the same gene help each other when the trait is a yes or a no?
 
+<!-- version -->
+*Made with 59accff7 (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Nothing goes wrong with yes/no traits, and 10,000 people are too few to see a gain. All 192 fits converged. Where nothing is shared, gene columns cost nothing. Where 0.7 of
 the effect is shared, both parts do as well as own effects only, within the error.
 
