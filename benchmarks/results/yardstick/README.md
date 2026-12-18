@@ -4,12 +4,10 @@
 *Made with a5827f0d (2026-12-18), the newest of 4 versions here.*
 <!-- /version -->
 
-**Answer.** None of the twelve hard settings here is like a real trait studied in 100,000 people. In five settings that are, SV-PGS is ahead of each of the four other methods on average. In the hard ones it is ahead of each on average too since measured traits learn their law from samples (`a5827f0da5`); before that it was behind two of them.
-**It is still behind in one of the twelve: with 20 annotations that say nothing,** by .036 (.013) to LDpred2, .026 (.010) to the elastic net and .023 (.009) to ridge regression.
-With the numbers of real traits `b43345b930` leads LDpred2 by .015 of r2 (standard error .005), the elastic net by .018 (.005), ridge regression by .043 (.009) and ridge regression per standard deviation by .067 (.011). For the most polygenic traits LDpred2 leads, by .014 (.007).
-It is told where genes are, which the others can't use, but it doesn't use it either.
-With 2 % cases a gain of its predicted risks over those from the covariates alone isn't shown.
-All of the lead comes from half of the fits. In the other half the package never tried any of the 17 weights of its prior's finer parts, and there it is level with LDpred2 and the elastic net or slightly behind.
+**Answer.** For measured traits it is behind in one of twelve settings that were made to be hard for it: **with 20 annotations that say nothing,** by .036 of r2 (standard error .013) to LDpred2, .026 (.010) to the elastic net
+and .023 (.009) to ridge regression (`a5827f0da5`). In the other eleven none of the four other methods is surely ahead, and on average over all twelve it leads each of them, by .032 to .107. No real trait in 100,000 people
+is like these twelve. In three settings with the numbers of real traits it leads LDpred2 by .023 (.008), the elastic net by .030 (.010), ridge regression by .054 (.011) and ridge regression per standard deviation by .088 (.012).
+For yes/no traits there is no answer for today's version: the two settings with diseases were fitted with `b43345b930` alone.
 
 The hard settings were chosen because the package looked weak in them. Before the repair of V it was behind the elastic net by .033 (.006) and LDpred2 by .021 (.006), level with ridge regression (.007 ahead, .006), and ahead of ridge regression per standard deviation by .040 (.007).
 The .021 looks better than most settings do: in one of them, where effects jump in size at a frequency of 2 %, SV-PGS is far ahead of LDpred2, and over the other eleven it is behind by .035. With a learned slope of effect

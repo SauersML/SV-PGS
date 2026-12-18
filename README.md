@@ -4,13 +4,28 @@ A polygenic score predicts a trait from a person's genome. SV-PGS learns one fro
 model, SNVs and short indels as well as structural variants and copy numbers, and learns from the data how large the effects of each kind tend to be.
 
 **Worth it** if you have structural variants for the same people, called or imputed, and thousands of people. In simulations an SV adds its full effect to a score once the number of
-people times the share of the trait's variance that it explains is about 30: with 100,000 people, an SV that explains 0.03% ([when SVs help](docs/when_svs_help.md)).
+people times the share of the trait's variance that it explains is about 30: with 100,000 people, an SV that explains 0.03% ([when SVs help](docs/when_svs_help.md)). That rule is from a version of 16 December 2026 and is being measured again.
 
 **Not worth it** if your SVs act no more often and no more strongly than other variants: then not even the best possible score gains from them.
 
 **Not finished:** yes/no traits with few cases, where ridge regression finds more today; many annotations that say nothing about the trait, where LDpred2, which uses none, explained 0.036 more of the variance
-in one setting of our [comparison](benchmarks/results/yardstick/README.md); and every statement of how sure a score or an effect is. All three are being repaired. How long a fit of 100,000 people
-with millions of variants takes hasn't been measured yet.
+in one setting of our [comparison](benchmarks/results/yardstick/README.md); and how much each type of variant matters,
+where [the ranges it can give are too narrow](benchmarks/results/ranges_by_type/README.md). All three are being repaired.
+
+## What has been measured
+
+In a clone of this repository each command makes its result again. An r2 is the share of the true genetic value's variance that a score explains, and in yeast the share of the trait's. In brackets after a difference is its standard error.
+
+| Question | Result | Version | Made again by |
+|---|---|---|---|
+| Is it more accurate than other tools? | In simulated measured traits with the numbers of real ones, r2 is .022 (.008) above LDpred2 and .053 (.010) above ridge regression. Of twelve settings made to be hard for it, it is behind in one ([more](benchmarks/results/yardstick/README.md)) | 667d2a80 | `python -m benchmarks.reproduce yardstick` |
+| How close is it to the best possible score? | In 102 simulated studies r2 is .450, where the best possible score has .490 and ridge regression .333 ([more](benchmarks/results/drivers/README.md)) | 667d2a80 | `python -m benchmarks.reproduce drivers` |
+| What do SVs add? | In the same studies .032 of r2 on average (95% interval .019 to .044) ([more](benchmarks/results/drivers/README.md)) | 667d2a80 | the same |
+| Does it hold in real data? | In eight traits of yeast, r2 is .060 above the best of three ridge regressions (.040 to .079) for new offspring of known crosses. For whole new crosses no lead is shown ([more](benchmarks/results/yeast_crosses/README.md)) | f948bbdf | `python -m benchmarks.reproduce yeast_crosses` |
+| How long does a fit take? | With 100,000 people on 16 cores, 6 minutes and 10.5 GB of memory for a million variants, 41 minutes and 44 GB for five million, one trait each ([more](benchmarks/results/speed_100k/README.md)) | 8508695d, c8c78b21 | the commands on its page |
+| Is it right about how sure a score is? | Nearly: in simulated traits of 2,000 people the 90% range holds the truth for 89 to 91% of new people ([more](benchmarks/results/ranges_of_scores/README.md)) | fdef82f4 | the commands on its page |
+
+These are measured traits. Yes/no traits follow once their fit is repaired. [All results](benchmarks/README.md) says which of the others hold today and which are from older versions.
 
 ## Install
 
