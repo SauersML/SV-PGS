@@ -12,7 +12,7 @@ import pytest
 from sv_pgs import effect_law, law_learning, piece_chains, store_block_source
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.law_learning import CHAINS, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
+from sv_pgs.law_learning import CHAINS, FIRST, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_chains import chains_bytes
 from sv_pgs.side_by_side import side_by_side
@@ -67,8 +67,8 @@ class Made:
         moment = MomentStart(heritability=0.5, genetic_variance=0.5, noise=1.0 if yes_no else 0.5, mean_variance=0.5 / sum(OWN.values()), resolution=0.1)
         return Trait.of(gaussian, self.statistics, moment, np.flatnonzero(~self.foreign), labels, outside)
 
-    def learnt(self, yes_no: bool, again: int = 0, seat: Any = None, **options: int) -> Learned:
-        return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=8, share=2, again=again, **options)
+    def learnt(self, yes_no: bool, seat: Any = None, rounds: int = 8, **options: int) -> Learned:
+        return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=rounds, share=2, later=4, **options)
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
@@ -106,23 +106,23 @@ def test_a_measured_and_a_yes_no_trait_drawn_as_one_set_have_the_laws_that_each_
                 np.testing.assert_array_equal(law[name], same[name], err_msg=name)
 
 
-@pytest.mark.parametrize(("yes_no", "settles_after"), [(False, 1), (False, 3), (True, 2), (True, 9)])
-def test_a_trait_that_has_not_settled_gets_as_many_rounds_again_and_only_these_count(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool, settles_after: int,
-) -> None:
-    judged, reads, given = law_learning.verdict, list[int](), 2
+@pytest.mark.parametrize("yes_no", [False, True])
+@pytest.mark.parametrize("first", [FIRST, 1])
+def test_a_trait_that_has_not_settled_keeps_the_law_of_its_rounds_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool, first: int) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    judged, reads = law_learning.verdict, list[int]()
 
     def told(names: Any, explained: Any, laws: Any) -> Any:
         reads.append(int(explained.reads.sum()))
         assert all(law["near"] <= reads[-1] for law in laws)
-        return judged(names, explained, laws)._replace(settled=len(reads) >= settles_after)
+        return judged(names, explained, laws)._replace(settled=False)
 
     monkeypatch.setattr(law_learning, "verdict", told)
-    found, stages = Made(tmp_path / "store", "").learnt(yes_no, again=given), min(settles_after, given + 1)
-    # The first eight rounds count from the fifth on. The trait's own verdict is asked for once more at the end.
-    assert reads == [4, 8, 16][:stages] + ([4, 8, 16][stages - 1 : stages] if settles_after <= given else [])
-    assert [law["rounds"] for law in found.laws] == [8 * 2 ** (stages - 1)] * len(STARTS)
-    assert [len(law["drops"]) for law in found.laws] == [8 * 2 ** (stages - 1) - 1] * len(STARTS) and np.isfinite(found.means).all()
+    found = Made(tmp_path / "store", "").learnt(yes_no, first=first)
+    # It is asked once, after its last round, and the last half of the rounds with all pieces counts: of eight, or of four after eight with one piece.
+    rounds, counted = (8, 4) if first == FIRST else (12, 2)
+    assert reads == [counted] and not found.verdict.settled
+    assert [law["rounds"] for law in found.laws] == [rounds] * len(STARTS) and np.isfinite(found.means).all()
 
 
 @pytest.mark.parametrize("count", [1, 95, 191, 192, 977, 1535, 1536, 9766, 40_000])
@@ -168,15 +168,14 @@ def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is
 @pytest.mark.parametrize("order", [("quick", "slow"), ("slow", "quick")])
 def test_two_traits_on_different_parts_of_the_genome_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]) -> None:
     monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
-    judged, one_set, apart, beside = law_learning.verdict, piece_chains._OneSet, list[bool](), dict[str, Learned]()
-    monkeypatch.setattr(law_learning, "verdict", lambda *given: judged(*given)._replace(settled=False))
+    one_set, apart, beside = piece_chains._OneSet, list[bool](), dict[str, Learned]()
     made = {"quick": Made(tmp_path / "store", "")}
     made["slow"] = copy(made["quick"])
     made["slow"].target = made["quick"].target[::-1].copy()
 
     def learnt(name: str, seat: Any = None) -> Learned:
         """One goes on from the first piece to all after eight rounds, the other after sixteen."""
-        return made[name].learnt(False, again=int(name == "slow"), seat=seat, first=1)
+        return made[name].learnt(False, seat, rounds=16 if name == "slow" else 8, first=1)
 
     def fit(name: str, seat: Any) -> None:
         beside[name] = learnt(name, seat)

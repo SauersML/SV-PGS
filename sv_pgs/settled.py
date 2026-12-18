@@ -49,7 +49,7 @@ LOSS = 0.002
 
 ERRORS = 3.0
 """Scores differ where they do so by more than ``LOSS`` and this many standard errors. A standard error from two times four chains has nine degrees of freedom, so by Student's law chance alone takes one
-comparison in 130 that far. For two starts that makes at most one verdict in 45, which costs the trait as many rounds again and nothing of its accuracy."""
+comparison in 130 that far. For two starts that makes at most one verdict in 45, which costs the trait a warning and nothing of its accuracy."""
 
 NATS = 3.0
 """The log evidence from which on a trait tells two laws apart: odds of twenty to one."""

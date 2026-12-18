@@ -1,6 +1,6 @@
 """What one more yes/no trait costs on processors when several are learned side by side, how many share a read of the genotypes, and where they wait for each other.
 
-    python -m benchmarks.averages.learn_together WORK [--traits 1 4 15] [--rounds 65/8] [--again 3]
+    python -m benchmarks.averages.learn_together WORK [--traits 1 4 15] [--rounds 65/8]
 
 WORK is a folder of ``many_traits cohort``. For each number of ``--traits`` so many of its yes/no traits, from the first on, are fitted as the package fits a measured one: each learns its law
 (``law_learning.learn``) and its chains go on for its posterior (``posterior_chains.sample_further``), all side by side (``side_by_side``). All of them have the same people and covariates.
@@ -73,7 +73,7 @@ def together(engine: Engine, columns: Any, base: np.ndarray, count: int, given: 
 
     def fit(number: int, seat: Any) -> None:
         with progress.parts_apart() as own:
-            learned = law_learning.learn(engine.trait_of(number, seat), columns, base, seed=given.seed, rounds=given.rounds[0], share=given.rounds[1], again=given.again)
+            learned = law_learning.learn(engine.trait_of(number, seat), columns, base, seed=given.seed, rounds=given.rounds[0], share=given.rounds[1])
             numbers = np.stack([law["numbers"] for law in learned.laws])
             learned.chains.hold_at(numbers)
             posterior_chains.sample_further(learned.chains, np.zeros((engine.rows.size, DRAWS), dtype=np.float32), given.seed)
@@ -101,7 +101,6 @@ def main() -> None:
     parser.add_argument("work", type=Path)
     parser.add_argument("--traits", type=int, nargs="+", default=[1, 4, 15])
     parser.add_argument("--rounds", type=learn_law.schedule, default=(law_learning.ROUNDS, law_learning.SHARE), help="ROUNDS/SHARE")
-    parser.add_argument("--again", type=int, default=law_learning.AGAIN)
     parser.add_argument("--seed", type=int, default=11)
     given = parser.parse_args()
 

@@ -33,9 +33,10 @@ from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 from sv_pgs.trait_data import Trait
 from sv_pgs.visits import SUMS, Law
 
-# Chosen by hand: how long a posterior is sampled, enough on small problems and real haplotypes: go on until the chains' own error, which the log states, is
-# below what the scorer needs.
-CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
+# Measured (benchmarks.averages.reads_needed): in seven cases of measured traits with their laws held and pieces that move, after 2 + 8 reads of 10 passes from no effects, 16 chains lose
+# .0006 of r2 against endless ones, .0011 in the worst case, and 32 lose .0004 and .0009. How long is chosen by hand: go on until the chains' own error, which the log states, is below what
+# the scorer needs.
+CHAINS, PASSES, BURN, READS = 16, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
 
 _HALVES = 2

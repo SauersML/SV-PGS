@@ -1,7 +1,8 @@
 """``sv-pgs share``: a second version of a fitted model, to be given away, without the variants that only few people carry. The fit's own model stays as it is.
 
 A model names nobody, but it lists the variants of the people it was trained on, also those that only one of them has. The version to give away keeps the variants that enough of the people who
-trained a trait carry, for that trait. Its scores lack what the others would add, so their range is wider (``other_records.moved``), and what that costs is measured on the people held out."""
+trained a trait carry, for that trait. Its scores lack what the others would add, so their range is wider (``other_records.moved``). What that costs is measured on the first model of the fit, which
+didn't see the people held out: it loses the same variants."""
 from __future__ import annotations
 
 import gzip
@@ -23,7 +24,7 @@ from sv_pgs.finished import remove_tree
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.other_records import Found, moved
 from sv_pgs.progress import tell
-from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, HELD_OUT, MODEL, PEOPLE, SUMMARY, TRAINING, people_of, scored, used_by
+from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, FIRST_MODEL, HELD_OUT, HELD_OUT_FIRST, MODEL, PEOPLE, SUMMARY, TRAINING, people_of, scored, used_by
 from sv_pgs.tables import People, write_packed, write_table
 
 
@@ -81,12 +82,33 @@ def _may_be_told(line: Sequence[object], carriers: int) -> bool:
 
 
 def _said(trait: str, kept: int, records: int, part: float, own: Sequence[object] | None, full: Sequence[object] | None, carriers: int) -> list[str]:
-    """What is left of a trait's model, and what that costs in the people held out: the line of ACCURACY_COLUMNS on its genetic score, and that of the ``full`` model."""
+    """What is left of a trait's model, and what that costs in the people held out from the first model: the line of ACCURACY_COLUMNS on the genetic score that this one has without the same variants,
+    and that of the ``full`` first model."""
     lines = [f"{trait}: {kept:,} of its {records:,} variants, which carry {'all' if kept == records else f'at least {math.floor(100.0 * part)}%'} of the score's variance"]
     if own is None or full is None:
-        return [*lines, f"  fewer than {carriers:,} people, cases or others were held out, so what that costs isn't said"]
+        return [*lines, f"  fewer than {carriers:,} people, cases or others were held out from a first model, so what that costs isn't said"]
     measure = "an AUC of" if own[5] == "auc" else "an r2 of"
-    return [*lines, f"  in {own[2]:,} people who weren't in the fit its genetic score has {measure} {own[6]:.3f}, and with all variants {full[6]:.3f}"]
+    return [*lines, f"  in {own[2]:,} people held out from the first model, that one's genetic score has {measure} {own[6]:.3f} without the same variants, and {full[6]:.3f} with them"]
+
+
+def _price(
+    result: Path, store: DosageStore, people: People, covariates: F64Array, observed: dict[str, F64Array], used_as: dict[str, list[str]], enough: dict[str, I64Array], carriers: int, budget: ComputeBudget,
+) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    """The lines of ACCURACY_COLUMNS that may be told of the fit's first model in the people held out from it, with all its variants and with only the store's rows that each trait has ``enough``
+    carriers for."""
+    if not (result / FIRST_MODEL).exists():
+        return [], []
+    first = load_model(result / FIRST_MODEL)
+    traits = [trait for trait in first.model_names if trait in enough and trait not in first.failed]
+    if not traits:
+        return [], []
+    first = model_subset(first, traits)
+    kept, _parts = _without_rare(first, [np.intersect1d(enough[trait], scoring.store_rows) for trait, scoring in zip(traits, first.scoring)], store.n_variants)
+    roles = {trait: [HELD_OUT if role == HELD_OUT_FIRST else role for role in used_as[trait]] for trait in traits}
+    held = np.flatnonzero(np.any([np.array(own) == HELD_OUT for own in roles.values()], axis=0))
+    learned_from = {trait: own.count(TRAINING) for trait, own in roles.items()}
+    full, less = ([line for line in scored(one, store, people, held, covariates, observed, roles, learned_from, budget)[1] if _may_be_told(line, carriers)] for one in (first, kept))
+    return full, less
 
 
 def share_model(result: Path, store_path: Path, table: Path, output: Path, carriers: int, budget: ComputeBudget) -> dict[str, str]:
@@ -103,11 +125,11 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
         if sites_digest(store.root) != model.provenance.sites_digest:
             raise InputError(f"{store_path} is not the store that {result} was fitted on")
         people = People.read(table, people_of(store), store_path)
-        used_as, missing = used_by(result, people, model.model_names)
+        used_as, missing, _learned_from = used_by(result, people, model.model_names)
         if missing:
             raise InputError(f"{table} lacks {len(missing):,} people of the fit, such as {missing[0]}. Give the table that the fit was given")
         covariates, observed = people.as_fitted(model.covariate_names), {trait: people.trait(trait)[0] for trait in model.model_names}
-        training = np.column_stack([np.array(used_as[trait]) == TRAINING for trait in model.model_names])
+        training = np.column_stack([np.isin(used_as[trait], (TRAINING, HELD_OUT_FIRST)) for trait in model.model_names])
         rows = np.unique(np.concatenate([scoring.store_rows for scoring in model.scoring]))
         tell(f"counting who carries each of {rows.size:,} variants")
         counted, enough = carriers_of(store, people.store_columns, training, rows), {}
@@ -122,8 +144,7 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
             raise InputError(f"nothing can be given away with --carriers {carriers}: " + "; ".join(f"{trait}: {reason}" for trait, reason in left_out.items()))
         model = model_subset(model, traits)
         shared, parts = _without_rare(model, [enough[trait] for trait in traits], store.n_variants)
-        held = np.flatnonzero([any(used_as[trait][row] == HELD_OUT for trait in traits) for row in range(len(people.names))])
-        full_lines, own_lines = ([line for line in scored(one, store, people, held, covariates, observed, used_as, budget)[1] if _may_be_told(line, carriers)] if held.size else [] for one in (model, shared))
+        full_lines, own_lines = _price(result, store, people, covariates, observed, used_as, {trait: enough[trait] for trait in traits}, carriers, budget)
         kept = np.zeros(store.n_variants, dtype=bool)
         kept[np.concatenate([scoring.store_rows for scoring in shared.scoring])] = True
     number = np.cumsum(kept) - 1

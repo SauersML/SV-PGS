@@ -106,7 +106,7 @@ and a check marked FAIL stops it before it does. `--offline` does not read the b
 | `machine_type`, `gpu_type`, `gpu_count`, `run_disk_type`, `run_disk_gb` | a fit job's shape; a machine without GPUs, such as `c3d-highmem-60`, needs only its name | one A100, four local SSDs; 2 TB of pd-balanced on C3D |
 | `provisioning_model`, `max_retries` | `SPOT` or `STANDARD`; how often Batch starts a job again whose VM went away | `SPOT`; 1 on Spot, else 0 |
 | `max_run_hours` | the cap of each attempt | 8 |
-| `max_resubmissions` | how many more jobs `--follow` may submit for a planned one | 4 |
+| `max_resubmissions` | how many jobs in a row `--follow` submits for a planned one without any having saved something new | 4 |
 | `through` | the last step, `report` or `export`: a round fits | `report` |
 | `config` | run config keys for every run, only those that no step before the fit reads (`CONFIG_OVERRIDES`) | none |
 | `run_prefix` | the start of the runs' names | `aou-<round>` |
@@ -146,11 +146,16 @@ makes whatever the run still lacks. `submit.py` refuses a job while another of t
 `--follow` ends by naming every trait that is not. It also names each trait whose report found no genetic signal in one of
 the arms, since the difference of such a pair is no test of SVs. Each job's markers are in `markers/<arm>/`.
 
-**Failures.** `--follow` submits a failed job again only where the next one can go on from the mirror: after preemptions, after an
-attempt's time cap if the attempt saved something new, and once each after a VM that stopped answering, a GPU that could not be
-reached, or a download from the mirror or a push that failed (`RESUBMITTED`). An error of the code itself, running out of memory among them, is never
-tried again. The mirror holds a fit's Stage 0, its finished models and what the models under way go on from (`sv_pgs/fit_journal.py`), so a
-job that is stopped costs the minutes since that was last written, and a model may take longer than `max_run_hours`.
+**Lost machines and failures.** Google may take a Spot machine away at any moment. Batch then starts the job again on a new one
+(`max_retries`), and when that is used up `--follow` submits another job, which goes on from the mirror. As long as each job saved
+something new, this has no limit but `spend_cap_usd`, which counts every attempt; the same holds for a job that reached
+`max_run_hours`, so a model may take longer than that. Where a job saved nothing new, `--follow` tries again up to
+`max_resubmissions` times in a row after preemptions, once each after a VM that stopped answering, a GPU that could not be reached, or a
+download from the mirror or a push that failed, and not at all after the time cap (`RESUBMITTED`). An error of the code itself, running
+out of memory among them, is never tried again. The mirror holds a fit's Stage 0, its finished models and what the models under way go on
+from (`sv_pgs/fit_journal.py`). A machine that is told it will be taken away uses its last seconds to save and send what it can.
+A single job, such as the store's, is looked after in the same way once `follow.sh start` has been given the file that `submit.py`
+names at its end. No further job starts once they have cost together what the first alone could have; the last one may still go over that.
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
