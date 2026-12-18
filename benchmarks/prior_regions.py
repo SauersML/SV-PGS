@@ -43,7 +43,7 @@ import numpy as np
 from scipy.stats import norm
 
 from benchmarks import simulate
-from benchmarks.judge import beyond, score_beyond
+from benchmarks.judge import accuracy, beyond, score_beyond
 from benchmarks.prior_study.arms import (
     density_hyperparameters,
     given_prior,
@@ -449,11 +449,9 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     truth, outcome = beyond(covariates, problem.genetic[problem.test]), beyond(covariates, problem.values[problem.test])
     own = [score_beyond(covariates, score) for score in scores]
 
-    def r2(score: np.ndarray, against: np.ndarray) -> float:
-        return float(np.corrcoef(score, against)[0, 1] ** 2) if score.any() else 0.0
-
+    r2, slope = accuracy(truth, own[1])
     return {
-        "r2": r2(own[1], truth), "r2_single": r2(own[0], truth), "r2_trait": r2(own[1], outcome), "slope": float(own[1] @ truth / (own[1] @ own[1])) if own[1].any() else float("nan"),
+        "r2": r2, "r2_single": accuracy(truth, own[0])[0], "r2_trait": accuracy(outcome, own[1])[0], "slope": slope,
         "expected_variance": float(prior_second_moment(prior, hyperparameters).sum()), "bound": single["bound"], "noise": float(fit.noise_variance[0]), "solutions": int(fit.certificate.mixture_components[0]), "seconds_last_solve": seconds,
     }
 

@@ -43,8 +43,9 @@ from scipy import linalg
 from scipy.special import expit
 
 from benchmarks.gibbs import highest_evidence, sample
+from benchmarks.judge import accuracy_beyond
 from benchmarks.machine import processor
-from benchmarks.prior_study.arms import ALL, Cohort, accuracy, cases_of, truth_of
+from benchmarks.prior_study.arms import ALL, Cohort, cases_of, truth_of
 from benchmarks.prior_study.ceiling import ALL_GIVEN, CAUSAL, linked, posterior_mean, read_trait
 from benchmarks.prior_study.ceiling_tables import SETTLED, read, text
 from benchmarks.prior_study.sv_gain import Trait, held_out_groups, pooled_ratio
@@ -192,13 +193,13 @@ def judging(args: argparse.Namespace, cohort: Cohort, counts: np.ndarray) -> Cal
         truth = truth_of(args.cohort / "study" / name)["genetic_value"][held]
         shown = [effects.astype(np.float32) @ held_values for effects, _learned, _seconds in chains]
         score = np.mean(shown, axis=0, dtype=np.float64)
-        each = [accuracy(truth, one.astype(np.float64), held_covariates)[0] for one in shown]
-        r2, slope = accuracy(truth, score, held_covariates)
+        each = [accuracy_beyond(held_covariates, truth, one.astype(np.float64))[0] for one in shown]
+        r2, slope = accuracy_beyond(held_covariates, truth, score)
         record = {
             "arm": method, "scenario": name, "train_count": int(cohort.training.size), "records": len(counts), "r2": r2, "slope": slope, "chains_r2": each,
             "converged": float(np.ptp(each)) < SETTLED, "fit_seconds": sum(seconds for *_rest, seconds in chains), "cores": 1, "python": platform.python_version(), "processor": processor(),
             "learned": np.mean([learned for _effects, learned, _seconds in chains], axis=0).tolist(),
-            "ancestry": {group: dict(zip(("r2", "slope"), accuracy(truth[people], score[people], held_covariates[people]))) for group, people in groups.items() if group != "all"},
+            "ancestry": {group: dict(zip(("r2", "slope"), accuracy_beyond(held_covariates[people], truth[people], score[people]))) for group, people in groups.items() if group != "all"},
         }
         out = args.fits / f"{method}_truth_all_n{args.people}" / name
         out.mkdir(parents=True, exist_ok=True)
