@@ -121,6 +121,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
         row = made["main_number"]
         if row["relative_gain"]:
             print(f"relative gain {row['relative_gain']} ({row['relative_ci_low']} to {row['relative_ci_high']}) on fold {row['fold']}")
+        if row["own_gains"]:
+            print(f"with a gain of their own: {row['own_gains']}")
         print(f"{row['counted']}\n{made['main_number_people']}\n{args.out}: {', '.join(made['files'])}")
         return 0
 
