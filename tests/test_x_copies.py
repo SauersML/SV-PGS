@@ -13,7 +13,7 @@ from sv_pgs.config import InputError
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.genotype_files import X_FILE, import_genotypes
 from sv_pgs.tables import read_table
-from sv_pgs.x_copies import X, outside_the_ends
+from sv_pgs.x_copies import X, outside_the_ends, untold
 
 MEN, WOMEN, SNVS = 9, 11, 60
 PEOPLE = [f"P{person}" for person in range(MEN + WOMEN)]
@@ -153,6 +153,13 @@ def test_where_the_genotypes_can_t_tell_the_sex_it_is_asked_for_and_theirs_count
     told[0] = 2  # the .fam calls one man a woman
     _codes, _store, x_copies = _import(_plink(tmp_path / "all.bed", sites, of_two, told), "all")
     assert x_copies[0] == "1" and "1 people have another number of X chromosomes than the sex that is given for them says, such as P0" in capsys.readouterr().err
+
+
+def test_a_covariate_that_tells_men_from_women_is_enough() -> None:
+    copies = np.where(MAN, 1.0, 2.0)
+    age = np.random.default_rng(6).normal(size=copies.size)
+    assert untold(copies, np.zeros((copies.size, 0))) and untold(copies, age[:, None])
+    assert not untold(copies, np.column_stack([age, np.where(MAN, 5.0, 3.0)]))
 
 
 def test_a_store_with_autosomes_and_x_says_which_records_are_on_x(tmp_path: Path) -> None:

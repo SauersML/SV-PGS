@@ -25,10 +25,11 @@ from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPORT_PEOPLE, effect_report
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, require_memory, save_fit, work_folder
-from sv_pgs.genotype_files import SITES_FILE
+from sv_pgs.genotype_files import SITES_FILE, X_FILE
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.tables import People, missing_by_name, read_table, write_table
+from sv_pgs.x_copies import untold
 
 MODEL, FIRST_MODEL, LOG, PEOPLE, SCORES, ACCURACY, TYPES, SUMMARY = "model", "first_model", "log.txt", "people.tsv", "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "summary.txt"
 TRAINING, HELD_OUT, HELD_OUT_FIRST = "training", "held out", "held out first"
@@ -188,6 +189,8 @@ def _request(store: DosageStore, people: People, folder: Path, traits: Sequence[
         raise InputError(f"everybody would be held out (--hold-out {hold_out}), and nobody is left to learn from. Does the family column say the same for everybody?")
     people = People(people.path, {name: [column[row] for row in kept] for name, column in people.table.items()}, [people.names[row] for row in kept], people.store_columns[kept])
     held, known = held[kept], known[kept]
+    if (store.root / X_FILE).exists() and untold(np.array(read_table(store.root / X_FILE)["copies"], dtype=np.float64)[people.store_columns], design[kept]):
+        tell("the genotypes have chromosome X, but no covariate tells men from women, so what differs between them can pass for an effect of X: add sex to --covariates")
     return FitRequest(
         store=store, store_columns=people.store_columns, covariates=design[kept], covariate_names=tuple(names), covariate_columns=np.ones((len(traits), len(names)), dtype=bool),
         targets=targets[kept], training=known & ~held[:, None], model_names=tuple(traits), trait_types=tuple(kinds), research_ids=tuple(people.names), log_variance_offset=None,
