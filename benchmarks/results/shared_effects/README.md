@@ -108,6 +108,30 @@ What else the runs say:
   processors, on top of the fits.
 - `told` gains .013 at 20 % cases even in `share_0`. It knows that the traits occur together, and so it knows a part of each one's chance errors from the others.
 
+### A published way on the same people
+
+MTAG ([Turley and others 2018](https://doi.org/10.1038/s41588-017-0009-4)) adds up the traits' associations record by record, and each sum is then fitted like one trait. **It beats `relatives` for eight of the
+ten kinds and falls behind at .18 and .1 % cases.** `share_50`, the thirteen parts on which both have run; the last column is the mean difference between them part by part, with its standard error.
+
+| Cases | own fit | `relatives` | MTAG | MTAG, strict | MTAG, told | `told` (ceiling) | MTAG less `relatives` |
+|---|---|---|---|---|---|---|---|
+| 20 % | .318 | .329 | .339 | .335 | .348 | .405 | +.010 (.003) |
+| 11 % | .241 | .268 | .285 | .280 | .298 | .364 | +.017 (.002) |
+| 6.2 % | .162 | .217 | .239 | .233 | .267 | .329 | +.022 (.005) |
+| 3.4 % | .094 | .175 | .217 | .197 | .250 | .295 | +.042 (.004) |
+| 1.9 % | .050 | .151 | .193 | .126 | .243 | .272 | +.042 (.003) |
+| 1.1 % | .027 | .136 | .157 | .081 | .234 | .256 | +.021 (.004) |
+| .58 % | .012 | .134 | .164 | .055 | .243 | .261 | +.029 (.003) |
+| .32 % | .007 | .125 | .140 | .015 | .241 | .258 | +.016 (.003) |
+| .18 % | .004 | .122 | .062 | .004 | .239 | .254 | -.060 (.006) |
+| .1 % | .003 | .114 | .055 | .006 | .239 | .253 | -.060 (.003) |
+
+- **Written from the published formulas, not run with the authors' program.** It gets more than it would have in practice: the true heritability and the exact tagging of every record.
+- The genetic correlations come from LD score regression in the training people, those above two standard errors, or above four (*strict*). *Told* has the true ones, which nobody has.
+- **Its scores are too large,** the more so the rarer the trait: slopes .95 at 20 % cases, .72 at 1.1 % and .56 at .1 %. `relatives` has 1.00, 1.03 and 1.1 there. The sum counts the relatives' own effects as noise, but they lie in the LD like effects.
+- **What it says:** adding up the data before anything is shrunk is the better road, as soon as it is known who is related. Told that, it comes close to the ceiling at .1 % cases. The chains below take this road too; with
+  private effects they have .410 at 20 % and .251 at .1 % cases in this scenario, over all thirty parts.
+
 ## Chains side by side
 
 *Question, model, bar and guesses were written before the first run.*
