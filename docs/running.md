@@ -4,11 +4,15 @@
 
 `sv-pgs fit ... --check` reads the files, says whom the fit would learn from and how much memory it needs and finds, and stops. The fit says
 the same before it begins, and ends at once where the machine is too small. Memory doesn't grow with the number of traits: a finished one waits on
-the disk.
+the disk. Files that the fit has open show up in its memory on top of that number, up to 3 GB with 5 million variants. The system
+drops them when memory is short.
 
-While it runs, the fit keeps a copy of the genotypes it uses in memory. How large that is stands in the first line that `--check` says about memory, and the
-memory for one trait includes it. It is written once to the result's disk too, beside the work, so that a fit that was stopped has it back at once. Where
-that disk has no room for it, the fit goes on without, and after a stop reads the store again.
+While it runs, the fit keeps a small copy of the genotypes it uses, in memory if one trait has room beside it. Otherwise the fit reads it from a file in the result's folder,
+which takes about a tenth longer and far less memory. The first line that `--check` says about memory tells which of the two it is on this machine and how large the copy is. A fit
+that goes on on another machine chooses anew, with the same result.
+
+A copy in memory is written once to the result's disk too, so that a fit that was stopped has it back at once. Where that disk has no room for it, the fit goes on without, and after
+a stop reads the store again. A fit that needs the file and finds no room for it says so before it begins.
 
 ## Stopping and going on
 
@@ -45,6 +49,6 @@ the gene tolerates a loss. It then learns whether that goes with larger effects.
 build GRCh38 (hg38). The import recognises the build from the positions of common SNVs. Files with too few of them can't tell:
 state it there with `sv-pgs import --build GRCh38`. Without a known build the fit goes without these columns, which the screen says; the scores work all the same.
 
-`sv-pgs annotate STORE TABLES` before the fit adds more: how conserved the changed bases are, and whether one replaced base changes the protein. `TABLES` is a folder with the public tables that `sv-pgs annotate --help` lists with their addresses, versions and terms, all for genome build hg38. The largest has
+`sv-pgs annotate STORE TABLES` before the fit adds more: how conserved the changed bases are. `TABLES` is a folder with the public tables that `sv-pgs annotate --help` lists with their addresses, versions and terms, all for genome build hg38. The largest has
 9.6 GB. A store of another build is refused, because its reference bases differ. [What the columns mean](formats.md#what-each-variant-does).
 `genes.tsv.gz` in the store lists the genes that each variant changes.

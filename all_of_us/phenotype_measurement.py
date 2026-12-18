@@ -615,9 +615,25 @@ class _Model:
         moved[sizes] = np.maximum(moved[sizes], np.log(rounding))
         return moved
 
-    def at(self, parameters: F64Array, grid: LevelGrid | None) -> _Point | None:
-        """The likelihood, its gradient and its scores' products at ``parameters``; None where a number in it overflows or a person's
-        integrals don't exist. ``grid`` is that of a point near by.
+    def _ceiling(self, residuals: F64Array, level_variance: float, log_masses: F64Array, variances: F64Array) -> float:
+        """What the log-likelihood can't exceed, without an integral.
+
+        A person's likelihood is int N(T; 0, tau^2) prod_j f(r_j - T) dT, and f is highest at 0. So it is at most f(0) for every reading but one
+        times int N(T) f(r - T) dT = sum_k pi_k N(r; 0, tau^2 + s_k) for that one, here the farthest from 0; and at most f(0) for every reading but two
+        times the highest value of f(a - T) f(b - T), at most sum_kl pi_k pi_l e^(-(a - b)^2 / (2 (s_k + s_l))) / (2 pi (s_k s_l)^(1/2)), here the lowest and the highest."""
+        lowest, highest = (extreme.reduceat(residuals, self.first[:-1]) for extreme in (np.minimum, np.maximum))
+        heights, spread = log_masses - 0.5 * (_LOG_TWO_PI + np.log(variances)), level_variance + variances
+        top, others = float(scipy.special.logsumexp(heights)), np.diff(self.first) - 1
+        one = log_masses - 0.5 * (_LOG_TWO_PI + np.log(spread) + np.square(np.maximum(-lowest, highest))[:, None] / spread)
+        two = heights[:, None] + heights - 0.5 * np.square(highest - lowest)[:, None, None] / (variances[:, None] + variances)
+        return float(np.minimum(scipy.special.logsumexp(one, axis=1) + others * top, scipy.special.logsumexp(two, axis=(1, 2)) + (others - 1) * top).sum())
+
+    def at(self, parameters: F64Array, grid: LevelGrid | None, least: float = -np.inf) -> _Point | None:
+        """The likelihood, its gradient and its scores' products at ``parameters``; None where a number in it overflows, a person's
+        integrals don't exist or the value can't reach ``least``. ``grid`` is that of a point near by.
+
+        A trial step far astray, such as one to noise as narrow as the rounding for everybody, puts a person's level where none of their readings
+        is. Its integrals take up to a million nodes a person, and ``_ceiling`` knows beforehand that they are in vain.
 
         With T | z the level's posterior and e = z - d' gamma - T: the score of z is -E[e / s], of a noise variance
         E[1(size k) (e^2 / s_k - 1)] / (2 s_k), of log tau^2 (E[T^2] / tau^2 - 1) / 2. lambda moves z, log h' and the rounding in every s_k, and
@@ -633,6 +649,8 @@ class _Model:
                 masses, log_variances = np.exp(log_masses), np.log(variances)
                 level_variance = float(np.exp(log_ratio + masses @ log_variances))
                 residuals = transformed - self.basis @ parameters[: self.exponent_place]
+                if self._ceiling(residuals, level_variance, log_masses, variances) + _log_share_prior(log_ratio) < least:
+                    return None
                 posterior = level_posterior(residuals, self.first, level_variance, log_masses, variances, person_tolerance(self.first.size - 1), grid)
         except (FloatingPointError, PastMemoryBudget):
             return None
@@ -681,7 +699,7 @@ class _Model:
             else:
                 step = np.zeros(point.parameters.size)
                 step[free] = scale * (vectors @ (along * inverse))
-                reached = self.at(point.parameters + step, point.posterior.grid)
+                reached = self.at(point.parameters + step, point.posterior.grid, point.value + 0.25 * promised)
             # 0.25, 16: the part of the promised gain that a step must reach and the damping's factor: every step taken rises and the undamped one
             # certifies the end, so they change the time alone.
             if reached is None or not reached.value - point.value > 0.25 * promised:
@@ -761,8 +779,12 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
     below 1e-8, and goes out until a side's last weight is below SHARE_TOLERANCE of the sum."""
     place, share = model.ratio_place, float(scipy.special.expit(point.parameters[model.ratio_place]))
     others = np.setdiff1d(np.arange(point.parameters.size), (*model.held, place))
-    across = point.information[others, place]
-    left = point.information[place, place] - _prior_information(share) - float(across @ scipy.linalg.pinvh(point.information[np.ix_(others, others)]) @ across)
+
+    def followed(known: _Point) -> F64Array:
+        """How the other parameters move with u where they stay at their maximum."""
+        return -scipy.linalg.pinvh(known.information[np.ix_(others, others)]) @ known.information[others, place]
+
+    left = point.information[place, place] - _prior_information(share) + float(point.information[others, place] @ followed(point))
     # 3: the standard logistic's variance, pi^2 / 3.
     step = 1.0 / float(np.sqrt(max(left, 0.0) + 3.0 / np.pi**2))
     points = {0: point}
@@ -772,6 +794,7 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
             near = points[number - side]
             moved = near.parameters.copy()
             moved[place] = point.parameters[place] + number * step
+            moved[others] += side * step * followed(near)
             begun = model.at(moved, near.posterior.grid)
             if begun is None:  # past what can be evaluated: the likelihood is 0 there
                 break

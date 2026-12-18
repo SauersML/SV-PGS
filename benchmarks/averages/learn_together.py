@@ -31,14 +31,14 @@ from benchmarks.averages.learn_on_genotypes import Engine, columns_of, judged, o
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
 from benchmarks.prior_study.arms import replaced
-from sv_pgs import dual_solve, law_learning, piece_chains, piece_sweeps, posterior_chains, progress, shared_rows, side_by_side
+from sv_pgs import law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side
 
 DRAWS = 128
 """The states of its posterior that a trait keeps."""
 PARTS = {
     "tables": (piece_sweeps._Tables, "_made"), "borders": (piece_sweeps._MovedTables, "_made"), "tables laid out": (piece_sweeps._Tables, "lay"), "borders laid out": (piece_sweeps._MovedTables, "lay"),
-    "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (piece_chains.PieceChains, "_tell"), "products": (shared_rows.SharedRows, "back"), "draws": (piece_chains, "_drawn"),
-    "residuals": (piece_chains._OneSet, "_move_by"), "the likelihood anew": (law_learning.Starts, "turn"), "laws at each record": (law_learning.Starts, "hold_at"), "steps of the laws": (law_learning, "each"),
+    "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (piece_chains.PieceChains, "_tell"), "products and residuals": (piece_chains, "handed_over"), "draws": (piece_chains, "_drawn"),
+    "the likelihood anew": (law_learning.Starts, "turn"), "laws at each record": (law_learning.Starts, "hold_at"), "steps of the laws": (law_learning, "each"),
     "log odds that it explains": (law_learning.Starts, "explained"), "chains made": (law_learning.Starts, "_chains"), "sizes of the effects": (posterior_chains, "rescaled"),
 }
 """The parts of a read and of a trait's own work: each name's function, without the time of the others that it calls. ``borders`` are the tables' parts that only moved pieces need."""
@@ -114,7 +114,7 @@ def together(engine: Engine, columns: Any, base: np.ndarray, count: int, given: 
         fitted[number] = numbers, learned.laws[0]["parts"], posterior.mean
 
     began, worked = time.perf_counter(), time.process_time()
-    with replaced((dual_solve, side_by_side), one_read=reads.timed(dual_solve.one_read)), timed(calls):
+    with replaced((side_by_side,), one_read=reads.timed(side_by_side.one_read)), timed(calls):
         side_by_side.side_by_side(engine.trait.gaussian.source, range(count), count, fit)
     seconds, work = time.perf_counter() - began, time.process_time() - worked
     begun, ended, before, after, beside, pieces, of_traits, of_chains = np.array(reads.spans).T

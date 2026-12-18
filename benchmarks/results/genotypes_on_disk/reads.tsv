@@ -1,0 +1,85 @@
+work	turn	genotypes	seconds	gb_from_disk
+products	1	memory	1.364	0.00
+products	2	file, all of it in memory	1.313	0.00
+products	3	file, dropped, read ahead	1.198	0.46
+products	4	file, dropped, not read ahead	2.888	0.46
+products	5	file, dropped, not read ahead	2.827	0.46
+products	6	file, dropped, read ahead	1.273	0.46
+products	7	file, all of it in memory	1.139	0.00
+products	8	memory	1.157	0.00
+products	9	memory	1.024	0.00
+products	10	file, all of it in memory	1.113	0.00
+products	11	file, dropped, read ahead	1.292	0.46
+products	12	file, dropped, not read ahead	2.428	0.46
+products	13	file, dropped, not read ahead	2.388	0.46
+products	14	file, dropped, read ahead	1.413	0.46
+products	15	file, all of it in memory	1.260	0.00
+products	16	memory	1.305	0.00
+products	17	memory	1.109	0.00
+products	18	file, all of it in memory	1.287	0.00
+products	19	file, dropped, read ahead	1.296	0.46
+products	20	file, dropped, not read ahead	2.522	0.46
+products	21	file, dropped, not read ahead	2.826	0.46
+products	22	file, dropped, read ahead	1.388	0.46
+products	23	file, all of it in memory	1.303	0.00
+products	24	memory	1.315	0.00
+products	25	memory	1.057	0.00
+products	26	file, all of it in memory	1.080	0.00
+products	27	file, dropped, read ahead	1.329	0.46
+products	28	file, dropped, not read ahead	3.344	0.46
+products	29	file, dropped, not read ahead	3.490	0.46
+products	30	file, dropped, read ahead	1.536	0.46
+products	31	file, all of it in memory	1.386	0.00
+products	32	memory	1.223	0.00
+products	33	memory	0.998	0.00
+products	34	file, all of it in memory	1.204	0.00
+products	35	file, dropped, read ahead	1.182	0.46
+products	36	file, dropped, not read ahead	2.741	0.46
+products	37	file, dropped, not read ahead	2.766	0.46
+products	38	file, dropped, read ahead	1.461	0.46
+products	39	file, all of it in memory	1.336	0.00
+products	40	memory	1.153	0.00
+products	41	memory	1.029	0.00
+products	42	file, all of it in memory	1.044	0.00
+products	43	file, dropped, read ahead	1.215	0.46
+products	44	file, dropped, not read ahead	2.859	0.46
+products	45	file, dropped, not read ahead	2.791	0.46
+products	46	file, dropped, read ahead	1.328	0.46
+products	47	file, all of it in memory	1.171	0.00
+products	48	memory	1.195	0.00
+whole read	1	memory	3.843	0.00
+whole read	2	file, all of it in memory	3.854	0.00
+whole read	3	file, dropped, read ahead	3.884	0.46
+whole read	4	file, dropped, read ahead	3.808	0.46
+whole read	5	file, all of it in memory	3.584	0.00
+whole read	6	memory	3.209	0.00
+whole read	7	memory	3.346	0.00
+whole read	8	file, all of it in memory	3.592	0.00
+whole read	9	file, dropped, read ahead	3.911	0.46
+whole read	10	file, dropped, read ahead	3.932	0.46
+whole read	11	file, all of it in memory	4.166	0.00
+whole read	12	memory	3.732	0.00
+whole read	13	memory	3.744	0.00
+whole read	14	file, all of it in memory	3.507	0.00
+whole read	15	file, dropped, read ahead	4.077	0.46
+whole read	16	file, dropped, read ahead	4.274	0.46
+whole read	17	file, all of it in memory	4.454	0.00
+whole read	18	memory	4.495	0.00
+whole read	19	memory	3.980	0.00
+whole read	20	file, all of it in memory	4.097	0.00
+whole read	21	file, dropped, read ahead	4.320	0.46
+whole read	22	file, dropped, read ahead	3.847	0.46
+whole read	23	file, all of it in memory	3.928	0.00
+whole read	24	memory	3.282	0.00
+whole read	25	memory	3.098	0.00
+whole read	26	file, all of it in memory	3.524	0.00
+whole read	27	file, dropped, read ahead	3.566	0.46
+whole read	28	file, dropped, read ahead	4.340	0.46
+whole read	29	file, all of it in memory	3.852	0.00
+whole read	30	memory	3.390	0.00
+whole read	31	memory	3.505	0.00
+whole read	32	file, all of it in memory	3.885	0.00
+whole read	33	file, dropped, read ahead	3.632	0.46
+whole read	34	file, dropped, read ahead	3.469	0.46
+whole read	35	file, all of it in memory	3.650	0.00
+whole read	36	memory	3.265	0.00

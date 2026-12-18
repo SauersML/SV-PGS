@@ -27,8 +27,8 @@ import numpy as np
 
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.compiled import compiled
-from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
+from sv_pgs.side_by_side import BlockWork
 from sv_pgs.store_block_source import TieGroups
 from sv_pgs.tilted_laws import _components
 

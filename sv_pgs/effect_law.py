@@ -152,20 +152,21 @@ def slopes_of(parts: np.ndarray, columns: np.ndarray, pieces: int) -> np.ndarray
     return found
 
 
-def information(slopes: list[np.ndarray]) -> np.ndarray:
-    """From the pieces' slopes, neighbours in a region counted together; one half of the sweeps against the other, which leaves the sampling error out. Not always positive: ``positive``."""
-    size = slopes[0].shape[2]
-    found, pieces = np.zeros((size, size)), sum(own.shape[1] for own in slopes)
-    middle = sum(own.sum(axis=1) for own in slopes) / pieces
-    for own in slopes:
-        first, second = own - middle[:, None]
-        found += first.T @ second + first[1:].T @ second[:-1] + first[:-1].T @ second[1:]
+def information(slopes: np.ndarray, given: np.ndarray) -> np.ndarray:
+    """From the pieces' ``slopes`` [regions, 2, pieces, numbers], neighbours in a region counted together; one half of the sweeps against the other, which leaves the sampling error out. ``given``
+    [regions, pieces]: which pieces a region has; the others' slopes are 0. Not always positive: ``positive``."""
+    size, middle = slopes.shape[3], slopes.sum(axis=(0, 2)) / given.sum()
+    first, second = np.moveaxis(np.where(given[:, None, :, None], slopes - middle[:, None], 0.0), 1, 0)
+    beside = second.copy()
+    beside[:, 1:] += second[:, :-1]
+    beside[:, :-1] += second[:, 1:]
+    found = first.reshape(-1, size).T @ beside.reshape(-1, size)
     return 0.5 * (found + found.T)
 
 
-def chance_error(slopes: list[np.ndarray]) -> np.ndarray:
+def chance_error(slopes: np.ndarray) -> np.ndarray:
     """The covariance of the whole slope's sampling error, from what the two halves of the sweeps differ by in each region."""
-    apart = np.stack([(own[0] - own[1]).sum(axis=0) for own in slopes])
+    apart = (slopes[:, 0] - slopes[:, 1]).sum(axis=1)
     # The mean of two independent halves has a quarter of the variance of their difference.
     return 0.25 * apart.T @ apart
 
@@ -305,7 +306,9 @@ class Update:
     def begin(self, stretches: int, rounds: int) -> None:
         """The law goes on from where it is for so many ``rounds``, with so many stretches that haven't said anything yet. Each gives as many ``pieces`` as before."""
         self.rounds, self.turn = rounds, 0
-        self.last, self.stood = [np.zeros(0)] * stretches, np.zeros((stretches, self.numbers.size))
+        self.last, self.given = np.zeros((stretches, 2, self.pieces, self.numbers.size)), np.zeros((stretches, self.pieces), dtype=bool)
+        """Each stretch's last slopes, and which pieces it has: one with few records has fewer."""
+        self.stood = np.zeros((stretches, self.numbers.size))
         self.matrix: np.ndarray | None = None
         self.late: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
         """Of each round in the second half: where it was, its slope, its information, the slope's sampling error and how many stretches moved."""
@@ -316,9 +319,11 @@ class Update:
         count = 0
         self.by_round.append(self.numbers)
         for at, own in zip(moved, slopes, strict=True):
-            self.last[at], self.stood[at] = own, self.numbers
+            self.last[at, :, : own.shape[1]], self.given[at, : own.shape[1]], self.stood[at] = own, True, self.numbers
             count += 1
-        place, fresh, slope = self.stood.mean(axis=0), information(self.last), sum(part.sum(axis=1).mean(axis=0) for part in self.last)
+        if not self.given[:, 0].all():
+            raise ValueError("a stretch has given no slopes yet")
+        place, fresh, slope = self.stood.mean(axis=0), information(self.last, self.given), self.last.sum(axis=(0, 2)).mean(axis=0)
         # 0.7, 0.3, 60: how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their
         # own errors, and end the sweeps by theirs.
         self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh

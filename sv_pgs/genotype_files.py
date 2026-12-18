@@ -36,7 +36,7 @@ from sv_pgs.finished import IDENTITY_FILE, NOT_STATED, Unit, chromosome_identity
 from sv_pgs.genome_build import BUILDS as _TOLD_BY_PLACES, FILE, build_of, known_places, not_of
 from sv_pgs.progress import kept_in, spelled, tell
 from sv_pgs.tables import read_table, write_packed
-from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, structural_variant_class_from_token, variant_class_and_length
+from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, REPLACED_BASE, alt_is_symbolic_or_breakend, replaced_bases, structural_variant_class_from_token, variant_class_and_length
 
 # The INFO fields in which the plain imputation tools report their own r^2: GLIMPSE2 and IMPUTE5
 # write INFO, Beagle 5 DR2, Minimac4 R2. A plain batch's header declares exactly one of them.
@@ -745,7 +745,10 @@ def _write_chromosome(root: Path, chromosome: str, sites: Sequence[Site], blocks
         group_first=unbreakable_group_first(position),
         sum_code=sums.astype(np.uint64),
         sum_code2=squares.astype(np.uint64),
-        annotations={"quality": np.array([site.quality for site in sites], dtype=np.float64), "sv_length": lengths},
+        annotations={
+            "quality": np.array([site.quality for site in sites], dtype=np.float64), "sv_length": lengths,
+            REPLACED_BASE: replaced_bases((site.ref for site in sites), (site.alt for site in sites)),
+        },
         annotation_legends={},
         id_bytes=np.frombuffer(b"".join(identifiers), dtype=np.uint8),
         id_offsets=np.cumsum([0, *map(len, identifiers)]),

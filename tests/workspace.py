@@ -365,13 +365,16 @@ class _FakeBigQuery:
 
     def __init__(self, disease: list[dict], measurement: list[dict]) -> None:
         self.disease, self.measurement = disease, measurement
+        self.asked: list = []
+        self.bytes_read = 1 << 30
 
     def query(self, sql: str, job_config):
         rows = self.measurement if sql == measurement_sql() else self.disease
         if sql == diagnosis_codes_sql():
             (codes,) = job_config.query_parameters
             rows = [{"concept_code": code} for code in codes.values if code != UNKNOWN_CODE]
-        return SimpleNamespace(result=lambda: [SimpleNamespace(items=row.items) for row in rows])
+        self.asked.append((sql, job_config))
+        return SimpleNamespace(result=lambda: [SimpleNamespace(items=row.items) for row in rows], total_bytes_processed=self.bytes_read, total_bytes_billed=self.bytes_read, cache_hit=False)
 
 
 @dataclasses.dataclass
@@ -519,7 +522,7 @@ def _two_counts_and_three_copy_numbers(values: list[np.ndarray], units: np.ndarr
         ref_length=np.ones(count, dtype=np.int32), alt_length=np.ones(count, dtype=np.int32),
         variant_class=np.array([VARIANT_CLASSES.index(name) for name in classes], dtype=np.uint8), codes_per_unit=units.astype(np.uint8),
         value_origin=np.array([0, 0, -2, -2, -2]), group_first=np.arange(count, dtype=np.int64), sum_code=codes.sum(axis=1).astype(np.uint64),
-        sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
+        sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={"sv_length": np.zeros(count)}, annotation_legends={},
         id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
     )
     return codes, table

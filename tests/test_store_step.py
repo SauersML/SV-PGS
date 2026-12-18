@@ -44,6 +44,9 @@ from tests.workspace import (  # noqa: F401 (fixtures)
     workspace,
 )
 
+NO_FLOOR = (0.0, 0.0)
+"""Every record's least frequency and r^2, so all of them stay."""
+
 
 def test_a_sidecar_that_disagrees_with_the_popped_records_stops_the_store(workspace) -> None:
     synthetic, client = workspace
@@ -248,10 +251,10 @@ def test_fit_keeps_listed_substitutions_and_every_structural_record(tmp_path: Pa
     sites = tmp_path / "sites.tsv"
     sites.write_text("chromosome\tposition\tallele_a\tallele_b\n2\t100\tA\tG\n2\t200\tC\tT\n2\t400\tA\tT\n5\t100\tC\tT\n")
     log_reliability = np.log(np.linspace(0.9, 0.6, count))
-    kept = fit_filtered(table, 100, log_reliability, 0.0, 0.0, sites)
+    kept = fit_filtered(table, 100, log_reliability, NO_FLOOR, NO_FLOOR, sites)
     assert np.isfinite(kept).tolist() == [True, False, True, False, False, True, True]
     np.testing.assert_array_equal(kept[np.isfinite(kept)], log_reliability[[0, 2, 5, 6]])
-    np.testing.assert_array_equal(fit_filtered(table, 100, log_reliability, 0.0, 0.0), log_reliability)
+    np.testing.assert_array_equal(fit_filtered(table, 100, log_reliability, NO_FLOOR, NO_FLOOR), log_reliability)
     synthetic, _client = workspace
     assert WorkspaceConfig.from_mapping({**synthetic.raw, "fit_variant_sites": str(sites)}).fit_variant_sites == str(sites)
     assert WorkspaceConfig.from_mapping(synthetic.raw).fit_variant_sites is None
@@ -375,8 +378,17 @@ def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
     codes, table = _two_counts_and_three_copy_numbers([rare, common, rare + 2, common + 2, many], units)
     reliability = np.zeros(5)
     # The duplications are kept exactly where the ALT counts are, and the common copy number of many states is kept.
-    assert np.isfinite(fit_filtered(table, samples, reliability, 0.01, 0.0)).tolist() == [False, True, False, True, True]
+    assert np.isfinite(fit_filtered(table, samples, reliability, (0.01, 0.0), (0.01, 0.0))).tolist() == [False, True, False, True, True]
     # Read as allele frequencies, the mean codes kept the rare duplication and dropped the common copy number.
     mean = codes.mean(axis=1) / 254
     assert mean[2] > 0.6 and mean[4] < 0.01
-    assert np.isfinite(fit_filtered(table, samples, reliability, 0.0, 0.0)).all()
+    assert np.isfinite(fit_filtered(table, samples, reliability, NO_FLOOR, NO_FLOOR)).all()
+
+
+def test_structural_variants_have_floors_of_their_own() -> None:
+    """The rare duplication, which the small variants' floors would take out, stays under its own, and those take no small variant out."""
+    rare, common = np.repeat([1, 0], [16, 984]), np.repeat([1, 0], [24, 976])
+    _codes, table = _two_counts_and_three_copy_numbers([rare, common, rare + 2, common + 2, common + 2], np.array([127, 127, 84, 84, 84]))
+    reliability = np.log([0.9, 0.2, 0.2, 0.05, 0.2])
+    assert np.isfinite(fit_filtered(table, 1000, reliability, (0.01, 0.3), (0.0001, 0.1))).tolist() == [False, False, True, False, True]
+    assert np.isfinite(fit_filtered(table, 1000, reliability, NO_FLOOR, (0.01, 0.3))).tolist() == [True, True, False, False, False]

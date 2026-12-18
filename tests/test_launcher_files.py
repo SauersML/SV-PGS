@@ -6,6 +6,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from all_of_us.config import WorkspaceConfig
 from all_of_us.trait_definitions import DISEASE_DEFINITIONS
 
@@ -35,6 +37,17 @@ def test_the_launcher_templates_parse_and_name_the_preregistered_panel() -> None
     # after it are not part of it.
     assert config.diseases == tuple(definition.canonical_name for definition in DISEASE_DEFINITIONS[:15])
     assert DISEASE_DEFINITIONS[15].canonical_name == "alzheimers_disease"
+
+
+def test_a_run_of_one_trait_keeps_the_template_s_panel_untested() -> None:
+    raw = json.loads(_filled((LAUNCHER / "run_config.template.json").read_text()))
+    one = WorkspaceConfig.from_mapping({**raw, "chromosomes": ["chr19"], "diseases": [], "traits": ["ldl_cholesterol"]})
+    assert (one.diseases, one.traits) == ((), ("ldl_cholesterol",)) and one.panel is not None and one.panel.weights == ()
+    # All of the panel's diseases and one more trait: the test is the planned one, and the trait is no part of it.
+    more, planned = WorkspaceConfig.from_mapping({**raw, "traits": ["ldl_cholesterol"]}), WorkspaceConfig.from_mapping(raw)
+    assert more.panel == planned.panel and planned.panel is not None and dict(planned.panel.weights) == raw["panel"]["weights"]
+    with pytest.raises(ValueError, match="name hypertenson, which neither"):
+        WorkspaceConfig.from_mapping({**raw, "panel": {"primary_fold": 0, "weights": {"hypertenson": 1.0}}})
 
 
 def test_a_config_from_before_the_list_of_people_to_leave_out_is_staged_with_a_word_about_it(tmp_path: Path) -> None:

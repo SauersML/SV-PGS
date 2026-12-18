@@ -184,6 +184,17 @@ def by_records(typed: np.ndarray, hidden: np.ndarray, groups: np.ndarray, teach:
 # ---------------------------------------------------------------- a stretch
 
 
+def alleles_at_repeats(starts: np.ndarray, ends: np.ndarray, first: np.ndarray, last: np.ndarray, changes: np.ndarray) -> np.ndarray:
+    """For each record [first, last) how many of the records that change the length (``changes``) meet the same tandem repeat, itself among them; 0 outside of repeats. Repeats that overlap are one."""
+    order = np.argsort(starts)
+    starts, reach = starts[order], np.maximum.accumulate(ends[order])
+    opens = np.concatenate([[True], starts[1:] >= reach[:-1]])
+    start, end = starts[opens], reach[np.concatenate([opens[1:], [True]])]
+    place = np.searchsorted(start, last, side="left") - 1
+    inside = (place >= 0) & (end[np.maximum(place, 0)] > first)
+    return np.where(inside, np.bincount(place[inside & changes], minlength=start.size)[np.maximum(place, 0)], 0)
+
+
 def weights(predictions: np.ndarray, truth: np.ndarray) -> np.ndarray:
     """The weights of at least 0 that put the ``predictions`` [ways, haplotypes] together. A little is added to each one's variance, for many of them are nearly the same."""
     size = np.sqrt(np.square(predictions).mean(axis=1)) + 1e-12
@@ -265,7 +276,7 @@ def stretch(records: dict[str, np.ndarray], first: int, groups: np.ndarray, rng:
                 record = int(variant[at])
                 kind = str(records["svtype"][record]) or "long indel" if structural[record] else "SNV" if records["cls"][record] == 0 else "indel"
                 rows.append({"data": data, "people": share, "shuffled": bool(shuffled[at]), "position": int(position[record]), "kind": kind, "structural": bool(structural[record]), "length": int(abs(records["len_change"][record])),
-                             "repeat": bool(records["repeat"][record]), "frequency": minor[record] / groups.size, "linear": line, "haplotypes": copies, "both": both})
+                             "repeat": bool(records["repeat"][record]), "alleles": int(records["alleles"][record]), "frequency": minor[record] / groups.size, "linear": line, "haplotypes": copies, "both": both})
             print("PART", data, share, "records", typed.size, "hidden", variant.size, f"{lasted:.0f} s, the last fold's records {time.perf_counter() - middle:.0f} s", flush=True)
     return rows
 
@@ -300,10 +311,12 @@ def measure(folder: Path, out: Path, workers: int, minutes: float) -> None:
             if not parts:
                 continue
             records = annotate({name: np.concatenate([part[name] for part in parts]) for name in parts[0]}, files["repeats"], files["refseq"], CHROMOSOME)
-            records["repeat"] = overlaps(repeats[:, 0], repeats[:, 1], records["pos"] - 1, np.maximum(records["end"], records["pos"] + records["ref_len"] - 1))
+            span = records["pos"] - 1, np.maximum(records["end"], records["pos"] + records["ref_len"] - 1)
+            records["repeat"] = overlaps(repeats[:, 0], repeats[:, 1], *span)
             count = records["haplotypes"].sum(axis=1, dtype=np.int64)
             kept = np.flatnonzero(np.minimum(count, groups.size - count) >= FEWEST)
             records = {name: values[kept] for name, values in records.items()}
+            records["alleles"] = alleles_at_repeats(repeats[:, 0], repeats[:, 1], *(side[kept] for side in span), records["cls"] > 0)
             rows = stretch(records, first, groups, np.random.default_rng([SEED, first]), pool)
             (out / f"{first}.json").write_text(json.dumps(rows))
             longest = max(longest, time.perf_counter() - started)
@@ -354,6 +367,8 @@ def table_of(out: Path) -> None:
                         said([data, people, shuffled, whole, "all", label], [row for row in those if low <= row["length"] < high])
                     for inside in (True, False):
                         said([data, people, shuffled, "SV in a tandem repeat" if inside else "SV outside of them", "all", "all"], [row for row in those if row["repeat"] == inside])
+                    for label, low, high in (("one", 1, 2), ("2 to 4", 2, 5), ("5 or more", 5, 1 << 40)):
+                        said([data, people, shuffled, f"SV in a tandem repeat with {label} allele{'s' * (low > 1)} beside the reference", "all", "all"], [row for row in those if row["repeat"] and low <= row["alleles"] < high])
     print((out / "gain.tsv").read_text())
 
 

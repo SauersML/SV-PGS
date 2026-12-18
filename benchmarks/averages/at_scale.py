@@ -31,13 +31,14 @@ from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
-from sv_pgs.full_data_fit import FullDataFit
 from sv_pgs.piece_chains import PieceChains, _drawn, _OneSet
 from sv_pgs.trait_data import moment_starts
+from sv_pgs.trait_fit import FullDataFit
 from sv_pgs.visits import SUMS
 
 LEARNED = "learned"
-_PARTS = ("products", "draws", "residuals")
+_PARTS = ("products", "draws")
+"""``products``: all of a piece's turn but its draws. The steps of one piece go into the residuals in the same pass over the people that brings the next one's products."""
 
 
 def peak() -> float:
@@ -49,14 +50,9 @@ class WatchedSet(_OneSet):
 
     def _sweep_those(self, *arguments: Any) -> None:
         seconds = self._fits[0].seconds
-        began, others = time.perf_counter(), seconds["draws"] + seconds["residuals"]
+        began, drawing = time.perf_counter(), seconds["draws"]
         super()._sweep_those(*arguments)
-        seconds["products"] += time.perf_counter() - began - (seconds["draws"] + seconds["residuals"] - others)
-
-    def _move_by(self, *arguments: Any) -> None:
-        began = time.perf_counter()
-        super()._move_by(*arguments)
-        self._fits[0].seconds["residuals"] += time.perf_counter() - began
+        seconds["products"] += time.perf_counter() - began - (seconds["draws"] - drawing)
 
 
 class Watched(PieceChains):

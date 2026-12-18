@@ -12,18 +12,18 @@ a disk, from which the groups that a product needs next are read ``ahead``; what
 from __future__ import annotations
 
 import errno
+import io
 import mmap
 import os
 import shutil
 import sys
-import tempfile
 import threading
 import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import cached_property
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -525,19 +525,29 @@ class Growing:
         """``entries``, which ``room`` gave, are written."""
 
 
-class Filed(Growing):
-    """One in a nameless file on ``disk``, which goes with it. New entries are put together in memory and written in one go: threads that wrote
-    them where the file is mapped would wait for a network disk at every page they come to."""
+def _head(dtype: np.dtype[Any], size: int) -> bytes:
+    """What NumPy's file of an array of ``size`` entries begins with: as many bytes for any size."""
+    head = io.BytesIO()
+    np.lib.format.write_array_header_1_0(head, {"descr": np.lib.format.dtype_to_descr(dtype), "fortran_order": False, "shape": (size,)})
+    return head.getvalue()
 
-    def __init__(self, dtype: Any, disk: Disk) -> None:
+
+class Filed(Growing):
+    """One in NumPy's file ``name`` on ``disk``, with what is there already. New entries are put together in memory and written in one go: threads
+    that wrote them where the file is mapped would wait for a network disk at every page they come to."""
+
+    def __init__(self, dtype: Any, disk: Disk, name: str) -> None:
         super().__init__(dtype)
-        self._disk, self._file, self._size = disk, tempfile.TemporaryFile(dir=disk.folder), 0
+        # Neither emptied nor needed to be there; with the rights that any new file has.
+        self._file = open(disk.folder / f"{name}.npy", "r+b", buffering=0, opener=lambda path, flags: os.open(path, flags | os.O_CREAT, 0o666))
+        self._disk, self._begin = disk, len(_head(self.dtype, 0))
+        self._size = max(os.fstat(self._file.fileno()).st_size - self._begin, 0) // self.dtype.itemsize
 
     @property
     def array(self) -> NDArray[Any]:
         if self._array.size != self._size:
-            self._memory = mmap.mmap(self._file.fileno(), self.nbytes)
-            self._array = np.frombuffer(self._memory, dtype=self.dtype, count=self._size)
+            self._memory = mmap.mmap(self._file.fileno(), self._begin + self.nbytes)
+            self._array = np.frombuffer(self._memory, dtype=self.dtype, count=self._size, offset=self._begin)
         return self._array
 
     @property
@@ -551,12 +561,16 @@ class Filed(Growing):
         return np.empty(count, dtype=self.dtype)
 
     def has(self, entries: NDArray[Any]) -> None:
-        self._disk.write(self._file.fileno(), self.nbytes, entries)
+        self._disk.write(self._file.fileno(), self._begin + self.nbytes, entries)
         self._size += entries.size
 
     def read(self, start: int, count: int) -> None:
         """``count`` bytes from ``start`` on are in the system's memory afterwards, where ``array`` finds them."""
-        os.pread(self._file.fileno(), count, start)
+        os.pread(self._file.fileno(), count, self._begin + start)
+
+    def end(self) -> None:
+        """It has all its entries, and its file says how many."""
+        os.pwrite(self._file.fileno(), _head(self.dtype, self._size), 0)
 
     def settle(self) -> None:
         """All of it is on the disk afterwards, or an error."""
@@ -564,15 +578,14 @@ class Filed(Growing):
 
 
 class Disk:
-    """Where a run's ``folder`` lies (None: the system's for such files), and ``threads`` that read what comes next.
+    """Where ``folder`` lies, and ``threads`` that read what comes next.
 
     Of a file the system keeps in memory what there is room for, and gives it up before anybody goes without. So what a fit reads may be
     larger than the machine's memory. It costs no time as long as what comes next is there before it is asked for: threads of their own wait
     for the disk while the processors work (``ahead``)."""
 
-    def __init__(self, folder: Path | None, threads: int) -> None:
-        self.folder = Path(tempfile.gettempdir() if folder is None else folder)
-        self.is_memory = on_memory(self.folder)
+    def __init__(self, folder: Path, threads: int) -> None:
+        self.folder, self.is_memory = folder, on_memory(folder)
         self._pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
         self._settling = deque[Future[None]]()
         self._one_at_a_time = threading.Lock()
@@ -598,8 +611,10 @@ class Disk:
             raise TooLittleMemory(f"the disk of {self.folder} is full: the genotypes need {entries.nbytes / GB:.1f} GB more there") from error
 
     def settle(self, files: Iterable[Filed]) -> None:
-        """What was written to ``files`` goes to the disk now, beside whatever else runs. A disk that couldn't take it is an error at the next ``ahead``."""
-        self._settling.extend(self._pool.submit(file.settle) for file in files)
+        """``files`` are whole, and what was written to them goes to the disk now, beside whatever else runs. A disk that couldn't take it is an error at the next ``ahead``."""
+        for file in files:
+            file.end()
+            self._settling.append(self._pool.submit(file.settle))
 
     def ahead(self, parts: Iterable[tuple[Filed, int, int]]) -> None:
         """Of each of ``parts`` the entries from the first number to the second come to memory now, beside whatever else runs. A disk that couldn't read what was asked for before is an error here."""
@@ -631,12 +646,13 @@ class SharedCodes:
     def __init__(self, records: int, people: int, reserve: Callable[[int], None] = lambda _bytes: None, disk: Disk | None = None) -> None:
         self.records, self.people, self._reserve, self._filled, self._disk = int(records), int(people), reserve, 0, disk
 
-        def codes(dtype: Any) -> Growing:
-            return Growing(dtype) if disk is None else Filed(dtype, disk)
+        def codes(name: str, dtype: Any) -> Growing:
+            return Growing(dtype) if disk is None else Filed(dtype, disk, name)
 
         blocks, groups = -(-self.people // PEOPLE), -(-self.records // GROUP)
-        self._near, self._split, self._rows, self._table = codes(np.uint8), codes(np.uint16), codes(np.uint16), codes(np.int8)
-        self._person, self._code, self._plain = codes(np.uint16), codes(np.int8), codes(np.int8)
+        self._near, self._split = codes("_near", np.uint8), codes("_split", np.uint16)
+        self._rows, self._table = codes("_rows", np.uint16), codes("_table", np.int8)
+        self._person, self._code, self._plain = codes("_person", np.uint16), codes("_code", np.int8), codes("_plain", np.int8)
         self._first, self._few = Growing(np.int64), Growing(np.int64)
         self._spot, self._edges, self._slot = Growing(np.int64), Growing(np.int64), Growing(np.int64)
         self._first.room(1)
@@ -853,15 +869,15 @@ def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I6
         reading.release()
 
 
-# Chosen by hand: 8 parts, enough to see how far they lie apart, each with groups from everywhere; and .01, for one fit in a hundred finds more than it was told of, which what the count of a
-# fit's memory has to spare still covers. Nobody needs either once the store says how large each group becomes.
-_PARTS, _TOO_LOW = 8, 0.01
-"""Into how many parts the sample goes that judges the genotypes' size, and how often all of them may take more than that."""
+# Chosen by hand: 128 groups, for with 64 one of 18 samples of three stores came out more than a tenth too high; 8 parts, enough to see how far they lie apart, each with groups from everywhere; and .01, for one fit in a hundred finds more than it was told of, which what the count of a
+# fit's memory has to spare still covers. Nobody needs any of them once the store says how large each group becomes.
+_SAMPLE, _PARTS, _TOO_LOW = 128, 8, 0.01
+"""The groups of records that judge the genotypes' size, into how many parts they go, and how often all of them may take more than that."""
 
 
 def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None, *, keep: bool = False) -> Held:
-    """What the codes of all ``candidates`` take once they are held, judged by some of their groups, evenly spread, as many as a chunk has records,
-    or all where there are no more. Some judge too little as often as too much, and a fit that began by such a number could run out of memory: how far parts of them lie from
+    """What the codes of all ``candidates`` take once they are held, judged by ``_SAMPLE`` of their groups, evenly spread,
+    or by all where there are no more. Some judge too little as often as too much, and a fit that began by such a number could run out of memory: how far parts of them lie from
     one another says what has to be added. ``candidates`` and ``columns`` themselves stay as well. Told to ``keep`` the answer it writes it beside the ``unit``
     for the codes, and a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
     if unit is not None:
@@ -872,7 +888,7 @@ def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit
         if (record := judged.record()) is not None:
             return Held(**record["values"])
     groups = -(-candidates.shape[0] // GROUP)
-    chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
+    chosen = np.unique(np.linspace(0, groups - 1, min(groups, _SAMPLE)).astype(np.int64))
 
     def of_a_record(part: I64Array) -> tuple[float, float]:
         sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in part])
@@ -900,14 +916,16 @@ def _read(path: Path, start: int, out: memoryview) -> None:
         _pread_exact(file.fileno(), [out], start)
 
 
-def _keep(unit: Unit, parts: Mapping[str, NDArray[Any]], stopped: threading.Event) -> None:
-    """``unit`` is whole afterwards, a file for each of ``parts``. The fit goes on meanwhile and never reads them. Where the disk has no room, or
-    the fit has ``stopped`` before, there is no unit, and a fit that is taken up again reads the store."""
+def _keep(unit: Unit, making: ExitStack, folder: Path | None, parts: Mapping[str, NDArray[Any]], stopped: threading.Event) -> None:
+    """``unit`` is whole afterwards, with a file for each of ``parts`` beside those that ``making`` it has put in its ``folder`` (None: nothing is there
+    yet). The fit goes on meanwhile. Where the disk has no room, or the fit has ``stopped`` before, there is no unit, and a fit that is taken up again
+    reads the store."""
     started, size = time.perf_counter(), sum(part.nbytes for part in parts.values())
     try:
-        if size > (free := free_bytes(unit.place)):
-            raise OSError(errno.ENOSPC, f"they take {size / GB:.1f} GB, and {free / GB:.1f} GB are free", str(unit.place))
-        with unit.make() as folder:
+        with making:
+            if size > (free := free_bytes(unit.place)):
+                raise OSError(errno.ENOSPC, f"they take {size / GB:.1f} GB, and {free / GB:.1f} GB are free", str(unit.place))
+            folder = making.enter_context(unit.make()) if folder is None else folder
             for name, part in parts.items():
                 with (folder / f"{name}.npy").open("wb") as file:
                     np.lib.format.write_array_header_1_0(file, np.lib.format.header_data_from_array_1_0(part))
@@ -917,7 +935,8 @@ def _keep(unit: Unit, parts: Mapping[str, NDArray[Any]], stopped: threading.Even
                         file.write(_bytes_of(part)[start : start + _SETTLED])
                         file.flush()
                         os.fsync(file.fileno())
-        log(f"the fit's genotypes are kept for a restart: {size / GB:.1f} GB, written in {time.perf_counter() - started:.0f} s beside the fit")
+        kept = sum(path.stat().st_size for path in unit.place.iterdir())
+        log(f"the fit's genotypes are kept for a restart: {kept / GB:.1f} GB, whole after {time.perf_counter() - started:.0f} s beside the fit")
     except OSError as error:
         log(f"the fit's genotypes aren't kept for a restart, which would read the store again: {error}")
 
@@ -932,33 +951,42 @@ class TrainingCodes(SharedCodes):
     """A fit's genotypes: the codes of the ascending store rows ``candidates`` for the people in the ascending store ``columns``, read once.
 
     Every step of a fit takes its genotypes from here, Stage 0 as well as each product of Stage 2, and none reads the store again. They stay
-    in memory for the whole fit. Beside it they are written to ``unit`` (None: nowhere), and a fit that is taken up again has them from
-    there as fast as the disk gives them. The host's ledger is charged what they take of the memory, as they grow and for as long as they live."""
+    in memory for the whole fit, and beside it they are written to ``unit`` (None: nowhere). Those not ``on_memory`` lie in the files of
+    ``unit`` alone, and the fit reads them there. Either way a fit that is taken up again has them from there, to hold as it is told.
+    The host's ledger is charged what they take of the memory, as they grow and for as long as they live."""
 
-    def __init__(self, store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None) -> None:
+    def __init__(self, store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None, on_memory: bool = True) -> None:
         self.candidates, self.columns = np.asarray(candidates, dtype=np.int64), np.asarray(columns, dtype=np.int64)
         for name, chosen, most in (("candidates", self.candidates, store.n_variants), ("columns", self.columns, store.n_samples)):
             if chosen.ndim != 1 or not chosen.size or np.any(np.diff(chosen) <= 0) or np.any((chosen < 0) | (chosen >= most)):
                 raise ValueError(f"{name} must be ascending, distinct and in the store")
-        started, broker = time.perf_counter(), current_broker()
-        if broker is None:
-            super().__init__(self.candidates.shape[0], self.columns.shape[0])
-        else:
-            lease = broker.reserve(HOST, 0, "the fit's genotypes")
-            super().__init__(self.candidates.shape[0], self.columns.shape[0], lease.resize)
-            lease.release_with(self)
+        if unit is None and not on_memory:
+            raise ValueError("genotypes that aren't held in memory need a unit to lie in")
+        started, broker, threads = time.perf_counter(), current_broker(), int(store.reader_threads)
         there = unit is not None and unit.record() is not None
-        if there:
-            self._load(unit.place, int(store.reader_threads))
-        else:
-            _fill(self, store, self.candidates, self.columns)
+        with ExitStack() as making:
+            folder = None
+            if unit is not None and not on_memory:
+                folder = unit.place if there else making.enter_context(unit.make())
+            lease = None if broker is None else broker.reserve(HOST, 0, "the fit's genotypes")
+            super().__init__(
+                self.candidates.shape[0], self.columns.shape[0], (lambda _bytes: None) if lease is None else lease.resize,
+                None if folder is None else Disk(folder, threads),
+            )
+            if lease is not None:
+                lease.release_with(self)
+            if unit is not None and there:
+                self._load(unit.place, threads)
+            else:
+                _fill(self, store, self.candidates, self.columns)
+            begun = making.pop_all()
         timing("genotype_read", time.perf_counter() - started, gb=self.nbytes / GB)
         if there:
             log("the fit's genotypes are those it had before it was stopped")
         if unit is not None and not there:
             stopped = threading.Event()
-            parts = {name: part.array if isinstance(part, Growing) else part for name, part in self._parts().items()}
-            writer = threading.Thread(target=_keep, args=(unit, parts, stopped), name="keeping-genotypes", daemon=True)
+            parts = {name: part.array if isinstance(part, Growing) else part for name, part in self._parts().items() if not isinstance(part, Filed)}
+            writer = threading.Thread(target=_keep, args=(unit, begun, folder, parts, stopped), name="keeping-genotypes", daemon=True)
             writer.start()
             weakref.finalize(self, _end, writer, stopped)
 
@@ -967,8 +995,8 @@ class TrainingCodes(SharedCodes):
         return {name: part for name, part in vars(self).items() if isinstance(part, (Growing, np.ndarray)) and name not in ("candidates", "columns")}
 
     def _load(self, place: Path, threads: int) -> None:
-        """What a fit of the same records and people wrote to ``place``."""
-        parts = self._parts()
+        """What a fit of the same records and people wrote to ``place``, but not what is to stay there."""
+        parts = {name: part for name, part in self._parts().items() if not isinstance(part, Filed)}
         saved = {name: np.load(place / f"{name}.npy", mmap_mode="r") for name in parts}
         self._reserve(self.candidates.nbytes + self.columns.nbytes + sum(part.nbytes for part in saved.values()))
         with ThreadPoolExecutor(threads, thread_name_prefix="genotypes") as pool:

@@ -45,3 +45,20 @@ def test_every_fit_has_its_rows_and_the_same_command_makes_only_what_is_missing(
     assert "only a measured trait" in rows["yes_no", "true_law", "0:1"]["note"] and rows["crash", "ridge", "0"]["note"].startswith("its program ended with status")
     means = {(row["scenario"], row["what"]): row for row in summarize.summary_rows(tmp_path) if row["measure"] == "r2"}
     assert means["yes_no", "ridge"]["seeds"] == 2 and means["crash", "ridge"]["left_out"] == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="only Linux gives a program its processors")
+def test_an_experiment_can_bring_methods_studies_and_tables_of_its_own(tmp_path, monkeypatch):
+    def ran(*methods):
+        monkeypatch.setattr(sys, "argv", ["run", "tests.own_methods", "--settings", "some", "--seeds", "3", "--threads", "1", "--out", str(tmp_path), *methods])
+        run.main()
+
+    ran()
+    fits = {(row["method"], row["seed"]): row for row in summarize.read_table(tmp_path / "fits.tsv", (*run.FITS, "apart"))}
+    assert set(fits) == {(method, seed) for method in ("close", "broken", "gone") for seed in ("3:0", "3:1")}
+    assert [fits["close", seed]["apart"] for seed in ("3:0", "3:1")] == ["4", "5"] and fits["broken", "3:1"]["note"] == "ArithmeticError: no number"
+    assert fits["gone", "3:0"]["note"].startswith("its program ended with status")  # it comes first, and the others are fitted all the same
+    parts = summarize.read_table(tmp_path / "parts.tsv", ("scenario", "seed", "method", "part", "found"))
+    assert [(row["seed"], row["part"], row["found"]) for row in parts] == [("3:0", "1", "4"), ("3:0", "2", "8"), ("3:1", "1", "5"), ("3:1", "2", "10")]
+    with pytest.raises(SystemExit):
+        ran("--methods", "ridge")

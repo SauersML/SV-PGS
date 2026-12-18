@@ -4,6 +4,7 @@ It is made once, from the trait's likelihood on the store and Stage 0's statisti
 the processors or on cards (``card_fits``)."""
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -13,10 +14,85 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, training_prevalence
-from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, joined, shares
+from sv_pgs.covariates import Adjusted, DualModels, column_squares
 from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.side_by_side import BlockWork, DualTileSource, PassCount, joined, shares
 from sv_pgs.store_block_source import GenotypeSufficientStatistics, TieGroups
+
+_SAMPLE_ARRAYS = ("training", "targets", "sample weights")
+"""``DualGaussian``'s samples x models arrays for its lifetime."""
+
+
+def likelihood_bytes(sample_count: int, variant_count: int) -> int:
+    """What ``DualGaussian`` keeps for one model on the host."""
+    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + variant_count)
+
+
+class DualGaussian:
+    """Every model's Gaussian likelihood on the store: its rows, targets, weights and covariates, and the squares of its columns.
+
+    A model is a quantitative trait on a training set: `training` (n, M) is 1 on its training rows, `targets` is
+    (n, M) (a target off its model's rows is never read, so it may be missing: NaN, as in cohort.Cohort.targets), and
+    the covariates are profiled out in its metric W = training / sigma^2. They are (n, k), or a model's own among those of others that
+    are fitted beside it (``covariates.Adjusted``).
+
+    ``sample_weights`` (n, M), zero off the training rows, are the likelihood's weights per unit noise, so that
+    W = sample_weights / sigma^2: the training mask itself (the default) for a quantitative model, and a binary model's
+    site weights omega with its working response z = b / omega as its targets and sigma^2 = 1
+    (``binary_likelihood``), moved by ``reweight``.
+    """
+
+    def __init__(self, *, source: DualTileSource, training: Any, targets: Any, covariates: Any, sample_weights: Any = None) -> None:
+        array_module = source.array_module
+        self.adjusted = covariates if isinstance(covariates, Adjusted) else Adjusted.alone(covariates)
+        broker = current_broker()
+        if broker is not None and array_module is np:
+            # Its own host arrays for its lifetime, charged to the shared ledger before they are formed (on a device the
+            # ledger's allocator meters them): over the samples (``_SAMPLE_ARRAYS``), and the column squares.
+            sample_count, model_count = np.shape(training)
+            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count), "the likelihood's arrays").release_with(self)
+        self.source = source
+        self.array_module = array_module
+        self.training = array_module.asarray(training, dtype=array_module.float64)
+        targets = array_module.asarray(targets, dtype=array_module.float64)
+        if not bool(array_module.all(array_module.isfinite(targets) | (self.training == 0.0))):
+            raise ValueError("every target on a model's training rows must be finite.")
+        # Zero weight times a missing target is NaN, not zero: the rows off the mask take target 0.
+        self.targets = array_module.where(self.training == 0.0, 0.0, targets)
+        self.covariates = array_module.asarray(self.adjusted.own, dtype=array_module.float64)
+        self.model_count = int(self.training.shape[1])
+        self.training_counts = to_host(self.training.sum(axis=0))
+        self.count = PassCount()
+        self.sample_weights = self.training if sample_weights is None else array_module.asarray(sample_weights, dtype=array_module.float64)
+        if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
+            raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
+        unweighted = DualModels.projectors(self.sample_weights, source.variant_count, self.covariates, array_module)
+        # A quantitative model's metric is this one for good, so its columns' regressions, which a card's sweeps read, are held with it (variants x
+        # models x covariates, on the host), and their whitener.
+        held = sample_weights is None and array_module is not np
+        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if held else None
+        self.unit_factor = unweighted.covariate_factor
+        self.unit_squares = column_squares(source, unweighted, self.count, self.unit_regressions)
+        self.metric_key: Any = None
+        # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
+        self.panels_checked = np.zeros(self.model_count, dtype=bool)
+
+    def on(self, source: DualTileSource) -> DualGaussian:
+        """This likelihood read from ``source``; the arrays are the same ones."""
+        own = copy.copy(self)
+        own.source = source
+        return own
+
+    def reweight(self, *, sample_weights: Any, targets: Any, unit_squares: Any, key: Any) -> None:
+        """A binary model's metric moved (``binary_likelihood``): its weights and working response, and the column
+        squares ||xt_k||^2 in the new metric (the caller's, formed once per metric and keyed by ``key``)."""
+        array_module = self.array_module
+        self.sample_weights = array_module.asarray(sample_weights, dtype=array_module.float64)
+        self.targets = array_module.where(self.training == 0.0, 0.0, array_module.asarray(targets, dtype=array_module.float64))
+        self.unit_squares = array_module.asarray(unit_squares, dtype=array_module.float64)
+        self.metric_key = key
+
 
 _RECORD_ARRAYS = ("squares", "left", "own", "the pieces' members", "their turns")
 _PEOPLE_ARRAYS = ("weights", "their roots", "the projector's roots", "the target")
@@ -57,7 +133,7 @@ class Trait:
     labels: F64Array | None
     """The zeros and ones of a yes/no trait; only those of people who count are read."""
     outside: F64Array | None
-    """What is known of a yes/no trait's log odds before the fit, by person: the sum of ``published_scores``. Its effects are those beside it. A measured trait's comes off its values before Stage 0."""
+    """What is known of a yes/no trait's log odds before the fit, by person: published scores by their weights. Its effects are those beside it. A measured trait's comes off its values before Stage 0."""
 
     @classmethod
     def of(

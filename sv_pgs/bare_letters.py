@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.special import gammaln, logsumexp, ndtr
+from scipy.special import betainc, gammaln, logsumexp
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 
@@ -33,9 +33,9 @@ def apart(own: F64Array, theirs: F64Array, people: int) -> float:
     return min(max(seen, 0.0) + by_chance * math.sqrt(2.0 / own.size), _FARTHEST)
 
 
-def chance_turned(letters: NDArray, first: F64Array, own: F64Array, theirs: F64Array, people: int, at_least: float) -> F64Array:
-    """For each record the chance that the other file counts the allele that the model's doesn't. ``letters`` are REF and ALT of the file that has letters, and ``first`` how common its ALT is, which
-    PLINK calls the first allele; ``own`` is how common the ALT allele is among the people of the fit, between 0 and 1, and ``theirs`` in the other file, which has so many ``people``. The groups are ``at_least``
+def chance_turned(letters: NDArray, own_letters: BoolArray, own: F64Array, theirs: F64Array, people: int, at_least: float) -> F64Array:
+    """For each record the chance that the other file counts the allele that the model's doesn't. ``letters`` are REF and ALT of the file that has letters, the model's where they are its
+    ``own_letters``; PLINK calls ALT the first allele. ``own`` is how common the ALT allele is among the people of the fit, between 0 and 1, and ``theirs`` in the other file, which has so many ``people``. The groups are ``at_least``
     so far ``apart``, by the records whose alleles are known. How common the rarer allele of these ones is, whichever it is, can show more, but a change from 40% to 60% is none in it."""
     copies = 2 * people
     far = max(at_least, apart(np.minimum(own, 1.0 - own), np.minimum(theirs, 1.0 - theirs), people))
@@ -51,11 +51,10 @@ def chance_turned(letters: NDArray, first: F64Array, own: F64Array, theirs: F64A
     variant_is_alt = np.array([True, False])[:, None]
     open_ = np.full(seen.shape, math.log(0.5))
     either = np.broadcast_to
-    # Which allele is the rarer one was seen in other people than these, so near one half both can come first. Half an allele of each is added, for a single person has only one of most.
-    near = (first * copies + 0.5) / (copies + 1.0)
-    rarer = ndtr((0.5 - near) / np.sqrt(near * (1.0 - near) * (far + 1.0 / copies)))
+    # The chance that ALT is the rarer allele among all people like those of its file, by both tables; for the model's file by its own.
+    rarer = np.where(own_letters, betainc(alt, ref, 0.5), np.stack([betainc(has + alt, lacks + ref, 0.5), betainc(has + ref, lacks + alt, 0.5)]))
     rarer_first = np.log(_EXCEPTION + (1.0 - 2.0 * _EXCEPTION) * rarer)
-    places = np.stack([either(kept(variant_is_alt), seen.shape), either(kept(~variant_is_alt), seen.shape), either(rarer_first, seen.shape), open_])
+    places = np.stack([either(kept(variant_is_alt), seen.shape), either(kept(~variant_is_alt), seen.shape), rarer_first, open_])
     names = np.stack([kept(variant_is_alt == later), kept(variant_is_alt != later), either(kept(later), seen.shape), either(kept(~later), seen.shape), open_])
     both = seen + places[:, None] + names[None]  # [rule of the place, rule of the letters, as it is or turned round, record]
     whole = np.logaddexp(both[:, :, 0], both[:, :, 1])
