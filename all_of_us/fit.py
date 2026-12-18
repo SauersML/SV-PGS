@@ -250,8 +250,8 @@ def _saved_values(run: Run, cohort: Cohort) -> dict[str, dict[str, dict[str, Any
 
 
 def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
-    """``budget`` with ``fit_memory_gb`` in place of what is free on this machine. The width of the LD blocks follows the budget, so
-    two arms fitted on two machines need the same; and a fit that takes more than its budget needs the rest."""
+    """``budget`` with ``fit_memory_gb`` in place of what is free on this machine: a fit that takes more than its budget needs the rest. It decides how
+    many models are fitted side by side and nothing that is fitted, so a run can go on on a machine with more or less."""
     if config.fit_memory_gb is None:
         raise ValueError(f"the run config sets no fit_memory_gb, and no fit starts without. {KEY_HINTS['fit_memory_gb']}")
     host, card = (int(gb * GB) for gb in config.fit_memory_gb)
