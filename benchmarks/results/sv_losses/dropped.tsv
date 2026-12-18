@@ -1,0 +1,73 @@
+fate	type	frequency	records	worth
+fails a filter	BND	0.1 to 1%	66161	0.039186
+fails a filter	BND	1 to 5%	28111	0.042824
+fails a filter	BND	over 5%	22692	0.084839
+fails a filter	BND	under 0.1%	226538	0.022954
+fails a filter	CNV	over 5%	10	0.000062
+fails a filter	CPX	0.1 to 1%	61	0.000038
+fails a filter	CPX	1 to 5%	58	0.000091
+fails a filter	CPX	over 5%	828	0.004141
+fails a filter	CPX	under 0.1%	976	0.000045
+fails a filter	CTX	over 5%	7	0.000026
+fails a filter	DEL	0.1 to 1%	48193	0.024346
+fails a filter	DEL	1 to 5%	8618	0.012765
+fails a filter	DEL	over 5%	83837	0.428273
+fails a filter	DEL	under 0.1%	415872	0.042581
+fails a filter	DUP	0.1 to 1%	768	0.000461
+fails a filter	DUP	1 to 5%	453	0.000705
+fails a filter	DUP	over 5%	2580	0.012561
+fails a filter	DUP	under 0.1%	6032	0.000557
+fails a filter	INS	0.1 to 1%	1656	0.000996
+fails a filter	INS	1 to 5%	1045	0.001644
+fails a filter	INS	over 5%	1510	0.005878
+fails a filter	INS	under 0.1%	3849	0.000482
+fails a filter	INV	under 0.1%	7	0.000000
+kept	CNV	0.1 to 1%	1	0.000000
+kept	CNV	1 to 5%	9	0.000017
+kept	CNV	over 5%	637	0.005080
+kept	CPX	0.1 to 1%	384	0.000223
+kept	CPX	1 to 5%	132	0.000186
+kept	CPX	over 5%	83	0.000329
+kept	CPX	under 0.1%	11942	0.000605
+kept	CTX	under 0.1%	91	0.000003
+kept	DEL	0.1 to 1%	41310	0.022306
+kept	DEL	1 to 5%	8655	0.012933
+kept	DEL	over 5%	9057	0.035474
+kept	DEL	under 0.1%	539772	0.037108
+kept	DUP	0.1 to 1%	17869	0.010426
+kept	DUP	1 to 5%	7177	0.010882
+kept	DUP	over 5%	7109	0.027016
+kept	DUP	under 0.1%	211168	0.013585
+kept	INS	0.1 to 1%	14906	0.008248
+kept	INS	1 to 5%	5456	0.008330
+kept	INS	over 5%	6513	0.025857
+kept	INS	under 0.1%	259668	0.018742
+kept	INV	0.1 to 1%	45	0.000026
+kept	INV	1 to 5%	20	0.000029
+kept	INV	over 5%	23	0.000097
+kept	INV	under 0.1%	2031	0.000094
+more than 254 copies	CNV	over 5%	2	0.001008
+on X or Y	BND	0.1 to 1%	2004	0.001186
+on X or Y	BND	1 to 5%	727	0.001081
+on X or Y	BND	over 5%	632	0.002454
+on X or Y	BND	under 0.1%	9170	0.000850
+on X or Y	CNV	over 5%	62	0.000760
+on X or Y	CPX	0.1 to 1%	24	0.000014
+on X or Y	CPX	1 to 5%	7	0.000009
+on X or Y	CPX	over 5%	23	0.000106
+on X or Y	CPX	under 0.1%	671	0.000039
+on X or Y	CTX	under 0.1%	1	0.000000
+on X or Y	DEL	0.1 to 1%	4240	0.002252
+on X or Y	DEL	1 to 5%	1207	0.001878
+on X or Y	DEL	over 5%	3130	0.012275
+on X or Y	DEL	under 0.1%	42387	0.004635
+on X or Y	DUP	0.1 to 1%	1922	0.001089
+on X or Y	DUP	1 to 5%	819	0.001220
+on X or Y	DUP	over 5%	593	0.002375
+on X or Y	DUP	under 0.1%	12836	0.001078
+on X or Y	INS	0.1 to 1%	694	0.000392
+on X or Y	INS	1 to 5%	238	0.000370
+on X or Y	INS	over 5%	296	0.001188
+on X or Y	INS	under 0.1%	8814	0.000688
+on X or Y	INV	0.1 to 1%	2	0.000002
+on X or Y	INV	under 0.1%	65	0.000003

@@ -1,8 +1,9 @@
-"""Which structural variants (SVs) of a call set never reach a fit, and which does a model find again in another call set? From two public lists of sites, no genotypes.
+"""Which structural variants (SVs) of a call set never reach a fit, and which does a model find again in another call set? From public call sets.
 
     curl -sSL ADDRESS | gzip -dc | python -m benchmarks.sv_sites slim LIST.tsv      a VCF of SVs, its first eight columns and only the INFO that is used here
     python -m benchmarks.sv_sites dropped LIST.tsv                                  what the biobank pipeline's reader does with every record
     python -m benchmarks.sv_sites matched OWN.tsv OTHER.tsv                         a model of the people of OWN, scored in the people of OTHER
+    python -m benchmarks.sv_sites real LONG.vcf.gz LIST.tsv                         what LIST has where long reads found an SV: a record that is kept, one that fails its filters, or none; and which of its records they found
 
 The rules are the package's own: ``gatksv_source`` says which records are kept, ``other_records`` which are the same, and ``sv_pairs`` which may be one event called with other ends.
 
@@ -11,6 +12,7 @@ The rules are the package's own: ``gatksv_source`` says which records are kept, 
 from __future__ import annotations
 
 import argparse
+import gzip
 import sys
 from collections import defaultdict
 from collections.abc import Iterator
@@ -133,7 +135,8 @@ def events(own: list[Site]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndar
     starts = np.array([int(site.fields[1]) for site in own], dtype=np.int64)
     ends = np.array([int(site.info.get("END", site.fields[1])) for site in own], dtype=np.int64)
     kinds = np.array([site.kind for site in own], dtype="U8")
-    lengths = np.array([abs(int(site.info.get("SVLEN", "0").split(",")[0] or 0)) for site in own], dtype=np.int64)
+    said = [site.info.get("SVLEN", "").split(",")[0].lstrip("-") for site in own]
+    lengths = np.array([int(length) if length.isdigit() else 0 for length in said], dtype=np.int64)
     ends = np.where(kinds == "INS", starts + 1, np.maximum(ends, starts + 1))
     return starts, ends, np.maximum(np.where(kinds == "INS", lengths, ends - starts), 1), kinds
 
@@ -158,12 +161,131 @@ def matched(own: Path, other: Path) -> None:
         print("MATCHED", kind, frequency, int(count), f"{worth:.4f}", *(f"{part / worth:.4f}" for part in parts), sep="\t")
 
 
+CHILDREN = ("HG00514", "HG00733", "NA19240")
+"""Their parents are among the 35 people of HGSVC2 as well."""
+SHIFTS = (-200_000, -20_000, 20_000, 200_000)
+"""Moved by so many bases, an SV that long reads found meets a record only by chance."""
+HELD = ("kept", "fails a filter", "only a breakend", "none")
+SIZES, SIZE_BINS = (100, 1_000, 10_000), ("under 100 bases", "100 to 999", "1,000 to 9,999", "10,000 and more")
+
+
+def of_long_reads(path: Path) -> Iterator[Site]:
+    """The deletions and insertions on the autosomes that assemblies of long reads have, with their frequency in the parents and the unrelated among them, half of whose haplotypes have to be known."""
+    with gzip.open(path, "rt", encoding="utf-8") as lines:
+        for line in lines:
+            if line.startswith("##"):
+                continue
+            fields = line.rstrip("\n").split("\t")
+            if line.startswith("#"):
+                chosen = [place for place in range(9, len(fields)) if fields[place] not in CHILDREN]
+                continue
+            haplotypes = "".join(fields[place].split(":")[0] for place in chosen)
+            carrying, known = haplotypes.count("1"), haplotypes.count("1") + haplotypes.count("0")
+            info = dict(entry.partition("=")[::2] for entry in fields[7].split(";"))
+            if info["SVTYPE"] not in ("DEL", "INS") or not fields[0].removeprefix("chr").isdigit() or carrying in (0, known) or known < len(chosen):
+                continue
+            size, frequency = abs(int(info["SVLEN"])), carrying / known
+            info |= {"END": str(int(fields[1]) + (size if info["SVTYPE"] == "DEL" else 0)), "AF": str(frequency)}
+            yield Site(fields[:8], info, info["SVTYPE"], False, 2.0 * frequency * (1.0 - frequency), 2)
+
+
+def carried(own: list[Site]) -> np.ndarray:
+    return np.array([min(sum(float(value) for value in site.info.get("AF", "0").split(",") if value not in ("", ".")), 1.0) for site in own])
+
+
+def meets(own: list[Site], other: list[Site], shift: int) -> tuple[np.ndarray, np.ndarray]:
+    """For each of ``own``, all of one kind and moved by ``shift``: which of ``other`` is the same event, -1 for none, and the ratio of the smaller of their two frequencies to the larger. Of several
+    it is the one with the nearest frequency. A deletion has to share half of the longer one. An insertion has to lie within 100 bases of another or of an end of a copied piece, and their sizes within
+    a factor of two where both are known."""
+    starts, ends, sizes, _kinds = events(own)
+    starts, ends, frequency = starts + shift, ends + shift, carried(own)
+    their_starts, their_ends, their_sizes, their_kinds = events(other)
+    theirs = carried(other)
+    points = own[0].kind == "INS"
+    if points:
+        copied = np.flatnonzero(their_kinds == "DUP")
+        number = np.concatenate([np.flatnonzero(their_kinds == "INS"), copied, copied])
+        at = np.concatenate([their_starts[their_kinds == "INS"], their_starts[copied], their_ends[copied]])
+    else:
+        number = np.flatnonzero(np.isin(their_kinds, ("DEL", "CNV")))
+        at = their_starts[number]
+    order = np.argsort(at, kind="stable")
+    number, at = number[order], at[order]
+    reach = np.full(len(own), MAXIMUM_BREAKPOINT_DISTANCE) if points else sizes
+    first, last = np.searchsorted(at, starts - reach, side="left"), np.searchsorted(at, starts + reach, side="right")
+    found, alike = np.full(len(own), -1), np.zeros(len(own))
+    for row in np.flatnonzero(last > first):
+        near = number[first[row] : last[row]]
+        size = their_sizes[near]
+        fits = np.minimum(size, sizes[row]) >= MINIMUM_SIZE_RATIO * np.maximum(size, sizes[row])
+        if points:
+            fits |= (size <= 1) | (sizes[row] <= 1)
+        else:
+            shared = np.minimum(their_ends[near], ends[row]) - np.maximum(their_starts[near], starts[row])
+            fits &= shared >= MINIMUM_RECIPROCAL_OVERLAP * np.maximum(size, sizes[row])
+        near = near[fits]
+        if near.size:
+            ratio = np.minimum(theirs[near], frequency[row]) / np.maximum(np.maximum(theirs[near], frequency[row]), 1e-12)
+            found[row], alike[row] = near[np.argmax(ratio)], ratio.max()
+    return found, alike
+
+
+def real(long: Path, calls: Path) -> None:
+    truth: dict[tuple[str, str], list[Site]] = defaultdict(list)
+    for site in of_long_reads(long):
+        truth[site.fields[0], site.kind].append(site)
+    held: dict[tuple[str, str], list[Site]] = defaultdict(list)
+    for site in sites(calls):
+        why = fate(site)
+        if why in ("kept", "fails a filter"):
+            held[site.fields[0], "breakend" if site.kind == "BND" else why].append(site)
+    sums: dict[tuple[str, str, str], np.ndarray] = defaultdict(lambda: np.zeros((2, 1 + len(HELD) + 2)))
+    counts: dict[tuple[str, str, str], int] = defaultdict(int)
+    for (chromosome, kind), own in truth.items():
+        starts, ends, sizes, _kinds = events(own)
+        breakends = np.sort(np.array([int(site.fields[1]) for site in held[chromosome, "breakend"]], dtype=np.int64))
+        for shift in (0, *SHIFTS):
+            kept, kept_alike = meets(own, held[chromosome, "kept"], shift)
+            failing, failing_alike = meets(own, held[chromosome, "fails a filter"], shift)
+            loose = np.zeros(len(own), dtype=bool)
+            for ends_of in (starts, ends):
+                loose |= np.searchsorted(breakends, ends_of + shift + MAXIMUM_BREAKPOINT_DISTANCE, side="right") > np.searchsorted(breakends, ends_of + shift - MAXIMUM_BREAKPOINT_DISTANCE, side="left")
+            how = np.where(kept >= 0, 0, np.where(failing >= 0, 1, np.where(loose, 2, 3)))
+            alike = (how == 0) & (kept_alike >= 0.5), (how == 1) & (failing_alike >= 0.5)
+            for row, site in enumerate(own):
+                parts = site.worth * np.array([1.0, *(how[row] == place for place in range(len(HELD))), *(one[row] for one in alike)])
+                for one_kind in (kind, "all"):
+                    for where in ("in a tandem repeat" if "REF_TRF" in site.info else "elsewhere", SIZE_BINS[int(np.searchsorted(SIZES, sizes[row], side="right"))], "all"):
+                        for frequency in (site.frequency_bin, "all"):
+                            sums[one_kind, where, frequency][0 if shift == 0 else 1] += parts
+                            counts[one_kind, where, frequency] += shift == 0
+    whole = sums["all", "all", "all"][0, 0]
+    print("REAL", "type", "where or size", "frequency", "records", "worth", *HELD, "kept, frequency alike", "fails, frequency alike", *(f"{name} by chance" for name in (*HELD, "kept, frequency alike", "fails, frequency alike")), sep="\t")
+    for name, (seen, chance) in sorted(sums.items()):
+        print("REAL", *name, counts[name], f"{seen[0] / whole:.4f}", *(f"{part / seen[0]:.4f}" for part in seen[1:]), *(f"{part / chance[0]:.4f}" for part in chance[1:]), sep="\t")
+    print("CALLS", "filters", "type", "frequency", "records", "worth", "in long reads", "by chance", "frequency alike", "by chance", sep="\t")
+    listed: dict[tuple[str, str, str], np.ndarray] = defaultdict(lambda: np.zeros(6))
+    for (chromosome, why), records in held.items():
+        for kind in ("DEL", "INS") if why != "breakend" else ():
+            # The long reads of so few people don't have the rare ones.
+            own = [site for site in records if site.kind == kind and site.frequency_bin in BINS[2:]]
+            if not own or not truth[chromosome, kind]:
+                continue
+            ways = [meets(own, truth[chromosome, kind], shift) for shift in (0, *SHIFTS)]
+            real_ones = np.array([(found >= 0, alike >= 0.5) for found, alike in ways], dtype=np.float64)
+            for row, site in enumerate(own):
+                listed[site.fields[6] if why != "kept" else "kept", kind, site.frequency_bin] += [1.0, site.worth, *(site.worth * np.array([
+                    real_ones[0, 0, row], real_ones[1:, 0, row].mean(), real_ones[0, 1, row], real_ones[1:, 1, row].mean()]))]
+    for name, (count, worth, *parts) in sorted(listed.items(), key=lambda entry: -entry[1][1])[:40]:
+        print("CALLS", *name, int(count), f"{worth / whole:.4f}", *(f"{part / worth:.4f}" for part in parts), sep="\t")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=("slim", "dropped", "matched"))
+    parser.add_argument("what", choices=("slim", "dropped", "matched", "real"))
     parser.add_argument("paths", type=Path, nargs="+")
     given = parser.parse_args()
-    {"slim": slim, "dropped": dropped, "matched": matched}[given.what](*given.paths)
+    {"slim": slim, "dropped": dropped, "matched": matched, "real": real}[given.what](*given.paths)
 
 
 if __name__ == "__main__":

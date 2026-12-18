@@ -148,26 +148,41 @@ def related_a_tenth() -> dict[str, Gain]:
     return related_traits(0.1)
 
 
+def rows_of(name: str) -> list[dict[str, str]]:
+    with open(RESULTS / "sv_losses" / name, encoding="utf-8", newline="") as table:
+        return list(csv.DictReader(table, delimiter="\t"))
+
+
 def same_gene() -> dict[str, Gain]:
-    """``rare_genes.tsv`` from ``benchmarks.gene_ceiling``: the SVs' part at genes as strong as published, .7 of the effect shared, all variants that break the gene against each alone. What a kind of trait doesn't
-    have there is read between the two nearest signals, on logarithms; a signal is people x information x strength."""
-    kept: dict[tuple[float, float], dict[str, float]] = {}
-    with open(RESULTS / "sv_losses" / "rare_genes.tsv", encoding="utf-8", newline="") as table:
-        for row in csv.DictReader(table, delimiter="\t"):
-            if row["shared"] == "0.7" and row["of"] == "SVs":
-                says = information(float(row["cases"]) if row["cases"] else None)
-                kept.setdefault((float(row["strength"]), float(row["people"]) / PEOPLE * says), {})[row["law"]] = float(row["kept"])
-    gains = {strength_and_says: laws["all share"] - laws["alone"] for strength_and_says, laws in kept.items()}
-    curve = sorted((strength * says, gain) for (strength, says), gain in gains.items())
-    found: dict[str, Gain] = {}
-    for kind, (cases, _heritability) in KINDS.items():
-        says = information(cases)
-        if (1.0, says) in gains:
-            found[kind] = SHARE * gains[1.0, says], 0.0
-            continue
-        (low, least), (high, most) = next((below, above) for below, above in pairwise(curve) if below[0] <= says <= above[0])
-        found[kind] = SHARE * least * (most / least) ** (math.log(says / low) / math.log(high / low)), 0.0
-    return found
+    """``rare_genes.tsv`` from ``benchmarks.gene_ceiling``: the SVs' part at genes as strong as published, .7 of the effect shared, all variants that break the gene against each alone."""
+    found = {float(row["cases"]) if row["cases"] else None: (SHARE * float(row["gain"]), SHARE * float(row["gain_se"])) for row in rows_of("rare_genes.tsv")
+             if (row["strength"], row["people"], row["shared"], row["of"], row["law"]) == ("1", str(PEOPLE), "0.7", "SVs", "all share")}
+    return {kind: found[cases] for kind, (cases, _heritability) in KINDS.items()}
+
+
+IN_REPEATS = 0.4088
+"""The part of the SVs on chromosome 22 that lie in a repeat with other alleles, each SV counted by its standard deviation (``benchmarks.repeat_length``, public phased haplotypes)."""
+
+
+def repeat_length() -> dict[str, Gain]:
+    """If every repeat acted by its length in a straight line: how much of the SVs' part in repeats the alleles miss, each with an effect of its own, where one number for the length would hold it
+    (``repeat_length.tsv``, places with an SV). It is read at an SV of medium strength for each kind of trait."""
+    points = [(float(row["s"]), float(row["lost"]) / float(row["one_number"])) for row in rows_of("repeat_length.tsv") if row["places"] == "with an SV"]
+    return {kind: (SHARE * OF_SVS * REACHED[kind] * IN_REPEATS * line(points, medium(kind)), 0.0) for kind in KINDS}
+
+
+def where_long_reads(*found: str) -> dict[str, Gain]:
+    """All that common SVs could bring that long reads found and for which a list of short-read calls has only this (``long_reads.tsv``). It counts them as if nothing beside them told of them."""
+    row = next(row for row in rows_of("long_reads.tsv") if (row["type"], row["where or size"], row["frequency"]) == ("all", "all", "all"))
+    return {kind: (SHARE * OF_SVS * REACHED[kind] * sum(float(row[name]) for name in found), 0.0) for kind in KINDS}
+
+
+def only_failed_calls() -> dict[str, Gain]:
+    return where_long_reads("fails a filter")
+
+
+def no_call() -> dict[str, Gain]:
+    return where_long_reads("only a breakend", "none")
 
 
 ABROAD = {0.0: 0.0, 0.5: 0.001, 0.8: 0.007, 0.9: 0.014, 0.95: 0.027, 0.99: 0.100, 1.0: 0.122}
@@ -225,7 +240,7 @@ def x_chromosome() -> dict[str, Gain]:
 
 
 CALCULATED: dict[str, Callable[[], dict[str, Gain]]] = {
-    function.__name__: function for function in (same_gene, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
+    function.__name__: function for function in (same_gene, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
 }
 MAIN = "yes", "in part", "no", "nothing to do"
 
@@ -266,8 +281,28 @@ def cell(gain: float | None, error: float | None, known_by: object = "") -> str:
     return "0" if gain < 0.00005 else ("limit " if known_by == "at most" else "") + small + (f" ({error:.4f})".replace("(0", "(") if error else "")
 
 
+GROUPS = {
+    "all": ("all", "all"), "deletions under 100 bases": ("DEL", "under 100 bases"), "of 100 to 999": ("DEL", "100 to 999"), "of 1,000 to 9,999": ("DEL", "1,000 to 9,999"),
+    "of 10,000 and more": ("DEL", "10,000 and more"), "insertions under 100 bases": ("INS", "under 100 bases"), "of 100 to 999 ": ("INS", "100 to 999"),
+    "of 1,000 to 9,999 ": ("INS", "1,000 to 9,999"), "of 10,000 and more ": ("INS", "10,000 and more"), "in a tandem repeat": ("all", "in a tandem repeat"), "elsewhere": ("all", "elsewhere"),
+}
+
+
+def missing() -> str:
+    """The page's table of what short reads have where long reads found an SV."""
+    rows = {(row["type"], row["where or size"], row["frequency"]): row for row in rows_of("long_reads.tsv")}
+    lines = ["| SVs that long reads found | Number | A call that is kept | *by chance* | Only calls that fail | *by chance* | Only a loose end, or nothing |", "|---|---|---|---|---|---|---|"]
+    chosen = {name: rows[*group, "all"] for name, group in GROUPS.items()} | {f"with a frequency {name}": rows["all", "all", name] for name in ("1 to 5%", "over 5%")}
+    for name, row in chosen.items():
+        kept, failed, loose, none = (float(row[column]) for column in ("kept", "fails a filter", "only a breakend", "none"))
+        chance = (float(row[f"{column} by chance"]) for column in ("kept", "fails a filter"))
+        said = [f"{value:.2f}".removeprefix("0") for value in (kept, next(chance), failed, next(chance), loose + none)]
+        lines.append(f"| {name.strip()} | {int(row['records']):,} | {said[0]} | *{said[1]}* | {said[2]} | *{said[3]}* | {said[4]} |")
+    return "\n".join(lines) + "\n"
+
+
 def tables(folder: Path) -> dict[str, str]:
-    """``losses.tsv`` and the page with its table."""
+    """``losses.tsv`` and the page with its two tables."""
     found = ranked(folder)
     lines = ["| | Place | What is lost | Measured trait | 20% cases | 5% cases | 1% cases | On main | Next |", "|---|---|---|---|---|---|---|---|---|"]
     lines.append(f"| | *What SVs bring under the true law, each trait by itself* | | {' | '.join(cell(SHARE * OF_SVS * REACHED[kind], None) for kind in KINDS)} | | |")
@@ -275,5 +310,5 @@ def tables(folder: Path) -> dict[str, str]:
     page = (folder / "README.md").read_text(encoding="utf-8")
     return {
         "losses.tsv": table_text(COLUMNS, [{name: plain(row[name]) for name in COLUMNS} for row in found]),
-        "README.md": filled(page, "losses", "\n".join(lines) + "\n"),
+        "README.md": filled(filled(page, "losses", "\n".join(lines) + "\n"), "missing", missing()),
     }
