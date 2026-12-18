@@ -23,7 +23,7 @@ from sv_pgs.effect_law import SPREAD
 from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
-from sv_pgs.piece_chains import LAYOUTS, chains_bytes, explained_bytes, widest_set
+from sv_pgs.piece_chains import LAYOUTS, chains_bytes, explained_bytes, own_terms_bytes, widest_set
 from sv_pgs.piece_sweeps import drawing_bytes, products_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
 from sv_pgs.progress import GB
@@ -72,6 +72,11 @@ _OWN_ARRAYS = (
 )
 """What the models of one set of people and covariates hold a record of its Stage 0 and of what their priors are built on, beside a score for each of
 its traits and the annotations."""
+_ODDS_ARRAYS = (
+    "log odds", "chance", "weight", "pull", "the weight's slope", "its bend", "the three side by side", "their second", "their third", "the pull beside them", "the odds without effects", "the odds' sum",
+    "their squares' sum",
+)
+"""What a start of a yes/no trait holds a person of what its likelihood is written about, beside the covariates."""
 _DESIGN_ARRAYS = ("each annotation's columns", "the columns side by side", "their classes' means", "what those leave")
 """What a set's annotations take while they are made, one set at a time (``annotation_design``): each is as large as the design."""
 _PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
@@ -114,9 +119,9 @@ class FitSize(NamedTuple):
 
 
 class Learning(NamedTuple):
-    """What decides, beside a ``FitSize``, the memory of measured traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
+    """What decides, beside a ``FitSize``, the memory of traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
     (``annotation_design.most_law_columns``), the chains that ``sampling`` a posterior takes, and how many ``traits`` are in the same reads. They have so many different sets of people of their ``own``
-    beside that of everybody."""
+    beside that of everybody. ``yes_no``: the people of each count by weights of its own, and its records have a likelihood by themselves."""
 
     starts: int
     chains: int
@@ -124,6 +129,7 @@ class Learning(NamedTuple):
     sampling: int
     traits: int = 1
     own: int = 0
+    yes_no: bool = False
 
     def of(self, traits: int) -> Learning:
         """With so many ``traits`` in the same reads."""
@@ -215,7 +221,10 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = drawing_bytes(records, LAYOUTS) if size.tables else 0
     # Each fit has a thread of its own, which works by pieces as the others do.
-    traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
+    # A yes/no trait's records have a likelihood for each start, and what they are multiplied by for that has the covariates in it. While a size is drawn every chain's log odds are there.
+    odds = starts * (size.covariates + len(_ODDS_ARRAYS)) + learning.sampling
+    by_themselves = starts * own_terms_bytes(records) + _FLOAT_BYTES * odds * people if learning.yes_no else 0
+    traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + by_themselves + drawn)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + LAYOUTS * explained_bytes(records, size.covariates))

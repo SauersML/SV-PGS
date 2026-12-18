@@ -30,7 +30,7 @@ from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _tables, _Tabl
 from sv_pgs.progress import timing
 from sv_pgs.shared_rows import PEOPLE, column_sums
 from sv_pgs.visits import KINDS, LANES, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, shared_by_chains
-from sv_pgs.yes_no_terms import Asked, Reference, terms_of
+from sv_pgs.yes_no_terms import Asked, Grown, Reference, as_they_grow, terms_of
 
 
 LAYOUTS = 2
@@ -70,24 +70,25 @@ def _loads(genotypes: _Genotypes, directions: np.ndarray, weights: np.ndarray) -
 
 
 class Model(NamedTuple):
-    """A trait as its chains begin, all by record in the fit's own order: ``root`` W^1/2 and ``residual`` W^1/2 (z - X m - C g) [n], m the ``effect`` where they begin at one, F with F F' = (C'W C)^+
-    for its covariates ``adjusted``, the ``squares`` ||x_j||^2 and its ``law``. A yes/no trait's likelihood is written about its ``reference``, and its squares come from the reads. Chains only read
-    these arrays, so fits that have some of them in common share them."""
+    """A trait as its chains begin, all by record in the fit's own order: ``root`` W^1/2 and ``target`` W^1/2 (z - C g) [n], what the residuals are without any effect, F with F F' = (C'W C)^+ for its
+    covariates ``adjusted``, the ``squares`` ||x_j||^2 and its ``law``. The chains have no effects at first, or begin at an ``effect`` m with the ``residual`` W^1/2 (z - X m - C g). A yes/no trait's
+    likelihood is written about its ``reference``, and its squares come from the reads. Chains only read these arrays, so fits that have some of them in common share them."""
 
     adjusted: Adjusted
     root: np.ndarray
-    residual: np.ndarray
+    target: np.ndarray
     factor: np.ndarray
     squares: np.ndarray | None
     law: Law
     effect: np.ndarray | None = None
+    residual: np.ndarray | None = None
     reference: Reference | None = None
 
     @classmethod
     def yes_no(cls, adjusted: Adjusted, reference: Reference, law: Law) -> Model:
         """A yes/no trait without effects."""
-        residual, = reference.residuals(adjusted.own, reference.predictor[None])
-        return cls(adjusted, np.sqrt(reference.weights), residual, reference.factor, None, law, reference=reference)
+        target, = reference.residuals(adjusted.own, reference.predictor[None])
+        return cls(adjusted, np.sqrt(reference.weights), target, reference.factor, None, law, reference=reference)
 
 
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
@@ -104,6 +105,11 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
 def averaging_bytes(sets: int, members: int) -> int:
     """The host's bytes of the sums of ``sets`` of chains, in whose place their averages come at the end (``last_averages``), and of the visits that one set's are divided by."""
     return np.dtype(np.float64).itemsize * (sets * len(SUMS) + 1) * members
+
+
+def own_terms_bytes(members: int) -> int:
+    """The host's bytes of the likelihoods that a yes/no trait's records have by themselves, their squares among them, and of who has said its own."""
+    return members * (np.dtype(np.float32).itemsize * len(OWN_TERMS) + np.dtype(np.float64).itemsize + np.dtype(bool).itemsize)
 
 
 def explained_bytes(members: int, covariates: int) -> int:
@@ -338,7 +344,7 @@ class PieceChains:
         self._covariates = np.ascontiguousarray(self.models[0].adjusted.values, dtype=np.float64)
         self._residuals, self.effect = np.empty((self.model_count, people)), np.zeros((self.model_count, members), dtype=np.float32)
         for residual, effect, model in zip(self._residuals, self.effect, (self.models[own] for own in self._owner)):
-            residual[:] = model.residual
+            residual[:] = model.target if model.residual is None else model.residual
             if model.effect is not None:
                 effect[:] = model.effect
         self.sizes = np.zeros(self.model_count)
@@ -355,11 +361,11 @@ class PieceChains:
         self._layouts = [_Layout(own, [None] * len(models)) for own in {own.key: own for own in cuts}.values()]
         self._by_trait = self._layouts[0].by_trait
         self._about = {trait: model.reference for trait, model in zip(self.laws, self.models) if model.reference is not None}
+        self._without = {trait: reference.predictor for trait, reference in self._about.items()}  # the log odds of a chain without effects, but for the covariates' part
         self._told = {trait: np.zeros(members, dtype=bool) for trait in self._about}  # the members whose records have said what they have to about it, in the pieces' order
         self._asked = dict[int, Asked]()  # while there are others
         if broker is not None and self._about:
-            of_member = np.dtype(np.float32).itemsize * len(OWN_TERMS) + np.dtype(np.float64).itemsize + np.dtype(bool).itemsize
-            broker.reserve(HOST, len(self._about) * members * of_member, "the likelihoods that a yes/no trait's records have by themselves").release_with(self)
+            broker.reserve(HOST, len(self._about) * own_terms_bytes(members), "the likelihoods that a yes/no trait's records have by themselves").release_with(self)
         self._own = {trait: np.zeros((len(OWN_TERMS), members), dtype=np.float32) for trait in self._about}
         self._squares = [np.zeros(members) if model.squares is None else model.squares for model in self.models]
 
@@ -368,16 +374,25 @@ class PieceChains:
         place = list(self.laws).index(trait)
         return place, np.flatnonzero(self._owner == place)
 
+    def _covariates_of(self, trait: int) -> np.ndarray:
+        """The trait's own [n, k]."""
+        return self._covariates[:, self.models[self._chains_of(trait)[0]].adjusted.columns]
+
     def predictors(self, trait: int) -> np.ndarray:
         """The log odds of everybody in each chain of a yes/no ``trait`` as it stands [chains, n], with the covariates' best part."""
         return self._about[trait].predictors(self._residuals[self._chains_of(trait)[1]])
 
+    def reference(self, trait: int) -> Reference:
+        """What the likelihood of a yes/no ``trait`` is written about."""
+        return self._about[trait]
+
     def write_about(self, trait: int, reference: Reference) -> None:
         """From now on the likelihood of a yes/no ``trait`` is written about ``reference``. Its chains keep their effects, and so their log odds but for the covariates' part. What its records say there
         comes with the next read that moves them. Sums from before belong to another likelihood (``restart``)."""
-        place, chains = self._chains_of(trait)
-        self._residuals[chains] = reference.residuals(self._covariates[:, self.models[place].adjusted.columns], self.predictors(trait))
-        self.models[place] = self.models[place]._replace(root=np.sqrt(reference.weights), factor=reference.factor)
+        (place, chains), covariates = self._chains_of(trait), self._covariates_of(trait)
+        self._residuals[chains] = reference.residuals(covariates, self.predictors(trait))
+        target, = reference.residuals(covariates, self._without[trait][None])
+        self.models[place] = self.models[place]._replace(root=np.sqrt(reference.weights), target=target, factor=reference.factor)
         self._about[trait], self._told[trait][:] = reference, False
         self._asked.pop(trait, None)
 
@@ -412,19 +427,25 @@ class PieceChains:
                 own /= each * self.visits
         return sums
 
-    def resize(self, factors: np.ndarray, targets: np.ndarray) -> None:
-        """Every chain's effects times its factor c, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising order: W^1/2 (z - C g),
-        what the residuals are without any effect. They follow without a read, for their distance from the target goes as the effects do."""
+    def resize(self, factors: np.ndarray) -> None:
+        """Every chain's effects times its factor c, and the variances they are drawn from times c^2. The residuals follow without a read, for their distance from what they are without any effect (the
+        ``Model``'s target) goes as the effects do."""
         factors = np.asarray(factors, dtype=np.float64)
         self.sizes += 2.0 * np.log(factors)
         for effect, residual, factor, trait in zip(self.effect, self._residuals, factors, self._owner, strict=True):
             effect[:] = effect * factor
             residual *= factor
-            residual += (1.0 - factor) * targets[trait]
+            residual += (1.0 - factor) * self.models[trait].target
 
-    def measured(self, targets: np.ndarray) -> np.ndarray:
-        """r'r and r'target of each chain [2, chains], ``targets`` as for ``resize``: with the target's own square they give the noise, and what a factor of the effects changes."""
-        chains = [(residual, targets[trait]) for residual, trait in zip(self._residuals, self._owner)]
+    def grown(self, labels: np.ndarray) -> Iterator[Grown]:
+        """Of each chain in its order, the likelihood of its people as its effects grow together. The chains are of one yes/no trait with these ``labels``, or of its starts."""
+        for trait, reference in self._about.items():
+            without, = reference.predictors(self.models[self._chains_of(trait)[0]].target[None])
+            yield from as_they_grow(labels, self._covariates_of(trait), reference, without, self.predictors(trait))
+
+    def measured(self) -> np.ndarray:
+        """r'r and r'target of each chain [2, chains]: with the target's own square they give a measured trait's noise, and what a factor of the effects changes."""
+        chains = [(residual, self.models[trait].target) for residual, trait in zip(self._residuals, self._owner)]
         return np.array([[np.einsum("i,i", residual, residual) for residual, _target in chains], [np.einsum("i,i", residual, target) for residual, target in chains]])
 
     def rounds(self, share: int) -> list[range]:
@@ -589,7 +610,7 @@ class PieceChains:
         """What the records of a piece say of a yes/no ``trait`` about its reference."""
         (place, _chains), members = self._chains_of(trait), self._pieces.members[here]
         if trait not in self._asked:
-            self._asked[trait] = Asked.about(self._about[trait], self._covariates[:, self.models[place].adjusted.columns])
+            self._asked[trait] = Asked.about(self._about[trait], self._covariates_of(trait))
         found = terms_of(genotypes.codes, self._asked[trait]).of(genotypes.record, self._sign[members])
         self._squares[place][members] = found.square
         for into, name in zip(self._own[trait], OWN_TERMS, strict=True):
