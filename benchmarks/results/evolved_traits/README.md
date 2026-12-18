@@ -239,8 +239,8 @@ without, `harsh` 43 `some` .002 and .164, `harsh` 27 `some` .000 and .163. A fit
 place is there. Whether the search misses it or the evidence rates it lower isn't known yet. Those 14 aside, the mean loss is .015: .000 for `few`, .013 for `some` and
 .030 for `many`.
 
-The workflow `evolved-traits.yml` fits 29 of these traits with any two commits and prints them side by side. Twelve weren't taken for a failure, and those
-decide; the other 17 were, so a gain there alone proves little. `python -m benchmarks.evolved_traits law_cohort` writes a region as a cohort of `benchmarks/law_test.py`, with the people and the trait values of these fits.
+A workflow, `evolved-traits.yml`, used to fit 29 of these traits with any two commits and print them side by side. It has left, with the command `compare`; 06b46262 is the last commit that has them.
+`python -m benchmarks.evolved_traits law_cohort` writes a region as a cohort of `benchmarks/law_test.py`, with the people and the trait values of these fits.
 
 **What was learned** (285 traits, two more than above; learned and true prior as above).
 
