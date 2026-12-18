@@ -255,14 +255,22 @@ def called_in_some(called: float = 0.23, tagged: float = 0.75) -> dict[str, Gain
     return found
 
 
-FOUND_NEAR = 0.4826 * 0.7425**2
-"""The same 3,202 people in two public lists of SVs, one from short reads alone and one that tells them from assembled genomes: the part of what the SVs of the first are worth that a single record of the second fits by kind, place and
-size, times the square of their mean correlation. The other way round it is .2613 and .7307. No record is the same in both."""
+def called_twice(part: str) -> dict[str, Gain]:
+    """This part of what the SVs from short reads are worth, all types and frequencies (``called_twice.tsv``)."""
+    row = next(row for row in rows_of("called_twice.tsv") if (row["way"], row["type"], row["frequency"]) == ("OTHER in OWN", "all", "all"))
+    untold = 1.0 - float(row["told"])
+    share, error = (float(row["told"]), 0.0) if part == "told" else (untold * float(row["back"]), untold * float(row["back se"]))
+    return {kind: (SHARE * OF_SVS * REACHED[kind] * share, SHARE * OF_SVS * REACHED[kind] * error) for kind in KINDS}
 
 
-def called_by_another() -> dict[str, Gain]:
-    """Finding a model's SVs by kind, place and size in the files of people who were called in another way, if small variants told nothing of them."""
-    return {kind: (SHARE * OF_SVS * REACHED[kind] * FOUND_NEAR, 0.0) for kind in KINDS}
+def found_near() -> dict[str, Gain]:
+    """What a near record in the files of people who were called in another way tells of a model's SV beyond the small variants beside it."""
+    return called_twice("back")
+
+
+def without_svs() -> dict[str, Gain]:
+    """Small variants would carry this much of the SVs' part in a model that was fitted without SVs. One that was fitted with them has it in the SVs, and a file without SVs loses it."""
+    return called_twice("told")
 
 
 def one_person_s_doubt() -> dict[str, Gain]:
@@ -282,7 +290,7 @@ def x_chromosome() -> dict[str, Gain]:
 
 
 CALCULATED: dict[str, Callable[[], dict[str, Gain]]] = {
-    function.__name__: function for function in (same_gene, same_gene_all, same_gene_at_most, sv_limits, all_limits, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, called_by_another, one_person_s_doubt, changed_neighbour, x_chromosome)
+    function.__name__: function for function in (same_gene, same_gene_all, same_gene_at_most, sv_limits, all_limits, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, without_svs, found_near, one_person_s_doubt, changed_neighbour, x_chromosome)
 }
 MAIN = "yes", "in part", "no", "nothing to do"
 

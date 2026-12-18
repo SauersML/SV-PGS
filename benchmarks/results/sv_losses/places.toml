@@ -156,21 +156,32 @@ what = "Short reads have no call, or only a loose end, for half of the common SV
 calculated = "no_call"
 at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "the same comparison: .526 of what they could bring. At most: small variants beside such an SV tell part of it, and that part isn't lost"
+found = "the same comparison: .526 of what they could bring. At most: small variants beside such an SV tell part of it, and that part isn't lost. Where an SV is called they tell about .4 to .5 (`called_twice.tsv`), so calls from long reads would bring nearer to half of this"
 source = "`long_reads.tsv`"
 commit = "b3506cd7"
 file = "all_of_us/gatksv_source.py"
 next = "nothing in the fit can bring them back. It takes calls from long reads, or imputing them from people who have some"
 
 [[place]]
-place = "People from other files"
-what = "A model finds its SVs in somebody's files by position and end, length, ID or bases. One that was called with other ends, or that has its bases in one file and is called `<DEL>` in the other, counts as missing"
-calculated = "called_by_another"
+place = "People whose files have no SVs"
+what = "A model that was fitted with SVs has their effects in them, and not in the small variants beside them. Somebody without called SVs gets the mean for each, and is scored worse than by a model that never saw an SV"
+calculated = "without_svs"
 at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "the same 3,202 people in two public lists of SVs, from short reads alone (GATK-SV) and told from assembled genomes (PanGenie), six chromosomes: not one record is the same in both. A single one fits by kind, place and size for .48 of what the SVs of the first are worth, and for .26 the other way round, with a mean correlation of .74 and .73. Under a frequency of .1% it is .02 and .23, with .36 and .40. At most: small variants beside such an SV tell part of it. Only for people outside the study whose SVs were called in another way"
+found = "2,590 unrelated people, chromosome 22: common small variants within 250,000 bases tell .46 of what the SVs from short reads are worth, and .42 of those told from assembled genomes, in people who weren't in the regression. At most: a fit leaves some of an SV's effect with its neighbours anyway. That the loss is real shows in one made-up cohort, where many of the effects are SVs', not how large it is in people: 200 new people with imputed small variants alone have an r2 of .286 (height) and .355 (LDL) by a model fitted with SVs, and .428 and .552 by one without (36cdae2e). Only for people outside the study"
+source = "`called_twice.tsv`"
 file = "sv_pgs/other_records.py"
-next = "what such a record adds to the small variants beside it is measured next. Those are to stand in for every missing variant"
+next = "the small variants beside a missing variant speak for it; being built"
+
+[[place]]
+place = "People whose SVs were called in another way"
+what = "A model finds its SVs in somebody's files by position and end, length, ID or bases. One that was called with other ends, or that has its bases in one file and is called `<DEL>` in the other, counts as missing"
+calculated = "found_near"
+on_main = "no"
+found = "the same people in two public lists of SVs, from short reads alone (GATK-SV) and told from assembled genomes (PanGenie): hardly any record is written the same way in both. A single one fits by kind, place and size for .43 of what the SVs of the first are worth and .22 the other way round, with an r2 of .52 and .54. But once the small variants have spoken it adds .009 (.002) and .004 (.001): what is left of an SV then is mostly each caller's own errors. Before that was measured, .0058 stood here as a limit"
+source = "`called_twice.tsv`"
+file = "sv_pgs/other_records.py"
+next = "not worth building: the small variants beside an SV tell nearly all that such a record would"
 
 [[place]]
 place = "One strong rare SV in a trait with few cases"
