@@ -31,7 +31,7 @@ from scipy.stats import norm
 from benchmarks import law_test
 from benchmarks.averages.learn_on_genotypes import Engine, columns_of, on_genotypes, opened
 from benchmarks.averages.same_people import r2_of
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, Problem, codes_of
 from benchmarks.simulate import CODES_PER_ALLELE

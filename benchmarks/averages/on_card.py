@@ -29,7 +29,7 @@ from benchmarks.averages.learn_on_genotypes import (
 )
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.card_sweeps import clocked
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of
 from sv_pgs import card_sampler, card_tables, effect_law

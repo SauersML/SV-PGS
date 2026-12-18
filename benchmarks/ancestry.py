@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import norm
 
-from benchmarks import compare_commits, contest, methods
+from benchmarks import compare_commits, contest, judge, methods
 from benchmarks.fetch import fetch
 from benchmarks.machine import processor
 from benchmarks.prior_study import cohort as mosaic
@@ -194,11 +194,11 @@ def exact(cohort: Path, seeds: list[int], out: Path) -> None:
 
 
 def accuracy(genetic: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> dict[str, float]:
-    beyond, left = compare_commits.score_beyond(covariates, score), compare_commits.beyond(covariates, genetic)
-    if not beyond.any():
+    left = judge.score_beyond(covariates, score)
+    if not left.any():
         return {"r2": 0.0, "raw_r2": 0.0}
-    correlation, raw = np.corrcoef(left, beyond)[0, 1], np.corrcoef(genetic, score)[0, 1]
-    return {"r2": float(correlation * abs(correlation)), "slope": float(left @ beyond / (beyond @ beyond)), "raw_r2": float(raw * abs(raw))}
+    r2, slope = judge.accuracy(judge.beyond(covariates, genetic), left)
+    return {"r2": r2, "slope": slope, "raw_r2": judge.accuracy(genetic - genetic.mean(), score - score.mean())[0]}
 
 
 def rows(cohorts: list[Path], out: Path) -> list[dict]:

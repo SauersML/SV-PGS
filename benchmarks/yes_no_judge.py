@@ -31,8 +31,8 @@ from scipy.special import log_ndtr
 from scipy.stats import norm
 
 from benchmarks import contest, law_test, rare_disease, simulate
-from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.evolved_traits import FREQUENCY_BINS, bins_of, types_of
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import CODES_PER_ALLELE, pieces
 
 SEED = 20261218

@@ -38,7 +38,7 @@ import numpy as np
 from scipy.stats import norm
 from scipy.stats import t as student
 
-from benchmarks import compare_commits, methods, profile_log
+from benchmarks import compare_commits, judge, methods, profile_log
 from benchmarks.machine import processor
 from benchmarks.prior_study.traits import CONTEST, FEW_CASES, OPEN_SEEDS
 
@@ -113,11 +113,11 @@ def prepare(source: Path, measurement: str, training: int, seed: int, out: Path)
 
 def score_on_the_log_odds(covariates: np.ndarray, scores: Mapping[str, np.ndarray]) -> np.ndarray:
     """The genetic score beyond the covariates at the size it has in the predicted log odds; zero where there is none."""
-    score = compare_commits.score_beyond(covariates, scores["genetic_mean"])
+    score = judge.score_beyond(covariates, scores["genetic_mean"])
     if not score.any():
         return score
     predicted = np.log(scores["predictive_mean"]) - np.log1p(-scores["predictive_mean"])
-    return score * (compare_commits.beyond(covariates, predicted) @ score / (score @ score))
+    return score * (judge.beyond(covariates, predicted) @ score / (score @ score))
 
 
 def slope_of_the_log_odds(covariates: np.ndarray, score: np.ndarray, outcome: np.ndarray) -> float:
@@ -139,16 +139,16 @@ def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[s
     def loss(log_odds: np.ndarray) -> float:
         return float((np.logaddexp(0, log_odds) - risk * log_odds).mean())
 
-    score = compare_commits.score_beyond(covariates, scores["genetic_mean"])
+    score = judge.score_beyond(covariates, scores["genetic_mean"])
     values, place = np.unique(score, return_inverse=True)
     cases, controls = (np.bincount(place, weights, minlength=values.size) for weights in (risk, 1 - risk))
     found = {"expected_auc": float(cases @ (np.cumsum(controls) - controls / 2) / (cases.sum() * controls.sum()))}
     if "predictive_mean" in scores:
         predicted, true = (np.log(mean) - np.log1p(-mean) for mean in (scores["predictive_mean"], risk))
         beyond = score_on_the_log_odds(covariates, scores)
-        found |= {"expected_log_loss": loss(predicted), "log_loss_saved": loss(alone) - loss(predicted), "score_size": float(beyond.std() / compare_commits.beyond(covariates, true).std())}
+        found |= {"expected_log_loss": loss(predicted), "log_loss_saved": loss(alone) - loss(predicted), "score_size": float(beyond.std() / judge.beyond(covariates, true).std())}
         if "genetic_variance" in scores:
-            found["in_interval"] = in_interval(compare_commits.beyond(covariates, true), score, scores["genetic_variance"])
+            found["in_interval"] = in_interval(judge.beyond(covariates, true), score, scores["genetic_variance"])
         if beyond.any():
             found["expected_slope"] = slope_of_the_log_odds(covariates, beyond, risk)
     return found
@@ -170,10 +170,10 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
             alone = methods.covariates_alone(people["covariates"][training], traits[trait][training])
             found |= against_the_risk(traits[known][~training], covariates, scores, alone[0] + covariates @ alone[1:])
         if kind == "quantitative" and genetic is not None:
-            score, true = compare_commits.score_beyond(covariates, scores["genetic_mean"]), compare_commits.beyond(covariates, genetic)
+            score, true = judge.score_beyond(covariates, scores["genetic_mean"]), judge.beyond(covariates, genetic)
             found["score_size"] = float(score.std() / true.std())
             if score.any():
-                found["true_slope"] = float(true @ score / (score @ score))
+                found["true_slope"] = judge.accuracy(true, score)[1]
             if "genetic_variance" in scores:  # expected over the posterior: the scores' own variance and what each person's score leaves open
                 found |= {"learned_variance": float(scores["genetic_mean"].var() + scores["genetic_variance"].mean()), "true_variance": float(genetic.var()),
                           "in_interval": in_interval(true, score, scores["genetic_variance"])}

@@ -26,7 +26,7 @@ import numpy as np
 
 from benchmarks.averages import learn_law
 from benchmarks.averages.same_people import noiseless, r2_of
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, Seen, codes_of
 from benchmarks.prior_study.arms import replaced
