@@ -1,7 +1,7 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
 <!-- version -->
-*Made with b08edabc (2026-12-17), the newest of 42 versions here.*
+*Made with 2d45d552 (2026-12-17), the newest of 45 versions here.*
 <!-- /version -->
 
 **Answer.** On 16 cores of a busy EPYC 9534 a whole fit of one quantitative trait of 100,000 people takes 71 to 98 seconds with 100,000 records and 593 with a million, where the law of its effects settles
