@@ -133,10 +133,10 @@ class Provenance:
 
 
 def code_digest() -> str:
-    """SHA-256 over every ``sv_pgs`` source file, the cards' kernels among them, in path order, each prefixed by its path."""
+    """SHA-256 over every ``sv_pgs`` source file, the cards' kernels and the table of genes among them, in path order, each prefixed by its path."""
     package = Path(__file__).parent
     digest = hashlib.sha256()
-    for path in sorted(path for path in package.rglob("*") if path.suffix in (".py", ".cu", ".h")):
+    for path in sorted(path for path in package.rglob("*") if path.suffix in (".py", ".cu", ".h", ".npz")):
         digest.update(path.relative_to(package).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
