@@ -36,7 +36,7 @@ from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.exponentials import exponential, logarithm
 from sv_pgs.host_kernels import launch, row_sums
-from sv_pgs.lanes import LANES, every, larger, read, size_of, write
+from sv_pgs.lanes import LANES, every, larger, read, size_of, where, write
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker
 from sv_pgs.shared_crosses import WHOLE, Crosses, all_or_nothing, count_of, covariance, crosses, products_between, steps_of, without
 from sv_pgs.shared_rows import SharedRows, column_sums
@@ -720,8 +720,8 @@ def _move(image, carried, weights, covariates, shared, owns, counts, factors, ac
 
 
 class People(NamedTuple):
-    """The people of the yes/no traits among some chains, as ``_ask`` takes them: by trait, of everybody the label's sign, 0 for one who doesn't count, the response times the weight, and 1 over the weight [people, traits, 3];
-    the place and the strength of its weak prior [traits, 2]. ``of`` [chains]: each one's trait here, -1 for a measured one. ``beside`` [places, chains]: how far the covariates' coefficients are from the best in the metric
+    """The people of some chains of yes/no traits, as ``_ask`` takes them: by trait, of everybody the label's sign, 0 for one who doesn't count, the response times the weight, and 1 over the weight [people, traits, 3];
+    the place and the strength of its weak prior [traits, 2]. ``of`` [chains]: each one's trait here. ``beside`` [places, chains]: how far the covariates' coefficients are from the best in the metric
     of what the likelihood is written about."""
 
     said: np.ndarray
@@ -744,8 +744,7 @@ def _ask(image, carried, steps, covariates, shared, owns, counts, said, weak, of
     lanes, count, half = -(-columns // LANES) * LANES, owns.shape[1], np.float32(0.5)
     level, strength = np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32)
     for k in range(columns):
-        if of[k] >= 0:
-            level[k], strength[k] = weak[of[k]]
+        level[k], strength[k] = weak[of[k]]
     for task in numba.prange(parts.shape[0]):
         first, values, part, line, aside = np.int64(task) * _SAMPLES, np.empty(columns), np.zeros(lanes, dtype=np.float32), np.empty(columns), np.empty(columns)
         sign, odds, moved = np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32)
@@ -758,16 +757,86 @@ def _ask(image, carried, steps, covariates, shared, owns, counts, said, weak, of
                     line[k] -= values[k] * steps[c, k]
                     aside[k] += values[k] * beside[c, k]
             for k in range(columns):
-                image[i, k] = moved[k] = line[k]
-                if of[k] >= 0:
-                    own = said[i, of[k]]
-                    sign[k], odds[k] = own[0], (own[1] - carried[i, k]) * own[2] + aside[k]
+                own, image[i, k], moved[k] = said[i, of[k]], line[k], line[k]
+                sign[k], odds[k] = own[0], (own[1] - carried[i, k]) * own[2] + aside[k]
             for at in range(0, lanes, LANES):
                 way, here, by = read(sign, at), read(odds, at), read(moved, at)
                 gain = _missed(way * here) - _missed(way * (here + by)) - read(strength, at) * way * way * by * (here - read(level, at) + half * by)
                 write(part, at, read(part, at) + gain)
         for k in range(columns):
             parts[task, k] = part[k]
+
+
+@compiled(parallel=True, nogil=True, error_model="numpy", fastmath={"contract"})
+def _lean(image, carried, steps, covariates, shared, owns, counts, said, weak, of, beside):
+    """The slope of the people's log likelihood over their weights takes the ``image``'s place, where each chain's log odds are without the image and the covariates' part of it (``steps``)."""
+    samples, columns = image.shape
+    lanes, count = -(-columns // LANES) * LANES, owns.shape[1]
+    level, strength = np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32)
+    for k in range(columns):
+        level[k], strength[k] = weak[of[k]]
+    for task in numba.prange(-(-samples // _SAMPLES)):
+        first, values, there = np.int64(task) * _SAMPLES, np.empty(columns), np.empty(columns)
+        sign, odds, over = np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32)
+        for i in range(first, min(first + _SAMPLES, samples)):
+            for k in range(columns):
+                there[k] = -np.float64(image[i, k])
+            for c in range(count):
+                _look_up(values, covariates, i, c, shared, owns, counts)
+                for k in range(columns):
+                    there[k] += values[k] * (steps[c, k] + beside[c, k])
+            for k in range(columns):
+                own = said[i, of[k]]
+                sign[k], odds[k], over[k] = own[0], (own[1] - carried[i, k]) * own[2] + there[k], own[2]
+            for at in range(0, lanes, LANES):
+                way, here, none, one = read(sign, at), read(odds, at), every(np.float32(0.0)), every(np.float32(1.0))
+                fall = exponential(none - size_of(here))
+                away = where(way * here, none, fall, one) / (one + fall)  # the chance of the label that the person doesn't have
+                write(odds, at, (way * away - read(strength, at) * way * way * (here - read(level, at))) * read(over, at))
+            for k in range(columns):
+                image[i, k] = odds[k]
+
+
+@compiled(parallel=True, nogil=True, fastmath={"contract"})
+def _onto(image, weights, steps, covariates, shared, owns, counts, parts, sums):
+    """W (image - C ``steps``) takes the ``image``'s place, and ``sums`` are the new columns'. ``parts`` [task, column] are the tasks' sums."""
+    samples, columns = image.shape
+    count = owns.shape[1]
+    for task in numba.prange(parts.shape[0]):
+        first, part, line, values = np.int64(task) * _SAMPLES, parts[task], np.empty(columns), np.empty(columns)
+        part[:] = 0.0
+        for i in range(first, min(first + _SAMPLES, samples)):
+            for k in range(columns):
+                line[k] = image[i, k]
+            for c in range(count):
+                _look_up(values, covariates, i, c, shared, owns, counts)
+                for k in range(columns):
+                    line[k] -= values[k] * steps[c, k]
+            for k in range(columns):
+                image[i, k] = weights[i, k] * line[k]
+                part[k] += image[i, k]
+    for k in range(columns):
+        sums[k] = 0.0
+        for task in range(parts.shape[0]):
+            sums[k] += parts[task, k]
+
+
+def slopes_there(
+    genotypes: _Genotypes, signs: np.ndarray, beyond: np.ndarray, image: np.ndarray, carried: np.ndarray, weights: np.ndarray, covariates: np.ndarray, owns: np.ndarray, counts: np.ndarray,
+    factors: np.ndarray, people: People,
+) -> np.ndarray:
+    """The products of a piece's records [records, models] with the slope of the ``people``'s log likelihood, the covariates' part taken out, where each chain's effects are ``beyond`` [models, members] less than they are. That
+    place is the same wherever in the piece the chain is, for its other effects and its covariates' coefficients are in it as they are."""
+    genotypes.codes.accumulate(row_sums(genotypes.record, signs, np.ascontiguousarray(beyond.astype(np.float64).T), genotypes.codes.place.shape[0]), image)
+    tasks, models = -(-image.shape[0] // _SAMPLES), image.shape[1]
+    shared, sums, across = np.where((owns == owns[0]).all(axis=0), owns[0], -1), np.empty(models), np.empty((tasks, owns.shape[1], models))
+    aside = launch(_beside, image, weights, covariates, shared, owns, counts, factors, across)
+    launch(_lean, image, carried, aside, covariates, shared, owns, counts, people.said, people.weak, people.of, people.beside)
+    aside = launch(_beside, image, weights, covariates, shared, owns, counts, factors, across)
+    launch(_onto, image, weights, aside, covariates, shared, owns, counts, np.empty((tasks, models)), sums)
+    products = genotypes.codes.back(image, sums, np.float32)
+    image[:] = 0.0
+    return products
 
 
 @compiled(parallel=True, nogil=True, fastmath={"contract"})
@@ -792,7 +861,7 @@ def move_if(
     genotypes: _Genotypes, signs: np.ndarray, steps: np.ndarray, image: np.ndarray, carried: np.ndarray, weights: np.ndarray, covariates: np.ndarray, owns: np.ndarray, counts: np.ndarray,
     factors: np.ndarray, people: People, bar: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """``move`` for chains of which some are of yes/no traits. Such a chain's steps are taken where its ``people`` gain more than the ``bar`` [chains] by them, in nats, and else all of them are left. Returns which chains took
+    """``move`` for chains of yes/no traits. A chain's steps are taken where its ``people`` gain more than the ``bar`` [chains] by them, in nats, and else all of them are left. Returns which chains took
     theirs, and the sums of their columns."""
     genotypes.codes.accumulate(row_sums(genotypes.record, signs, np.ascontiguousarray(steps.T), genotypes.codes.place.shape[0]), image)
     tasks, models = -(-image.shape[0] // _SAMPLES), image.shape[1]
@@ -800,7 +869,7 @@ def move_if(
     aside = launch(_beside, image, weights, covariates, shared, owns, counts, factors, np.empty((tasks, owns.shape[1], models)))
     launch(_ask, image, carried, aside, covariates, shared, owns, counts, people.said, people.weak, people.of, people.beside, parts)
     # A gain that isn't a number takes nothing.
-    taken = (people.of < 0) | (parts.sum(axis=0) > bar)
+    taken = parts.sum(axis=0) > bar
     launch(_go, image, carried, weights, taken, parts, sums)
     return taken, sums
 

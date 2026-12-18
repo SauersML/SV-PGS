@@ -224,10 +224,10 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     size = size._replace(tables=size.tables and not learning.yes_no)  # those among everybody, by which no yes/no trait goes
     own = size._replace(annotations=2)  # each record's frequency and scale among the set's people
     starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
-    learned = chains_bytes(chains, records, people, nodes, NUMBERS) + laws_bytes(starts, records)
+    learned = chains_bytes(chains, records, people, nodes, NUMBERS, learning.yes_no) + laws_bytes(starts, records)
     # The chains that learned are gone when the others are made. Where they stood is held until these have it, and their sums come later.
     beside = max(standing_bytes(chains, records, people), summing_bytes(starts, records))
-    sampled = chains_bytes(learning.sampling, records, people, nodes) + beside
+    sampled = chains_bytes(learning.sampling, records, people, nodes, asks=learning.yes_no) + beside
     # Each fit has a thread of its own, which works by pieces as the others do.
     # A yes/no trait's records have a likelihood for each start, and what they are multiplied by for that has the covariates in it, as the size's likelihood does. Each layout has them once more, with their
     # weights. While a size is drawn every chain's log odds are there, and five arrays for each chain of the start whose they are being worked out.

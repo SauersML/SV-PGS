@@ -165,7 +165,7 @@ def _visited(own, j, less, shift, draws):
     begin(np.arange(LANES), state)
     first = last = 0
     for draw in range(draws):
-        first, last, total, mean, steep, _bent = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), lanes.read(shift, 0), tight, centre, narrow, heights)
+        first, last, total, mean, steep, _bent = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), every(of_member[j, 0]), every(of_member[j, 9]), lanes.read(shift, 0), tight, centre, narrow, heights)
         spread, new = visits._own_draw(line, own.close[0, j], first, last, total, mean, tight, centre, narrow, heights, state, places)
         write(found[0], 0, mean)
         write(found[1], 0, spread / total)
@@ -185,7 +185,7 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
     law = Law(np.log(weights)[None], np.log(variances)[None], np.zeros(members))
     laws = Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
     products, squares = np.repeat((cases * root)[:, None], sizes.size, axis=1).astype(np.float32), np.tile(square, (sizes.size, 1))
-    (tasks, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
+    (tasks, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
     assert tasks.tolist() == [list(range(LANES))]
     effect = np.linspace(-1.0, 1.0, 2_000_001) * 16.0
     for j in range(members):
@@ -260,7 +260,7 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
     def lots(effect: np.ndarray, room: int) -> tuple[list, int]:
         broker = MemoryBroker({HOST: room})
         monkeypatch.setattr(visits, "current_broker", lambda: broker)
-        return list(shared_by_chains({0: terms, 2: terms}, squares, laws, owner, np.zeros(owner.size), products, np.arange(members), np.ones(members), effect)), broker.peaks[HOST]
+        return list(shared_by_chains({0: terms, 2: terms}, squares, laws, owner, np.zeros(owner.size), products, products, np.arange(members), np.ones(members), effect)), broker.peaks[HOST]
 
     ((_chains, close),), _peak = lots(near, 1 << 40)
     ((chains, own),), peak = lots(far, 1 << 40)

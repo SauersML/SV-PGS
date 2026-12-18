@@ -153,11 +153,11 @@ def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is
     count = len(found.chains.stretches)
     part, whole = growing(count, 1)
     assert count >= 2 and len(part) == 1 < len(whole)
-    # Eight rounds with the part after the way there, then with all as few as move every piece in their last half, after a read of its own. The likelihood is written anew before each half.
+    # Eight rounds with the part after the way there, then with all as few as move every piece in their last half, after a read of its own. The likelihood is written anew before every read but the first.
     first, last = [part] * 9, [list(whole), list(whole), *([list(whole)[at % 2 :: 2] for at in (1, 2, 3)])]
     assert [moved for moved, _keep in reads] == first + last
     assert [keep for _moved, keep in reads] == [False] * 5 + [True] * 4 + [False] * 3 + [True] * 2
-    assert turns == [0, 5, 9, 12]
+    assert turns == list(range(1, len(reads)))
     for law in found.laws:
         assert law["parts"] == [(1, 8), (count, 4)] and law["rounds"] == len(law["by_round"]) == 12 and law["near"] <= 2 and np.isfinite(law["numbers"]).all()
         # The step from the last round with the part to the first with all is as long as any other at most.
