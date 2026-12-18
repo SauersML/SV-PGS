@@ -525,11 +525,11 @@ def table(folder: Path, out: Path, others: list[str]) -> None:
         best = score_beyond(covariates, effects["best"] @ held)
         scores = {"ceiling": (best, "liability", found["best_in_interval"]), "logistic ridge": (score_beyond(covariates, effects["ridge"] @ held), "log odds", None)}
         for label, place in ways:
-            way, unit = label.split(":")
+            way, unit, *mean = label.split(":")
             if (path := Path(place.format(trait=name))).exists():
                 stored = np.load(path)
-                score = score_beyond(covariates, stored["genetic_mean"])
-                scores[way] = score, unit, contest.in_interval(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored else None
+                score = score_beyond(covariates, stored[mean[0] if mean else "genetic_mean"])
+                scores[way] = score, unit, contest.in_interval(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored and not mean else None
         for way, (score, unit, inside) in scores.items():
             own = judged(truth, covariates, score)
             rows.append({"trait": name, "kind": kind, "cases": share, "heritability": heritability, "score": way, "r2": own["r2"], "less_than_ceiling": found["best_r2"] - own["r2"], "error": error_of(truth, best, score),
@@ -566,7 +566,7 @@ def main() -> None:
     show = commands.add_parser("table")
     show.add_argument("folder", type=Path)
     show.add_argument("out", type=Path)
-    show.add_argument("others", nargs="*", help="NAME:UNIT=PLACE of other methods' scores of the people outside, PLACE with {trait} in it and UNIT one of liability, log odds and trait")
+    show.add_argument("others", nargs="*", help="NAME:UNIT=PLACE of other methods' scores of the people outside, PLACE with {trait} in it and UNIT one of liability, log odds and trait; NAME:UNIT:MEAN=PLACE where the scores stand under MEAN and not under genetic_mean")
     given = parser.parse_args()
     if given.command == "cohort":
         cohort(given.source, given.laws, given.out, given.reference)
