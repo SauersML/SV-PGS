@@ -555,6 +555,48 @@ def visits_apart(states: np.ndarray) -> np.ndarray:
     return found
 
 
+def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
+    """64 chains with a processor's task of their own each, and 64 in eights: every effect's mean, its square and how often it is next to nothing, for two linked records that trade places, a common and a rare one.
+    A chain's mean over the reads is one independent number. And the chains of a task know nothing of each other: that they propose the same trades leaves them independent, for each proposal by itself leaves the
+    posterior of every chain as it is."""
+    rng, people, count, reads = np.random.default_rng(21), 2_000, 64, 300
+    alleles = rng.binomial(2, [[0.3], [0.3], [0.4], [0.01]], (4, people))
+    alleles[1] = np.where(rng.random(people) < 0.85, alleles[0], alleles[1])
+    covariates, everybody, group = np.ones((people, 1)), np.ones(people, dtype=bool), np.arange(4)
+    labels = (rng.random(people) < expit(0.35 * alleles[0] - 1.7)).astype(np.float64)
+    codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
+    means, scales = codes.mean(axis=1), codes.std(axis=1)
+    problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 4)]}
+    law = Law(np.log([[0.7, 0.3]]), np.log([[1e-5, 0.5]]), 2.0 * np.log(scales / CODES_PER_DOSAGE))
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), everybody), law)
+
+    def states(traits: np.ndarray, chains: np.ndarray, seed: int) -> np.ndarray:
+        """The effects after each read [reads, chains, records]."""
+        ran = PieceChains(
+            Source(), Pieces([group]), group, np.ones(4), dict.fromkeys(np.unique(traits).tolist(), model), names=np.column_stack([traits, chains]), sets=range(count), passes=5, seed=seed,
+        )
+        found = []
+        for _turn in range(40 + reads):
+            read(ran, problem, np.ones(count))
+            found.append(ran.states() / (scales / CODES_PER_DOSAGE))
+        assert ran._by_trait[0].links[0][0].tolist() == [0, 1]
+        return np.array(found[40:])
+
+    every, none = np.arange(count), np.zeros(count, dtype=np.int64)
+    alone, together = states(every, none, 3), states(none, every, 4)
+    one, eight = (np.stack([found.mean(axis=0), np.square(found).mean(axis=0), (np.abs(found) < 0.015).mean(axis=0)]) for found in (alone, together))
+    noise = np.sqrt((one.var(axis=1, ddof=1) + eight.var(axis=1, ddof=1)) / count)
+    assert np.max(noise) < 0.03
+    assert np.max(np.abs(one.mean(axis=1) - eight.mean(axis=1)) / noise) < 4.5
+    by_lane, tasks = eight.reshape(3, -1, LANES, 4).mean(axis=1), count // LANES
+    assert np.max(np.abs(by_lane - one.mean(axis=1)[:, None]) / np.sqrt(one.var(axis=1, ddof=1) * (1.0 / tasks + 1.0 / count))[:, None]) < 5.0
+    away = (together - together.mean(axis=(0, 1))) / together.std(axis=(0, 1))
+    away = away.reshape(reads, tasks, LANES, 4)
+    pairs = LANES * (LANES - 1)
+    alike = ((np.square(away.sum(axis=2)) - np.square(away).sum(axis=2)) / pairs).mean(axis=(0, 1))
+    assert np.max(np.abs(alike) / np.sqrt(visits_apart(together) / (reads * tasks * pairs / 2))) < 5.0
+
+
 def test_chains_have_the_posterior_of_the_people_s_likelihood() -> None:
     """The worst record counts, not the mean of all: records with 200 cases among 1,000 carriers and with none among 200 at 1 % cases, alone and with a near copy."""
     found = compared()
