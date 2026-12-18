@@ -471,7 +471,9 @@ class CardSampler:
                 self.add_up(number, drawn, self.sums)
                 self._visits[number, counted] += self._passes
             state.share.hand_round(steps, spans)
-            self._launch("take")((columns,), (_THREADS,), (members, group.scales, self.effect, steps, count, np.int32(columns)))
+            self._launch("take")((columns,), (_THREADS,), (
+                members, group.scales, prior.squares, state.owner, self.effect, steps, count, np.int32(columns), np.int32(prior.squares.shape[1]),
+            ))
             genotypes.there(group, steps, state)
         if moved is not None:
             state.steps *= moved

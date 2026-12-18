@@ -517,16 +517,24 @@ extern "C" __global__ void add_up(
 }
 
 // The drawn effects in ``steps`` as steps from the old ones, rounded to whole numbers of 2^-21 of the group's largest per code, by which r moves exactly.
-// The effects move by the same, up to single precision. One block of 256 threads a column.
+// The effects move by the same, up to single precision. A record that doesn't vary among a trait's people moves nobody's r: its effect is the drawn one, its step 0,
+// and it has no part in the peak, which its law alone could make so large that the others' steps are rounded away. One block of 256 threads a column.
 extern "C" __global__ void take(
-    const int* const members, const float* const scales, float* const effect, double* const steps, const int group, const int columns)
+    const int* const members, const float* const scales, const float* const squares, const int* const owner, float* const effect, double* const steps,
+    const int group, const int columns, const int traits)
 {
     __shared__ float peak_of[8];
     const int column = blockIdx.x, thread = threadIdx.x;
     double* const own = steps + (long long)column * group;
     float peak = 0.0f;
     for (int record = thread; record < group; record += 256) {
-        own[record] -= (double)effect[(long long)members[record] * columns + column];
+        const long long number = members[record];
+        float* const held = effect + number * columns + column;
+        if (squares[number * traits + owner[column]] > 0.0f) own[record] -= (double)*held;
+        else {
+            *held = (float)own[record];
+            own[record] = 0.0;
+        }
         if (own[record] != 0.0) peak = fmaxf(peak, fabsf((float)(own[record] / (double)scales[record])));
     }
     #pragma unroll
