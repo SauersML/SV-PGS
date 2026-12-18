@@ -6,7 +6,7 @@ row without a problem has all it takes to be made again, and nobody has checked 
 - **45 of 94 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
 - **8 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
-- **61 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **63 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
 - **35 of 73 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
@@ -58,7 +58,7 @@ the fits that stored theirs, each on the cores it had.
 | [learning_schedules](results/learning_schedules) | `law_test.py`, `averages/learn_law.py` | d74448e6 | 2026-12-17 |  | made up | 0.259 h in 30 fits | d74448e6: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [likelihood](results/likelihood) | `likelihood.py` |  |  |  |  |  | no answer yet, no fits here, and no version named |
 | [look_beyond](results/look_beyond) | `look_beyond.py` at 472f826c | f7c632fd | 2026-12-17 | 100 to 159 |  | the page says half an hour | f7c632fd: a measured trait's learned law had too much variance where covariates explain a record; f7c632fd: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357; doesn't say what the data are |
-| [medium_svs](results/medium_svs) | `prior_study/medium_svs.py` | 6337da87 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | doesn't say how long it takes |
+| [medium_svs](results/medium_svs) | `prior_study/medium_svs.py` | a4c4258a | 2026-12-16 |  | traits made up on public 1000 Genomes haplotypes |  | doesn't say how long it takes |
 | [million_records](results/million_records) | `panel_parts.py`, `panel_cohort.py`, `million_ridge.py` at ae6d5bb3, `million_logistic_ridge.py` at ae6d5bb3, `run_commit.py`, `million_sweeps.py` at ae6d5bb3 | ddc6839d, ad9e7b4e, b6c83605 and 1 more | 2026-12-17 | 0 to 99, 20261217 | traits made up on public 1000 Genomes haplotypes | 58.1 h in 381 fits |  |
 | [mode_search](results/mode_search) |  | f614e62c | 2026-12-16 |  | made up |  | `polygenic_traits.py` is in no commit that the page names; has no command; doesn't say how long it takes |
 | [one_strong_record](results/one_strong_record) | `one_strong_record.py` | 7b633120, 156b8488, 9d87c1e6 and 3 more | 2026-12-17 | 0 to 143 |  | 5.3 h in 864 fits | 7b633120, 156b8488: the penalty weights were judged by another evidence, so compare these fits only with each other; doesn't say what the data are |
@@ -102,7 +102,7 @@ the fits that stored theirs, each on the cores it had.
 | [theory](results/theory) | `theory_score.py` at 44169056, `sv_study_prediction.py` at experiment/theory, `prior_study/cohort.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 44169056 | 52db1e10, 8330be9f, 008bbbd0 and 3 more | 2026-12-16 | 0 to 13, 200 to 215 | made-up traits on public 1000 Genomes haplotypes | 3 h on 16 cores |  |
 | [time_law](results/time_law) | `time_law.py` at 2831ead6, `factor_spread.py` at b833ed38 | b833ed38, 9a2e9299, 8eabc60f and 3 more | 2026-12-16 | 0 to 2 | made up | 4.66 h in 928 fits |  |
 | [trial_budget](results/trial_budget) | `rare_disease.py`, `contest.py` | 1b18cd89, caf32d97 | 2026-12-17 | 0 to 9 | made up | 3.53 h in 22 fits |  |
-| [variant_effects](results/variant_effects) | `drivers.py`, `variant_effects.py`, `panel_people.py`, `evolve.py`, `evolved_traits.py`, `sv_links.py` at 6e511b4a | 6337da87, d74448e6, b2fd9e43 and 1 more | 2026-12-17 |  | made up | the page says 4 minutes |  |
+| [variant_effects](results/variant_effects) | `drivers.py`, `variant_effects.py`, `panel_people.py`, `evolve.py`, `evolved_traits.py`, `sv_links.py` at 6e511b4a | d74448e6, b2fd9e43, 6e511b4a | 2026-12-17 |  | made up | the page says 4 minutes |  |
 | [weak_signal](results/weak_signal) | `prior_study/convergence.py` at bf1e0094 | bf1e0094 | 2026-12-16 | 0 to 4 | made-up traits on public 1000 Genomes haplotypes | the page says 3 to 83 minutes |  |
 | [weight_functions](results/weight_functions) | `many_traits.py`, `weight_functions.py` at 6d8c265a | 2f1c674c, 6d8c265a | 2026-12-16 |  | made up |  | doesn't say how long it takes |
 | [wide_blocks](results/wide_blocks) | `wide_blocks.py` at e7f6aada | e7f6aada | 2026-12-16 |  | made up | 9.63 h in 414 fits |  |
