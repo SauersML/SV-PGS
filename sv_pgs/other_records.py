@@ -38,7 +38,7 @@ from sv_pgs.artifact import FittedModel, sites_digest
 from sv_pgs.bare_letters import apart, chance_turned
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import InputError, TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader
+from sv_pgs.dosage_store import CHROMOSOMES, CODES_PER_DOSAGE, DosageStore, StoreRowReader
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.genotype_files import CODES, NOT_STATED
 from sv_pgs.neighbours import _APART, GAUGES, Neighbours
@@ -144,10 +144,6 @@ def _build(sites: Path) -> str | None:
     with gzip.open(sites, "rt", encoding="utf-8") as lines:
         head = itertools.takewhile(lambda line: line.startswith("#"), lines)
         return next((build for line in head if line.startswith("##reference=") and (build := line.strip().partition("=")[2]) != NOT_STATED), None)
-
-
-def _number(chromosome: str) -> int:
-    return int(chromosome.removeprefix("chr"))
 
 
 def _agree(own: Allele, other: Allele) -> bool:
@@ -287,11 +283,11 @@ def ways(records: Iterable[tuple[str, list[Allele]]], others: Iterator[tuple[str
     start, alleles, there = 0, list[Allele](), 0
     parts = [_find([], [])]
     for chromosome, own in records:
-        while there < _number(chromosome):
+        while there < CHROMOSOMES[chromosome]:
             start += len(alleles)
             name, alleles = next(others, (chromosome, []))
-            there = _number(name)
-        row, *rest = _find(own, alleles if there == _number(chromosome) else [])
+            there = CHROMOSOMES[name]
+        row, *rest = _find(own, alleles if there == CHROMOSOMES[chromosome] else [])
         parts.append((np.where(row >= 0, row + start, -1), *rest))
     return Ways(*(np.concatenate(part) for part in zip(*parts, strict=True)))
 

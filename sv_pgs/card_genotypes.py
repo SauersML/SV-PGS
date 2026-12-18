@@ -274,16 +274,18 @@ class CardGenotypes:
         """The products of the tile's open ``rows`` with each other [record][record], for each record with itself and those after it, summed over this card's people at these ``places``, or over
         all, in float64. ``borders``: where each ``CHUNK`` begins and ends among them, whose sums are ``apart`` where they are no whole numbers. With ``roots`` [place], in float16, each
         person's values are multiplied by their own before."""
-        records, values = rows.stop - rows.start, self.tile[rows]
-        found = self.cupy.zeros((records, records))
-        if places is not None and places.size:
-            values = self.cupy.empty((records, self.people), dtype=np.float16)
-            kernel("tables", "choose", WIDTH=_THREADS, COVARIATES=1)((-(-places.size // _THREADS), records), (_THREADS,), (
-                self.tile[rows], places, np.int32(places.size), np.int64(self.people), values,
-            ))
-            if roots is not None:
-                values[:, : places.size] *= roots
-        for first, last in pairwise(borders if apart or roots is not None else (borders[0], borders[-1])):
+        records, tile = rows.stop - rows.start, self.tile[rows]
+        found, values = self.cupy.zeros((records, records)), tile if places is None else self.cupy.empty((records, self.people), dtype=np.float16)
+        for chunk, (first, last) in enumerate(pairwise(borders if apart or roots is not None else (borders[0], borders[-1]))):
+            if places is not None and first < last:
+                # They stand where their chunk does, on whichever card: a rounded product's last digits may depend on where its factors begin.
+                chosen, begin = last - first, chunk * CHUNK
+                kernel("tables", "choose", WIDTH=_THREADS, COVARIATES=1)((-(-chosen // _THREADS), records), (_THREADS,), (
+                    tile, places[first:last], np.int32(chosen), np.int64(self.people), values[:, begin:],
+                ))
+                if roots is not None:
+                    values[:, begin : begin + chosen] *= roots[first:last]
+                first, last = begin, begin + chosen
             for start in range(0, records if first < last else 0, _STRIP):
                 strip, left = values[start : start + _STRIP], records - start
                 self._product(strip, len(strip), left, True, first, last, values[start:])

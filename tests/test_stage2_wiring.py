@@ -25,10 +25,9 @@ from sv_pgs.fit_model import write_model
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.shared_codes import TrainingCodes
-from sv_pgs.store_block_source import compute_product_statistics
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget
-from tests.stores import trait_request, trait_store, write_store
+from tests.stores import statistics_of, trait_request, trait_store, write_store
 
 
 def _fit(store: DosageStore, covariate: np.ndarray | None, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, **changes):
@@ -300,7 +299,7 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
     codes = TrainingCodes(store, everything, columns)
-    statistics = compute_product_statistics(store, codes, np.ones((samples, 1)), generator.normal(size=(samples, 1)), 1, cpu_budget(), 1 << 28)
+    statistics = statistics_of(store, codes, np.ones((samples, 1)), generator.normal(size=(samples, 1)), 1, cpu_budget(), 1 << 28)
     np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 
@@ -338,7 +337,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
         return engine(**arguments)
 
     def counted(*arguments, **keywords):
-        passes.append(1)
+        passes.extend(1 for _own in arguments[2])
         return stage0(*arguments, **keywords)
 
     def fit(columns: list[int], name: str, **changes):

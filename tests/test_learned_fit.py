@@ -16,9 +16,8 @@ from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
 from sv_pgs.learned_fit import GivenLaw
 from sv_pgs.stage2_wiring import _dosage_variance, _law_columns, _LawRecords
-from sv_pgs.store_block_source import compute_product_statistics
 from tests.budgets import cpu_budget
-from tests.stores import all_codes, trait_request, trait_store
+from tests.stores import all_codes, statistics_of, trait_request, trait_store
 from tests.test_stage2_wiring import _fit
 
 
@@ -94,7 +93,7 @@ def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the
     nearly = codes[common] + 0.1 * codes[common].std() * np.random.default_rng(5).standard_normal(store.n_samples)
     covariates = np.column_stack([everybody, nearly])
     group, its_own = (
-        compute_product_statistics(store, all_codes(store), design, trait[:, None], 1, cpu_budget(), 1 << 28, counted) for design, counted in ((everybody, None), (covariates, own))
+        statistics_of(store, all_codes(store), design, trait[:, None], 1, cpu_budget(), 1 << 28, counted) for design, counted in ((everybody, None), (covariates, own))
     )
     members, units = np.asarray(group.active_rows), store.variant_table.codes_per_unit
     none = np.zeros(members.size)

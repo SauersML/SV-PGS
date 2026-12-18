@@ -13,14 +13,13 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sv_pgs import fit_memory, stage2_wiring, trait_fit
+from sv_pgs import fit_memory, learned_fit, stage2_wiring, trait_fit
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.fit_memory import GB, SPARE, FitSize, Learning, held_genotypes_bytes, kept_bytes, learned_bytes, learned_within, peak_bytes, placed, require
 from sv_pgs.fit_model import cohort_request, fit, memory_report, needed_memory
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
-from tests.engine_support import patch_engine
 from tests.stores import trait_request, trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
@@ -157,7 +156,8 @@ def test_a_folder_in_memory_is_counted_with_all_that_a_fit_writes_there(tmp_path
         while not ended.wait(0.002):
             held.append(max(held.pop(), written()))
 
-    patch_engine(monkeypatch, "_filed", filed)
+    for module in (trait_fit, learned_fit):
+        monkeypatch.setattr(module, "_filed", filed)
     monkeypatch.setattr(stage2_wiring, "on_memory", lambda _folder: True)
     monkeypatch.setattr(fit_memory, "folder_bytes", lambda *asked: counted.append(max(counted.pop(), count(*asked))) or count(*asked))
     everybody = np.ones(store.n_samples, dtype=bool)
