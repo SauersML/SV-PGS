@@ -46,6 +46,13 @@ def test_one_knob_moves_and_the_rest_of_the_study_stays(haplotypes):
     np.testing.assert_allclose(np.ptp(study.genetic - (study.effects @ study.genotypes).T, axis=0), 0, atol=1e-9)
 
 
+def test_a_study_can_have_more_people_than_the_knob_goes_to(haplotypes):
+    people = int(drivers.KNOBS["people"][1]) + 1_000
+    study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": people, "cases": 0.01, "traits": 1}, 7)
+    assert study.training == people and study.codes.shape == (500, people + drivers.TEST) and study.risk.shape == (drivers.TEST, 1)
+    assert study.traits.sum() == pytest.approx(0.01 * (people + drivers.TEST), abs=1)
+
+
 def test_the_told_variance_is_the_posteriors_and_the_kept_draws_are_those_of_the_fit(haplotypes, tmp_path):
     study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": 1_000, "sv_variance": 0.3}, 1)
     rows = np.flatnonzero(study.codes[:, :1_000].std(axis=1))
