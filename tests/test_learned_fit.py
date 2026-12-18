@@ -11,7 +11,7 @@ import pytest
 from sv_pgs import law_learning, posterior_chains
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.artifact import FittedModel, load_model, model_subset, save_model
-from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
 from sv_pgs.learned_fit import GivenLaw
@@ -104,8 +104,11 @@ def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the
     varies = codes[members[records.places]][:, own]
     left = np.mean(np.square(varies.T - covariates[own] @ np.linalg.lstsq(covariates[own], varies.T, rcond=None)[0]), axis=0)
     assert np.min(left / varies.var(axis=1)) < 0.05
-    alleles = varies.var(axis=1) / np.square(units[members[records.places]])
-    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(alleles)
+    # None counts as rarer than with one allele among these people; the stored dosages of some vary less than that.
+    alleles, people = varies.var(axis=1) / np.square(CODES_PER_DOSAGE * units[members[records.places]]), np.count_nonzero(own)
+    one = (1.0 - 1.0 / people) / people
+    assert 0 < np.count_nonzero(alleles < one) < alleles.size // 2
+    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(np.maximum(alleles, one))
     np.testing.assert_allclose(per_code, per_code[0], atol=1e-6)
 
 
