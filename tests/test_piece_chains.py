@@ -274,7 +274,7 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
         for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
             (linked, partners), = own.links.values()
-            assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes)
+            assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes, samples)
             pairs = {(int(j), int(i)) for j in linked for i in named(partners[j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
 
@@ -439,6 +439,24 @@ def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_lea
             error = values.std(axis=0, ddof=1) / np.sqrt(count)
             assert np.all(np.abs(values.mean(axis=0) - expected) <= 5.0 * error + 0.004 * np.max(np.abs(expected))), (model, name, values.mean(axis=0), expected, error)
             assert np.max(error) < 0.05 * np.max(np.abs(expected)), (model, name, error)
+
+
+def test_within_a_read_the_residuals_keep_nothing_of_the_covariates() -> None:
+    """The records follow the covariates, and the second trait's people have weights of their own. After every block, before the end of a read cleans them, the residuals are at right angles to the
+    covariates as far as single precision goes: what comes off with each step is all that these explain of it."""
+    problem, count = ancestry_problem(3), 4
+    chains = chains_over(problem, {trait: (model_of(problem, trait), count) for trait in range(2)}, sets=range(2 * count), passes=4, seed=7)
+    size, moved = np.sqrt(np.sum(np.square(problem["covariates"]), axis=0)), 0
+    for _turn in range(3):
+        work = piece_chains.one_read(chains._source, [(chains, np.repeat(problem["noise"], count), None, None)])
+        for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+            before = chains._under_way.copy()
+            work.block(start, stop, tile, {}, {})
+            carried = chains._under_way.astype(np.float64)
+            moved += not np.array_equal(before, chains._under_way)
+            assert np.max(np.abs(problem["covariates"].T @ carried) / np.outer(size, np.sqrt(np.sum(carried**2, axis=0)))) < 1e-5
+        work.answers()
+    assert moved == 3 * len(problem["bounds"])
 
 
 def assert_residuals(problem: dict, models: np.ndarray, chains: PieceChains, residuals: np.ndarray) -> None:

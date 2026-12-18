@@ -126,11 +126,12 @@ class Pieces:
 
 
 class _Alone(NamedTuple):
-    """What a correlation takes of each record by itself: the sums of its codes by the people's shares, those of its lines (``Crosses``), and one over the root of its variance, 0 where it has none."""
+    """What a correlation takes of each record by itself: the sums of its codes by the people's shares, those of its lines (``Crosses``), one over the root of its variance, 0 where it has none, and its kind."""
 
     sums: Any
     lines: Any
     root: Any
+    kind: Any
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -145,7 +146,7 @@ def alone(own: Crosses) -> _Alone:
     """That of the records whose ``Crosses`` these are."""
     root = np.empty(own.sums.size)
     launch(_roots, own, _DOUBLE * np.square(own.count * CODES_PER_DOSAGE), root)
-    return _Alone(own.sums, own.lines, root)
+    return _Alone(own.sums, own.lines, root, own.kind)
 
 
 @compiled(nogil=True)
@@ -178,16 +179,17 @@ def correlations(own: Crosses) -> np.ndarray:
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _correlate_between(products, count, sums, root, lines, roots, table):
+def _correlate_between(products, count, left, right, table):
     for j in numba.prange(table.shape[0]):
         for k in range(table.shape[1]):
-            table[j, k] = _rounded((count * np.float64(products[j, k]) - sums[j] * lines[k]) * roots[k] * root[j])
+            means = left.lines[j] * right.sums[k] if left.kind[j] > right.kind[k] else left.sums[j] * right.lines[k]
+            table[j, k] = _rounded((count * np.float64(products[j, k]) - means) * right.root[k] * left.root[j])
 
 
 def correlations_between(products: np.ndarray, count: float, left: _Alone, right: _Alone) -> np.ndarray:
     """``correlations`` of records with others, whose ``products`` with each other these are (``products_between``), among people whose shares add up to ``count``."""
     table = np.empty(products.shape, dtype=np.int16)
-    launch(_correlate_between, products, count, left.sums, left.root, right.lines, right.root, table)
+    launch(_correlate_between, products, count, left, right, table)
     return table
 
 
