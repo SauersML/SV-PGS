@@ -42,7 +42,7 @@ def _turned(record: Record) -> Record:
     return chromosome, position, name, alt, (ref,), 1 - carried
 
 
-def _import(folder: Path, name: str, records: list[Record], people: np.ndarray) -> Path:
+def _import(folder: Path, name: str, records: list[Record], people: np.ndarray, build: str | None = None) -> Path:
     """The store of a VCF of these records for some of the people."""
     lines = [
         "##fileformat=VCFv4.2", "##contig=<ID=chr1>", "##contig=<ID=chr2>", '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="t">', '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="l">',
@@ -54,7 +54,7 @@ def _import(folder: Path, name: str, records: list[Record], people: np.ndarray) 
         values = [f"./.:{carried[person]}" if carried.ndim == 1 else f"{carried[person, 0]}|{carried[person, 1]}:." for person in people]
         lines.append("\t".join([chromosome, str(position), own, ref, ",".join(alts), ".", ".", facts, "GT:CN", *values]))
     (folder / f"{name}.vcf").write_text("\n".join(lines) + "\n")
-    import_genotypes([folder / f"{name}.vcf"], folder / name, None, 1, 1 << 30)
+    import_genotypes([folder / f"{name}.vcf"], folder / name, None, 1, 1 << 30, build)
     return folder / name
 
 
@@ -120,6 +120,10 @@ def test_a_file_of_another_genome_build_is_refused(tmp_path: Path) -> None:
     new = _import(tmp_path, "new", [(*record[:3], "C", ("A",), record[-1]) for record in records[:18]] + records[18:20], np.arange(PEOPLE))
     with DosageStore.open(new) as others, pytest.raises(InputError, match="same genome build"):
         carried_over(model, store / SITES_FILE, others, new / SITES_FILE)
+    # Where both say their build, no record is compared.
+    named, new = _import(tmp_path, "named", records, np.arange(PEOPLE), "GRCh38"), _import(tmp_path, "older", records[:-1], np.arange(PEOPLE), "GRCh37")
+    with DosageStore.open(new) as others, pytest.raises(InputError, match="older is of the genome build GRCh37 and the model of GRCh38"):
+        carried_over(_model(np.random.default_rng(2), named), named / SITES_FILE, others, new / SITES_FILE)
 
 
 @pytest.mark.parametrize("listed", [0.0, 0.1, 1.0])

@@ -19,8 +19,8 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 - **A missing genotype** gets the mean of the other people's.
 - **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can't say these:
   give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
-- **The genome build** is read from a VCF's header, where it gives the length of chromosome 1. For other files say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For
-  GRCh38, also called hg38, a fit knows what each variant does to genes; for the others it does without.
+- **The genome build** is recognised from the positions of common SNVs, for GRCh37 (hg19) and GRCh38 (hg38). Files with fewer than 25 of the known ones can't tell: there it is read from a VCF's header, or you
+  say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For GRCh38 a fit knows what each variant does to genes; for the others it does without.
 
 At the end the command says how many variants of each type it found, how well they are imputed, and what it left out and why.
 

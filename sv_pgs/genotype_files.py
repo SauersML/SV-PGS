@@ -32,7 +32,8 @@ from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE, MAXIMUM_DOSAGE_MILLI, VARIANT_CLASSES, DosageStore, HalfSamples, VariantTable, encode_dosage_milli,
     sites_md5, write_half_codes, write_half_samples, write_manifest, write_variant_columns,
 )
-from sv_pgs.finished import IDENTITY_FILE, Unit, chromosome_identity, digest, remove_tree
+from sv_pgs.finished import IDENTITY_FILE, Unit, chromosome_identity, digest, file_digest, remove_tree
+from sv_pgs.genome_build import BUILDS as _TOLD_BY_PLACES, FILE, build_of, known_places, not_of
 from sv_pgs.progress import kept_in, spelled, tell
 from sv_pgs.tables import read_table, write_packed
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, structural_variant_class_from_token, variant_class_and_length
@@ -53,6 +54,8 @@ _NOT_A_VARIANT = ("*", "<*>", "<NON_REF>")
 _ASSEMBLIES = {248_956_422: "GRCh38", 249_250_621: "GRCh37", 248_387_328: "T2T-CHM13"}
 """Genome builds by the length of their chromosome 1."""
 BUILDS = tuple(_ASSEMBLIES.values())
+NOT_STATED = "not stated"
+"""The build of a store whose files don't tell theirs."""
 
 
 def declared_header_fields(path: str | Path) -> set[tuple[str, str]]:
@@ -568,14 +571,19 @@ def _write_part(folder: Path, number: int, codes: U8Array, sites: Sequence[Site]
     (folder / f"{number}.tsv").write_text("".join(site.line() for site in sites))
 
 
+def _known(chromosome: int, sites: Sequence[Site]) -> list[list[int]]:
+    return known_places(chromosome, np.array([site.position for site in sites], dtype=np.int64), [(site.ref, site.alt) for site in sites]).tolist()
+
+
 def _read_piece(work: _Work) -> None:
     """Read one piece of a file into its unit: a part for each run of records of one chromosome that fits in memory."""
     reading, = _READING
     path, records, columns = reading.files[work.file]
     parts: list[tuple[int, int]] = []
     left_out: Counter[str] = Counter()
+    known: list[list[list[int]]] = []
     codes, sites, current, said = np.empty((reading.at_once, reading.people), dtype=np.uint8), list[Site](), 0, time.monotonic()
-    with work.unit.make(parts=parts, left_out=left_out) as folder:
+    with work.unit.make(parts=parts, left_out=left_out, known=known) as folder:
         for chromosome, site, own in records(path, work.piece, columns, reading.svs):
             if chromosome is None or isinstance(site, str) or own is None:
                 left_out[str(site)] += 1
@@ -586,6 +594,7 @@ def _read_piece(work: _Work) -> None:
             if sites and (chromosome != current or len(sites) == reading.at_once):
                 _write_part(folder, len(parts), codes[: len(sites)], sites)
                 parts.append((current, len(sites)))
+                known.append(_known(current, sites))
                 sites = []
                 if not work.piece and time.monotonic() - said > _TOLD_EVERY:
                     tell(f"{path.name}: {sum(count for _chromosome, count in parts):,} records read, now at chr{chromosome}:{site.position:,}")
@@ -596,6 +605,7 @@ def _read_piece(work: _Work) -> None:
         if sites:
             _write_part(folder, len(parts), codes[: len(sites)], sites)
             parts.append((current, len(sites)))
+            known.append(_known(current, sites))
 
 
 def _read_all(works: Sequence[_Work], reading: _Reading, workers: int) -> None:
@@ -794,13 +804,34 @@ def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int,
     for number, source in enumerate(sources):
         places = {name: place for place, name in enumerate(source.people)}
         read_from.append((source.path, source.records, slice(None) if source.people == people else np.array([places[name] for name in people], dtype=np.int64)))
-        facts = {"file": source.fingerprint(), "people": digest(people), "svs": digest(sorted((name, kind, repr(length)) for name, (kind, length) in stated.items()))}
+        facts = {"file": source.fingerprint(), "places": file_digest(FILE), "people": digest(people), "svs": digest(sorted((name, kind, repr(length)) for name, (kind, length) in stated.items()))}
         works += [_Work(number, piece, Unit(folder / f"{number}.{index}", {**facts, "piece": repr(piece)})) for index, piece in enumerate(source.pieces)]
     if not works:
         raise InputError(f"{', '.join(str(path) for path in files)}: no records on chromosomes 1 to 22")
     tell(f"reading {len(people):,} people from {', '.join(path.name for path in files)} on {threads} processors")
     _read_all(works, _Reading(read_from, len(people), stated, at_once), threads)
-    _write_store(works, people, folder / "store", next(iter(said), "not stated"), [path.name for path in files], stated, threads)
+    _write_store(works, people, folder / "store", _build(sources, works, build), [path.name for path in files], stated, threads)
+
+
+def _build(sources: Sequence[Source], works: Sequence[_Work], stated: str | None) -> str:
+    """The genome build of the files: for each the one that its SNVs' positions tell (``genome_build``), or else the one that its header or ``--build`` says."""
+    builds: dict[str, str] = {}
+    for number, source in enumerate(sources):
+        name, said = source.path.name, source.build or stated
+        counts = np.sum([known for work in works if work.file == number for known in (work.unit.record() or {})["values"]["known"]] or [np.zeros((2, 2), dtype=np.int64)], axis=0)
+        found, others = build_of(counts), not_of(counts)
+        seen = "; ".join(f"of {there:,} SNVs at places known on {build}, {right:,} have the known alleles" for build, (there, right) in zip(_TOLD_BY_PLACES, counts.tolist()))
+        if said and (found not in (None, said) or said in others):
+            raise InputError(f"{name}: its positions are not of the genome build {said}, which {'its header' if source.build else '--build'} says: {seen}")
+        if found:
+            tell(f"{name}: genome build {found} ({seen})")
+        elif len(others) == len(_TOLD_BY_PLACES):
+            tell(f"{name}: its positions are of neither {' nor '.join(others)} ({seen})")
+        if found or said:
+            builds.setdefault(found or str(said), name)
+    if len(builds) > 1:
+        raise InputError("the files are of different genome builds: " + ", ".join(f"{name} is {build}" for build, name in builds.items()) + ". Bring them to one of them first, for example with CrossMap")
+    return next(iter(builds), NOT_STATED)
 
 
 def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: str, names: list[str], stated: StatedSvs, threads: int) -> None:
@@ -830,7 +861,7 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
     chromosomes = [f"chr{number}" for number in sorted(found)]
     root.mkdir()
     with write_packed(root / SITES_FILE) as sites_file:
-        sites_file.write(_VCF_HEAD + "".join(f"##contig=<ID={name}>\n" for name in chromosomes) + "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
+        sites_file.write(_VCF_HEAD + f"##reference={build}\n" + "".join(f"##contig=<ID={name}>\n" for name in chromosomes) + "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
         for chromosome in chromosomes:
             parts = parts_of(int(chromosome[3:]))
             order = np.argsort([site.position for site in parts.sites], kind="stable")

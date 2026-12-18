@@ -38,7 +38,7 @@ from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
-from sv_pgs.genotype_files import CODES
+from sv_pgs.genotype_files import CODES, NOT_STATED
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 ABSENT, SAME, TURNED, OTHER_STRAND, OTHER_STRAND_TURNED = range(5)
@@ -99,6 +99,13 @@ def _chromosomes(sites: Path) -> Iterator[tuple[str, list[Allele]]]:
         records = (line.rstrip("\n").split("\t") for line in lines if not line.startswith("#"))
         for chromosome, own in itertools.groupby(records, itemgetter(0)):
             yield chromosome, [_allele(fields) for fields in own]
+
+
+def _build(sites: Path) -> str | None:
+    """The genome build that a store's list of records names; None where it has none."""
+    with gzip.open(sites, "rt", encoding="utf-8") as lines:
+        head = itertools.takewhile(lambda line: line.startswith("#"), lines)
+        return next((build for line in head if line.startswith("##reference=") and (build := line.strip().partition("=")[2]) != NOT_STATED), None)
 
 
 def _number(chromosome: str) -> int:
@@ -240,6 +247,12 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
                 f"{listed.parent} has no {listed.name}, the list of its variants with their alleles, so nobody can tell which variants {store.root} shares with the store of the fit. "
                 "`sv-pgs import` writes it: import both stores' files with it, and fit again if the fit's store has none."
             )
+    own, theirs = _build(sites), _build(other)
+    if own and theirs and own != theirs:
+        raise InputError(
+            f"{store.root} is of the genome build {theirs} and the model of {own}, where the same variants have other positions. Bring the new people's files to {own}, for example with "
+            "CrossMap, and import them again."
+        )
     found = find(sites, other)
     frequency = np.full(found.row.size, np.nan)
     for scoring in model.scoring:
