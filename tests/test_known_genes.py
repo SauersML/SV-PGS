@@ -152,7 +152,7 @@ def test_a_fit_uses_the_genes_only_of_the_build_that_they_are_of(made: dict, tmp
         add_where_known(opened)
         assert set(COLUMNS) <= set(opened.variant_table.annotations)
     identity = store / IDENTITY_FILE
-    for build, why in (("GRCh37", "the genotypes are on GRCh37, and the genes are known on GRCh38"), ("not stated", "don't say their genome build")):
+    for build, why in (("GRCh37", "the genotypes are on GRCh37, and the genes are known on GRCh38"), ("not stated", "the store doesn't say which genome build the files are of")):
         identity.write_text(identity.read_text().replace('"GRCh38"', f'"{build}"').replace('"GRCh37"', f'"{build}"'))
         with DosageStore.open(store) as opened:
             add_where_known(opened)
