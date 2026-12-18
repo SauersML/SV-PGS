@@ -16,7 +16,7 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 - **Chromosomes 1 to 22 and X** are used. A record with several ALT alleles becomes several variants.
 - **A man's one copy of X** counts as two, because in a woman one of her two is silent in most cells. It makes no difference whether a file writes his
   copy as `1`, `1/1` or a dosage up to 1 or up to 2. Who has one copy is read from the genotypes. With too few common SNVs on X it is
-  taken from the `.fam` or `.sample` file, or you give a table with the columns `id` and `sex` (`--sex`). `x_copies.tsv` in the store says who was taken to have how many. The
+  taken from the `.fam` or `.sample` file, or you give a table with the columns `id` and `sex` (`--sex`). If up to 1 in 100 people stay unclear, they get the likelier number. `x_copies.tsv` in the store says who was taken to have how many. The
   ends of X that Y has too are like any other chromosome.
 - **Imputed genotypes must be dosages.** A best guess hides how unsure it is, and its effects come out too small. How well each variant is
   imputed is read from `DR2`, `R2` or `INFO`; where the file doesn't say, it is estimated from the dosages.

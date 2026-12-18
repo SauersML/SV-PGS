@@ -167,6 +167,25 @@ def test_where_the_genotypes_can_t_tell_the_sex_it_is_asked_for_and_theirs_count
     assert x_copies[0] == "1" and "1 people have another number of X chromosomes than the sex that is given for them says, such as P0" in capsys.readouterr().err
 
 
+def test_a_few_unclear_people_get_the_likelier_number_of_copies(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """One man in 150 has three calls and one woman four. That is too little to be sure, and too few people to stop for; three are more than one in a hundred."""
+    sites, people = _sites(), [f"Q{person}" for person in range(150)]
+    man = np.arange(len(people)) % 2 == 0
+    single = outside_the_ends(np.array([site[0] for site in sites]), "GRCh38")
+    haplotypes = np.random.default_rng(8).random((2, len(sites), len(people))) < 0.5
+    counts = np.where(single[:, None] & man, 2 * haplotypes[0], haplotypes[0].astype(int) + haplotypes[1])
+    shown, first = np.array(["0/0", "0/1", "1/1"])[counts], int(np.flatnonzero(single)[0])
+    shown[:, :2] = "./."
+    shown[first : first + 3, 0] = "1/1"
+    shown[first : first + 4, 1] = "0/1", "1/1", "0/1", "0/1"
+    _codes, _store, x_copies = _import(_vcf(tmp_path / "some.vcf", sites, "GT", shown, people), "some")
+    assert x_copies == [str(1 if one else 2) for one in man]
+    assert "2 of them have too few calls there to be sure" in capsys.readouterr().err
+    shown[:, 2] = "./."
+    with pytest.raises(InputError, match="whether 3 of the 150 people, such as Q0, have one copy"):
+        _import(_vcf(tmp_path / "more.vcf", sites, "GT", shown, people), "more")
+
+
 def test_a_covariate_that_tells_men_from_women_is_enough() -> None:
     copies = np.where(MAN, 1.0, 2.0)
     age = np.random.default_rng(6).normal(size=copies.size)

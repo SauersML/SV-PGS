@@ -37,7 +37,7 @@ from sv_pgs.genome_build import BUILDS as _TOLD_BY_PLACES, FILE, build_of, known
 from sv_pgs.progress import kept_in, spelled, tell
 from sv_pgs.tables import read_table, write_packed, write_table
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, REPLACED_BASE, alt_is_symbolic_or_breakend, replaced_bases, structural_variant_class_from_token, variant_class_and_length
-from sv_pgs.x_copies import HAPLOID, OneCopy, X, counted, outside_the_ends, told, who_has_one
+from sv_pgs.x_copies import HAPLOID, MOST_UNSURE, OneCopy, X, counted, outside_the_ends, told, who_has_one
 
 # The INFO fields in which the plain imputation tools report their own r^2: GLIMPSE2 and IMPUTE5
 # write INFO, Beagle 5 DR2, Minimac4 R2. A plain batch's header declares exactly one of them.
@@ -799,12 +799,12 @@ def _one_copy(works: Sequence[_Work], sources: Sequence[Source], people: Sequenc
     none = np.zeros_like(next(counts for counts in by_file if counts is not None))
     by_file = [none if counts is None else counts for counts in by_file]
     one, unsure = who_has_one(np.sum(by_file, axis=0), build, men)
-    if unsure.any() and outside_the_ends(positions, build).any():
+    if unsure.mean() > MOST_UNSURE and outside_the_ends(positions, build).any():
         raise InputError(
             f"whether {np.count_nonzero(unsure):,} of the {len(people):,} people, such as {people[int(np.argmax(unsure))]}, have one copy of chromosome X or two can't be told: the files have too few common SNVs "
             "there and don't say who is a man. Give a table with the columns id and sex with --sex"
         )
-    for line in told(one, men, people):
+    for line in told(one, unsure, men, people):
         tell(line)
     return OneCopy.of(build, one, by_file)
 

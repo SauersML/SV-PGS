@@ -37,7 +37,10 @@ _ASTRAY = 0.01
 """By hand: the share of somebody's values that lie on the wrong side though they have one copy, by errors and doubtful imputation. Arrays and sequencing have fewer. Measured in files whose people's sex is known
 it replaces the number."""
 _SURE = np.log(1000.0)
-"""The genotypes decide where one answer makes them a thousand times as likely as the other. Elsewhere the people's sex does."""
+"""The genotypes decide where one answer makes them a thousand times as likely as the other. Elsewhere the people's sex does, and where nobody says it the likelier answer."""
+MOST_UNSURE = 0.01
+"""By hand: the share of the people for whom the likelier answer will do. Among very many some always have too few calls on X; with more of them than this the file or the table of known places is wrong. How often
+the likelier answer is right for them, measured in people whose sex is known, replaces the number."""
 _ONES, _TWOS, _ONE_COPY, _TWO_COPIES, HAPLOID = range(5)  # 5: one row for each of these names
 _AT_PLACES = HAPLOID + 1
 """The rows of ``counted``: how often a person's value is one ALT allele and how often two; how often a copy number is 1 and how often 2; how many of the genotypes are written with a single allele, which only
@@ -71,17 +74,18 @@ def counted(codes: U8Array, positions: I64Array, units: NDArray, copy_number: Bo
 
 
 def who_has_one(counts: I64Array, build: str, men: Mapping[int, bool]) -> tuple[BoolArray, BoolArray]:
-    """Who has one copy of X, by all files' ``counted``, and of whom nobody can tell. ``men``: of some people, by their places, whether they are men."""
-    one, unsure = counts[HAPLOID] > 0, counts[HAPLOID] == 0
-    for person, man in men.items():
-        if unsure[person]:
-            one[person], unsure[person] = man, False
+    """Who has one copy of X, by all files' ``counted``, and for whom that is only the likelier answer. ``men``: of some people, by their places, whether they are men."""
+    better = np.zeros(counts.shape[1])
     if build in BUILDS:
         once, twice = counts[_AT_PLACES + 2 * BUILDS.index(build) :][:2]
         single = np.maximum(*(np.log(1.0 - _ASTRAY) * most + np.log(_ASTRAY) * astray for most, astray in ((once, twice), (twice, once))))
         better = single - np.log(_ONCE_OF_TWO) * once - np.log(1.0 - _ONCE_OF_TWO) * twice
-        sure = np.abs(better) > _SURE
-        one[sure], unsure[sure] = better[sure] > 0, False
+    one, unsure = better > 0, np.abs(better) <= _SURE
+    alone = unsure & (counts[HAPLOID] > 0)
+    one[alone], unsure[alone] = True, False
+    for person, man in men.items():
+        if unsure[person]:
+            one[person], unsure[person] = man, False
     return one, unsure
 
 
@@ -131,8 +135,10 @@ def untold(copies: F64Array, covariates: F64Array) -> bool:
     return bool(left @ left > 0.5 * np.square(copies - copies.mean()).sum())
 
 
-def told(one: BoolArray, men: Mapping[int, bool], people: Sequence[str]) -> Iterator[str]:
+def told(one: BoolArray, unsure: BoolArray, men: Mapping[int, bool], people: Sequence[str]) -> Iterator[str]:
     """What an import says about it."""
     yield f"chromosome X: {np.count_nonzero(one):,} of the {one.size:,} people have one copy of it, which counts as two"
+    if unsure.any():
+        yield f"{np.count_nonzero(unsure):,} of them have too few calls there to be sure, and have the likelier number of copies"
     if other := [person for person, man in men.items() if man != one[person]]:
         yield f"{len(other):,} people have another number of X chromosomes than the sex that is given for them says, such as {people[other[0]]}; their genotypes decide"
