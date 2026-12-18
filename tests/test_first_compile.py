@@ -34,7 +34,9 @@ def test_a_type_is_read_as_it_was_written():
 
 
 def test_every_loop_of_the_list_is_there_and_takes_these_arguments():
-    for name, forms, kinds in json.loads(first_compile.LOOPS.read_text()):
+    rows = json.loads(first_compile.LOOPS.read_text())
+    assert all(any(kind in kinds for _name, _forms, kinds in rows) for kind in ("quantitative", "binary")), "a kind of trait has no loops in the list"
+    for name, forms, kinds in rows:
         kernel = first_compile.kernel_of(name)
         assert first_compile.name_of(kernel) == name
         assert len(forms) == kernel.py_func.__code__.co_argcount, name
