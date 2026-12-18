@@ -1,0 +1,43 @@
+# Nobody has run these steps again yet.
+# The exact limit. describe finds what each variant does, limit gives the best score under each prior. Its tables have the columns law, prior and
+# tested_on, which are scenario, method and scored in fits.tsv.
+data = "made-up traits on public 1000 Genomes haplotypes, and public tables of the human genome"
+cores = 16
+memory_gb = 8
+
+[[step]]  # the people and records, and the tables that the annotations and the truth are read from; conservation is the largest file
+commit = "4416905699a0"
+run = """
+python -m benchmarks.prior_study.cohort wide $DATA
+python -m benchmarks.fetch $DATA/public vcf index ped refseq
+mkdir -p $DATA/tables
+curl -fL --output-dir $DATA/public -O http://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/phastConsElements100way.txt.gz
+curl -fL -o $DATA/public/registry4.bed https://downloads.wenglab.org/Registry-V4/GRCh38-cCREs.bed
+curl -fL --output-dir $DATA/tables -O https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/gencode.v49.basic.annotation.gtf.gz
+curl -fL --output-dir $DATA/tables -O https://storage.googleapis.com/gcp-public-data--gnomad/release/4.1/constraint/gnomad.v4.1.constraint_metrics.tsv
+curl -fL --output-dir $DATA/tables -O https://hgdownload.soe.ucsc.edu/goldenPath/hg38/cactus241way/cactus241way.phyloP.bw
+curl -fL --output-dir $DATA/tables -O https://downloads.wenglab.org/V3/GRCh38-cCREs.bed
+curl -fL --output-dir $DATA/tables -O https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/genomicSuperDups.txt.gz
+curl -fL --output-dir $DATA/tables -O https://hgdownload.soe.ucsc.edu/goldenPath/hg38/chromosomes/chr22.fa.gz
+"""
+
+[[step]]
+commit = "experiment/function_annotations/a173cbb7"
+run = """
+python -m benchmarks.function_prior describe --cohort $DATA/wide --vcf $DATA/public/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz --ped $DATA/public/20130606_g1k_3202_samples_ped_population.txt --refseq $DATA/public/ncbiRefSeqCurated.txt.gz --conserved $DATA/public/phastConsElements100way.txt.gz --registry $DATA/public/registry4.bed --tables $DATA/tables --out $OUT/function.npz
+python -m benchmarks.function_prior limit --cohort $DATA/wide --function $OUT/function.npz --people 10000 --heritability 0.05 --workers 16 --out $OUT/everyone.tsv
+python -m benchmarks.function_prior limit --cohort $DATA/wide --function $OUT/function.npz --people 10000 --heritability 0.05 --european --workers 16 --out $OUT/europeans.tsv
+python -m benchmarks.function_prior limit --cohort $DATA/wide --function $OUT/function.npz --people 99999 --heritability 0.007 --workers 16 --out $OUT/many_people.tsv
+"""
+
+[[step]]  # sizes alone, and shares of the two classes with sizes from the annotations
+commit = "f5243ea7"
+run = 'python -m benchmarks.function_prior limit --cohort $DATA/wide --function $OUT/function.npz --people 10000 --heritability 0.05 --laws share --priors one "size, true" "size, annotations" --workers 16 --out $OUT/sizes.tsv'
+
+[[step]]
+commit = "ee1f0360"
+run = 'python -m benchmarks.function_prior limit --cohort $DATA/wide --function $OUT/function.npz --people 10000 --heritability 0.05 --laws share --priors "size in classes, true" "size in classes, annotations" --workers 16 --out $OUT/sizes_in_classes.tsv'
+
+[[step]]  # the priors in the package's own form
+commit = "a3d97b7ae"
+run = 'python -m benchmarks.function_prior limit --cohort $DATA/wide --function $OUT/function.npz --people 10000 --heritability 0.05 --laws share --priors "density, none" "density, true" "density, annotations" --workers 16 --out $OUT/densities.tsv'
