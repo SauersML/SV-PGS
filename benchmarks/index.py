@@ -248,7 +248,7 @@ def quotes_of(page: str, text: str) -> Iterator[Quote]:
     for section in re.split(r"\n(?=#{1,4} )", text):
         head = section.splitlines()[0].lstrip("# ") if section.startswith("#") else ""
         near = LINK.findall(section) + ([whole[1]] if whole else [])
-        numbered = [block for block in blocks(section) if re.search(r"\d", block) and MEASURED.search(block)]
+        numbered = [block for block in blocks(section) if re.search(r"\d", re.sub(r"`[^`]*`", "", block)) and MEASURED.search(block)]
         without = [] if near else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
         if numbered:
             yield Quote(page, head, len(numbered), list(dict.fromkeys(near)), without)

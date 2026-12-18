@@ -11,7 +11,7 @@ import pytest
 from sv_pgs import effect_law, law_learning, piece_chains, store_block_source
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.law_learning import CHAINS, NUMBERS, PASSES, STARTS, Learned, Starts, learn
+from sv_pgs.law_learning import CHAINS, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_chains import SUMS, chains_bytes
 from sv_pgs.scale_mixture import MomentStart
@@ -66,8 +66,8 @@ class Made:
         moment = MomentStart(heritability=0.5, genetic_variance=0.5, noise=1.0 if yes_no else 0.5, mean_variance=0.5 / sum(OWN.values()), resolution=0.1)
         return Trait.of(gaussian, self.statistics, moment, np.flatnonzero(~self.foreign), labels, outside)
 
-    def learnt(self, yes_no: bool, again: int = 0, seat: Any = None) -> Learned:
-        return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=8, share=2, again=again)
+    def learnt(self, yes_no: bool, again: int = 0, seat: Any = None, **options: int) -> Learned:
+        return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=8, share=2, again=again, **options)
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
@@ -122,6 +122,46 @@ def test_a_trait_that_has_not_settled_gets_as_many_rounds_again_and_only_these_c
     assert reads == [4, 8, 16][:stages] + ([4, 8, 16][stages - 1 : stages] if settles_after <= given else [])
     assert [law["rounds"] for law in found.laws] == [8 * 2 ** (stages - 1)] * len(STARTS)
     assert [len(law["drops"]) for law in found.laws] == [8 * 2 ** (stages - 1) - 1] * len(STARTS) and np.isfinite(found.means).all()
+
+
+@pytest.mark.parametrize("count", [1, 95, 191, 192, 977, 1535, 1536, 9766, 40_000])
+def test_a_law_is_learned_from_more_and_more_of_the_genome_and_at_last_from_all_of_it(count: int) -> None:
+    *before, last = growing(count, 96)
+    assert list(last) == list(range(count)) and [len(part) for part in before] == [96 * GROWS**at for at in range(len(before))]
+    assert all(2 * len(part) <= count for part in before) and 2 * 96 * GROWS ** len(before) > count
+    for part in before:
+        runs = np.array(part).reshape(-1, RUN)
+        assert runs[0, 0] >= 0 and runs[-1, -1] < count and np.all(np.diff(runs, axis=1) == 1)
+        # Evenly: no gap between two runs is longer than another by more than what the whole numbers make of it.
+        assert np.all(np.diff(part) > 0) and np.ptp(np.diff(runs[:, 0])) <= 1
+
+
+@pytest.mark.parametrize("yes_no", [False, True])
+def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    made, read, turn, reads, turns = Made(tmp_path / "store", ""), Starts.read, Starts.turn, list[tuple[list[int], bool]](), list[int]()
+
+    def reading(starts: Starts, stretches: Any = None, keep: bool = False) -> None:
+        assert starts.moving.effect.any() == bool(reads)  # the chains go on from where they stand
+        reads.append((list(stretches), keep))
+        read(starts, stretches, keep)
+
+    monkeypatch.setattr(Starts, "read", reading)
+    monkeypatch.setattr(Starts, "turn", lambda starts: turns.append(len(reads)) or turn(starts))
+    found = made.learnt(yes_no, first=1)
+    count = len(found.chains.stretches)
+    part, whole = growing(count, 1)
+    assert count >= 2 and len(part) == 1 < len(whole)
+    # Eight rounds with the part after the way there, then with all as few as move every piece in their last half, after a read of its own. The likelihood is written anew before each half.
+    first, last = [part] * 9, [list(whole), list(whole), *([list(whole)[at % 2 :: 2] for at in (1, 2, 3)])]
+    assert [moved for moved, _keep in reads] == first + last
+    assert [keep for _moved, keep in reads] == [False] * 5 + [True] * 4 + [False] * 3 + [True] * 2
+    assert turns == [0, 5, 9, 12]
+    for law in found.laws:
+        assert law["rounds"] == len(law["by_round"]) == 12 and law["near"] <= 2 and np.isfinite(law["numbers"]).all()
+        # The step from the last round with the part to the first with all is as long as any other at most.
+        assert np.abs(np.diff(law["by_round"], axis=0)).max() < 1.0 + 1e-9
+    assert np.isfinite(found.means).all() and found.means.any(axis=(0, 1)).all()
 
 
 def test_a_law_begins_with_the_moment_s_variance_in_the_mean_over_the_trait_s_own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

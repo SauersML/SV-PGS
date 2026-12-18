@@ -1,3 +1,4 @@
+# Nobody has run these steps again yet.
 # One version after another on the same made-up traits. The script stands at the commit where these fits were made again; a later one fits only newer versions.
 # The fits "40 trials" need EB_STALL_TRIALS = 40 in the package and have no command.
 data = "made up"

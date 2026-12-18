@@ -1,3 +1,4 @@
+# Nobody has run these steps again yet.
 # The nine hard traits at every version, and the 27 fresh ones. no_stage_goes_on is 5b690bb7 with the change that 41e4f98c makes, put in by hand.
 # The traits that nobody chose were fitted by the command of ../contest at f614e62c and 506a8515.
 data = "made-up traits on public 1000 Genomes haplotypes"

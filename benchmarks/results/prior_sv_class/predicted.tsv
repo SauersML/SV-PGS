@@ -1,4 +1,0 @@
-scenario	heritability	trained	people	scored	measure	what	predicted	commit
-sv_10_often	0.05	all	10000	all	r2	full_sv_class - full	0.010	
-sv_10_often	0.05	all	10000	all	r2	full_by_length - full	0.030	
-sv_1	0.05	all	10000	all	r2	full_by_length - full	-0.0005	

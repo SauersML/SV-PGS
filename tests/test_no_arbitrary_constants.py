@@ -400,6 +400,7 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('sv_pairs.py', 'MINIMUM_PAIRING_Z'): (frozenset({5.0}), 'pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
     ('law_learning.py', '(ROUNDS, SHARE)'): (frozenset({65, 8}), "nine passes over the genome, chosen by hand among schedules of the learner with a table of all pairs, where half as many lost r2 (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for"),
     ('published_scores.py', '(SWEEPS, BETWEEN)'): (frozenset({1_000, 10}), "how long the sampler of the weights runs, chosen by hand: end it by its own error, once that is small against the weights' spread"),
+    ('law_learning.py', '(FIRST, GROWS, RUN)'): (frozenset({96, 8}), "how much of the genome a law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability"),
     ('law_learning.py', 'AGAIN'): (frozenset({3}), "how often a trait that hasn't settled gets as many rounds again, chosen by hand: end where the way of its laws says that more rounds won't settle it"),
     ('law_learning.py', 'PASSES'): (frozenset({10}), "how often a round draws the effects that move, chosen by hand: as often as makes the slopes' own error smallest for the time of a read"),
     ('law_learning.py', '_BEFORE'): (frozenset({8}), "the share of a round's passes before those that count, chosen by hand: end it by the sampler's own error"),

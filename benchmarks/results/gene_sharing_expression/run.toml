@@ -1,3 +1,4 @@
+# Nobody has run these steps again yet.
 # Which variants break a gene, who carries them, and what each does to the gene's expression.
 data = "public 1000 Genomes genotypes and MAGE expression"
 cores = 7

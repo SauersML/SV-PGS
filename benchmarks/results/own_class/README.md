@@ -58,7 +58,7 @@ If `own` - `together` is above .03 by more than two standard errors, the gain of
 
 ## Where the package is fitted too
 
-16 traits of `sv_1` (heritability .05, seeds 0 to 15) are also fitted by the package, with and without a class of the SVs' own (`prior_sv_class`).
+16 traits of `sv_1` (heritability .05, seeds 0 to 15) are also fitted by the package, with and without a class of the SVs' own (`prior_sv_class` at 372fbf2d).
 There SVs are like the other records, as in `alike` with 176 variants, so the same is expected: `own` - `together` -.002 (-.006 to .001), `either` - `together` 0 (-.001 to .001).
 
 The 32 traits of `sv_10_often` (heritability .05, seeds 0 to 31) are fitted by the package as well. They are `apart` with 176 variants, and `own` is known to gain about .054 over `together` on the first 24.

@@ -182,6 +182,12 @@ def _count_between(codes, records, start, stop, counts):
         counts[k] = between
 
 
+@compiled(parallel=True, nogil=True)
+def _add_up(codes, records, start, stop, sums):
+    for k in numba.prange(records.shape[0]):
+        sums[k] = stretch(codes, records[k], start, stop, np.empty(stop - start, np.int8)).sum()
+
+
 @compiled(nogil=True)
 def _take(row, columns, line):
     for k in range(columns.shape[0]):
@@ -664,6 +670,13 @@ class SharedCodes:
             counts = np.empty(some.size, np.int64)
             launch(_count_between, self.arrays, records[some], people.start, people.stop, counts)
             found[some] = counts
+        return found
+
+    def sums_among(self, records: NDArray[np.int64], people: range) -> NDArray[np.int64]:
+        """The sum of the signed codes of each of ``records`` among ``people``."""
+        found = self.sums[records]
+        if len(people) < self.people:
+            launch(_add_up, self.arrays, records, people.start, people.stop, found)
         return found
 
     def places(self, records: NDArray[np.int64], out: Places, people: range) -> None:

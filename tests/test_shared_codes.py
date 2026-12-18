@@ -89,6 +89,7 @@ def test_a_card_s_form_holds_every_code(people, start):
     signed, side, here = codes[order, start:].astype(np.int64), WARP * WORD, range(start, people)
     others, groups = signed % 127 != 0, -(-len(here) // side)
     np.testing.assert_array_equal(held.fractions_among(order, here), others.sum(axis=1))
+    np.testing.assert_array_equal(held.sums_among(order, here), signed.sum(axis=1))
     out = Places(
         np.concatenate([[0], np.cumsum(others.sum(axis=1))]), np.full((order.size, groups, WARP), 7, np.uint32), np.full((order.size, groups), 7, np.uint32), np.full(int(others.sum()), 7, np.int8),
     )

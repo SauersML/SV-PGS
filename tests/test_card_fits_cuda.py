@@ -180,12 +180,12 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
         first.hold_at(made.numbers(1))
         first.read()
         first.turn()
-        first.read(first.rounds(2)[1], keep=True)
+        first.read(first.rounds(2, first.parts(1)[0])[1], keep=True)
         learning = first.held()
 
         def ended(starts: CardStarts) -> dict[str, np.ndarray]:
             starts.hold_at(made.numbers(1))
-            starts.read(starts.rounds(2)[0], keep=True)
+            starts.read(starts.rounds(2, starts.parts(1)[0])[0], keep=True)
             explained = starts.explained()
             starts.turn()
             means, chains, noise = starts.means(), starts.copied(posterior_chains.CHAINS, PASSES), np.full(posterior_chains.CHAINS, 1.0 if yes_no else 0.8)
@@ -203,7 +203,7 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
             if trait == 1:
                 starts.go_on(**learning)
             else:
-                starts.read(starts.rounds(2)[1], keep=True)
+                starts.read(starts.rounds(2, starts.parts(1)[0])[1], keep=True)
             return ended(starts)
 
         together = made.beside(range(3), beside)
