@@ -144,6 +144,18 @@ def test_two_runs_started_at_once_never_count_on_the_same_dollars(tmp_path):
     assert len((tmp_path / "submitted.jsonl").read_text().splitlines()) == 1 and len(_ledger(tmp_path)["jobs"]) == 1
 
 
+def test_the_ledger_starts_no_job_of_a_round_past_the_round_s_own_cap(tmp_path):
+    """The next job of a round has room only once the one before it has ended and its cost is known, whoever submits it."""
+    environment = {**_fake_cloud(tmp_path), "SPEND_ROUND": "r7", "SPEND_CAP_USD": f"{12 * HOURLY:.2f}"}
+    assert _submit(environment, RUN_ID="one").returncode == 0
+    _refused(environment, f"more than is left of the ${12 * HOURLY:.2f} for r7 (spend_cap_usd)", RUN_ID="two")
+    assert set(_ledger(tmp_path)["jobs"]) == {"svpgs-one-pilot"}
+    # A job of another round is not counted.
+    assert _submit(environment, RUN_ID="other", SPEND_ROUND="r8").returncode == 0
+    _end(tmp_path, "svpgs-one-pilot", "SUCCEEDED", (0, 2, 0))
+    assert _submit(environment, RUN_ID="two").returncode == 0
+
+
 def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_types_the_cost(tmp_path):
     environment = _fake_cloud(tmp_path, cap_usd=750 + 10 * HOURLY)
     assert _submit(environment, FAKE_SUBMIT="dies").returncode != 0
