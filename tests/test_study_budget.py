@@ -215,12 +215,24 @@ def test_no_job_starts_that_would_make_a_measured_trait_from_raw_measurements(tm
 
 def test_a_job_that_asks_the_database_says_the_most_its_queries_cost(tmp_path):
     environment = {**_fake_cloud(tmp_path), "THROUGH": "direct_sv", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    for run in ("study", "other"):
+        put(tmp_path, f"gs://workspace/svpgs/{run}/run_config.json", json.dumps({"diseases": ["gout"], "traits": [], "disease_likelihood": "bernoulli"}))
     said = _submit(environment, job="store")
     assert said.returncode == 0 and "at most $10 (QUERY_CAP_USD)" in said.stdout, said.stderr
     assert float(submit.JOB["QUERY_CAP_USD"][1]) == QUERY_CAP_USD
     other = _submit(environment, job="store", RUN_ID="other", QUERY_CAP_USD="2.5")
     assert "at most $2.5 (QUERY_CAP_USD)" in other.stdout, other.stderr
     assert "\nQUERY_CAP_USD=2.5\n" in stored(tmp_path, "gs://workspace/svpgs/other/launcher/pilot/run_step.sh").read_text()
+
+
+def test_a_run_of_tables_of_ones_own_is_told_of_no_queries_and_no_diseases(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "export", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    config = {"chromosomes": ["chr19"], "diseases": [], "traits": [{"name": "my_ldl", "table": "/mnt/disks/ops/svpgs/tables/my_ldl.tsv"}], "disease_likelihood": "bernoulli"}
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps(config))
+    put(tmp_path, "gs://workspace/svpgs/tables/my_ldl.tsv", "")
+    said = _submit(environment)
+    assert said.returncode == 0 and "It asks the database nothing" in said.stdout, said.stderr
+    assert "QUERY_CAP_USD" not in said.stdout and "disease_likelihood" not in said.stdout
 
 
 def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_types_the_cost(tmp_path):
