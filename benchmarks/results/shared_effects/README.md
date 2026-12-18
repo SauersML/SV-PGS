@@ -213,6 +213,33 @@ If 1 is missed, my explanation is wrong or incomplete, and private effects don't
 
 **Changed before its run:** `chains_one_clear` has even odds now, for it tests the version that stays. Its bar is the same.
 
+**One clear signal, a quarter shared: the rare kinds gain, the frequent trait misses its line.** Even odds, thirty parts; 058afbc8.
+
+| Cases | own fit | together | gain | slope | inside | ceiling |
+|---|---|---|---|---|---|---|
+| 20 % | .3236 | .3225 | -.0011 (.0005) | .99 | .905 | .364 |
+| .32 % | .0064 | .0446 | +.0382 (.0021) | .94 | .900 | .118 |
+| .18 % | .0043 | .0422 | +.0379 (.0018) | .91 | .896 | .116 |
+| .1 % | .0026 | .0331 | +.0305 (.0018) | .87 | .897 | .116 |
+
+- The three rare kinds pass point 2. The trait with 20 % cases is below its own fit by 2.4 standard errors, where one was allowed: **that part of point 2 is missed.**
+- The intervals pass point 3. The slope of .87 at .1 % cases says that those scores are spread too far.
+- My guess of .07 at .1 % cases was twice too high.
+
+**Whole families are missed.** With all ten kinds and a quarter shared, 2 of the first 10 families have no relation at all with even odds, and 3 of 10 with learned ones. The others get .95 to .99 of the possible gain. Without private effects all ten
+are found, with weights of .2 to .5 where 1 is true. So the start matters after all when traits have clear signals. The test above that found no such thing had weak traits only.
+
+### An open beginning
+
+*Written before its first run.*
+
+`chains_opened`: for the first 100 of the 200 settling sweeps every new effect is passed on, and only then can effects be private. All else is as in `chains_private`, in `share_25`.
+
+**Bar.** At least 9 of the first 10 families are found, and no kind of trait is below `chains_private` by more than .002 or two standard errors, whichever is larger. Then it becomes the only beginning, if in `share_0` no kind falls below its own
+fit by more than two standard errors.
+
+**Guess:** all ten; +.028 over the own fit at 20 % cases and +.107 at .1 %.
+
 ## Guesses
 
 r2 for the four rarest kinds of traits (.58 to .1 %, 100 to 600 cases) on average; `nothing` about .006.
