@@ -30,7 +30,7 @@ from typing import Any, Mapping, Sequence
 from all_of_us.bucket import Remote
 from all_of_us.config import ARMS, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, direct_sv_step
-from all_of_us.effects import CONFIDENCE_LEVEL, JACKKNIFE_BLOCKS, arm_done, effects_step
+from all_of_us.effects import arm_done, effects_step
 from all_of_us.fit import fit_memory, fit_ready, fit_step
 from all_of_us.measurement import measurement_step
 from all_of_us.mirror import fetch_units, supersede
@@ -242,11 +242,7 @@ _STEPS = (
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     Step("report", ("cohort", "score"), report_inputs, report_step),
     Step(
-        "effects", ("cohort", "fit", "score"), lambda config: {
-            "jackknife_blocks": JACKKNIFE_BLOCKS, "confidence": CONFIDENCE_LEVEL,
-            "locus_panel": None if config.locus_panel is None else bytes_digest(Path(config.locus_panel)),
-        },
-        effects_step,
+        "effects", ("cohort", "fit", "score"), lambda config: None if config.locus_panel is None else bytes_digest(Path(config.locus_panel)), effects_step,
     ),
     Step("export", ("report", "effects"), lambda config: config.export, _export_step),
 )

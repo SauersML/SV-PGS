@@ -1,7 +1,7 @@
 # How much does each type of variant matter, and does the fit know how sure it is?
 
 <!-- version -->
-*Made with 6337da87 (2026-12-17), the newest of 4 versions here.*
+*Made with d74448e6 (2026-12-17), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 *Written before the first fit for this question.*
@@ -108,7 +108,7 @@ Why the real haplotypes link their variants less isn't shown. Chromosome 22 reco
 The studies have up to two records per kilobase. With all variants of a real genome, all these shares would be smaller.
 
 Until 1 to 3 hold, every row of the report says "experimental, no interval", it draws no conclusions, and this page names the coverage reached so far.
-The command `sv-pgs effects` writes it with estimates alone. Rule 2 isn't tested yet, so these can be biased. Its intervals follow with draws that hold what they say.
+`sv-pgs fit` writes it as `variant_types.tsv`, with estimates alone. Rule 2 isn't tested yet, so these can be biased. Its intervals follow with draws that hold what they say.
 
 **First with the exact posterior.** (Written on 17 December, before any of these runs.) The package's learned prior is being repaired, so its fits come later. The exact posterior under the prior that the effects
 came from doesn't depend on that (`drivers --methods reference --keep`). It shows what the report can say at best, on the 128 settings with real haplotypes. What follows from it:
@@ -230,14 +230,14 @@ the true prior given there is nothing to average, and that half isn't repeated.
 ## How to repeat it
 
 ```
-uv run --with msprime python -m benchmarks.drivers --points 0 1024 --workers 8 --keep KEPT --out drivers.jsonl
-uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl --out benchmarks/results/variant_effects --workers 8
+uv run --with msprime python -m benchmarks.run drivers --settings 0-1023 --workers 8 --keep --out RUN
+uv run --with msprime python -m benchmarks.variant_effects RUN --out benchmarks/results/variant_effects --workers 8
 ```
 
 ```
 uv run python -m benchmarks.panel_people FOLDER --workers 8
-uv run --with msprime python -m benchmarks.drivers --points 0 128 --methods reference package without_svs --panel FOLDER/panel --workers 8 --keep KEPT --out real.jsonl
-uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl real.jsonl --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
+uv run --with msprime python -m benchmarks.run drivers --settings "0-127 real" --data FOLDER/panel --workers 8 --keep --out REAL
+uv run --with msprime python -m benchmarks.variant_effects RUN REAL --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
 ```
 
 The first makes the fits of [`drivers`](../drivers) and keeps each fit's posterior. The second fits nothing: it simulates each study's people again from its seed and

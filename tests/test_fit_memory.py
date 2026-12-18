@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_memory
-from sv_pgs.cli import main
+from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, require
+from sv_pgs.fit_model import cohort_request, memory_report
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
 from tests.stores import trait_store
@@ -66,7 +67,7 @@ def test_as_many_traits_learn_side_by_side_as_fit() -> None:
     assert learned_within(SIZE, 0, fifteen) == LEARNING
 
 
-def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path) -> None:
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     people = np.array([f"p{person}" for person in range(store.n_samples)])
     np.savez(
@@ -74,8 +75,7 @@ def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.C
         covariate_columns=np.ones((3, 1), dtype=bool), targets=np.column_stack([trait] * 3), training=np.ones((store.n_samples, 3), dtype=bool),
         model_names=np.array(["a", "b", "c"]), trait_types=np.array(["quantitative"] * 3),
     )
-    assert main(["memory", str(store.root), str(tmp_path / "cohort.npz")]) == 0
-    said = capsys.readouterr().out.splitlines()
+    said = memory_report(cohort_request(store.root, tmp_path / "cohort.npz", tmp_path / "work", detect_compute_budget())).splitlines()
     assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB in the run's folder", said[0])
     assert re.fullmatch(r"all of it runs on \d+ processors?(, none of it on a graphics card)?", said[1])
     assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])

@@ -1,9 +1,12 @@
-"""Step ``report``: held-out accuracy of both arms and their paired comparison."""
+"""Step ``report``: the held-out accuracy of both arms and of every baseline, and their paired comparisons."""
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 from dataclasses import dataclass
 import logging
+import math
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -13,21 +16,19 @@ from scipy import stats
 from all_of_us import held_out_comparison, probability_calibration
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.held_out import (
-    BOOTSTRAP_RESAMPLES,
     HeldOutCell,
-    HeldOutTrait,
     STACKING_SPLITS,
+    across_traits,
     baseline_scores,
     evaluated_counts,
     evaluation_cells,
     held_out_rows,
-    partial_r2,
-    partial_r2_tables,
+    method_pairs,
     partition_hidden,
     scored_folds,
     stacked_scores,
 )
-from all_of_us.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2
+from all_of_us.held_out_comparison import Measured, auc, covariance, mean_of, partial_r2_interval, partial_r2s, relative_gain, weighted_sum, with_interval
 from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.phenotypes import is_small
@@ -57,25 +58,13 @@ def _without_signal(readings: Mapping[str, _Reading]) -> dict[str, list[str]]:
     return found
 
 
-def fold_weighted(values: Sequence[tuple[int, float]]) -> float:
-    """The n-weighted mean of per-fold values: each fold's own model on its own fold, never one pooled correlation of
-    the K folds' differently scaled predictors (``held_out_comparison``)."""
-    counts = np.array([count for count, _value in values], dtype=np.float64)
-    return float(np.dot(counts, [value for _count, value in values]) / counts.sum()) if counts.sum() else float("nan")
-
-
-def fold_combined(comparisons: Sequence[tuple[int, PairedComparison]]) -> PairedComparison:
-    """Per-fold paired estimates combined with weights n_f / n and their variances in quadrature. The folds' models share training
-    rows, and the covariance that gives is left out: a biobank-scale fit never forms what it needs."""
-    counts = np.array([count for count, _comparison in comparisons], dtype=np.float64)
-    weights = counts / counts.sum()
-    estimate = float(np.dot(weights, [comparison.estimate for _count, comparison in comparisons]))
-    standard_error = float(np.sqrt(np.dot(weights**2, [comparison.standard_error**2 for _count, comparison in comparisons])))
-    return held_out_comparison.comparison_from_estimate(estimate, standard_error)
-
-
-PROPER_SCORES = ("log_loss", "brier", "log_likelihood_gain", "brier_reduction")
-"""The metrics of a disease's frozen probabilities, which a fold with one outcome class still has (``report_step``)."""
+COMPARED = {
+    "auc": "delta_auc", "pgs_auc": "delta_pgs_auc", "pgs_partial_r2": "delta_pgs_partial_r2", "log_loss": "log_likelihood_gain", "brier": "brier_reduction",
+}
+"""Each metric that two methods are compared by, and the name of their difference."""
+LOSSES = ("log_loss", "brier")
+"""The metrics of a disease's frozen probabilities that are smaller for the better method. A fold with one outcome class still has them
+(``_cell_folds``)."""
 
 
 def _proper_folds(nonempty: Sequence[I64Array], scored: Sequence[I64Array], targets: F64Array, binary: bool) -> Sequence[I64Array]:
@@ -94,93 +83,100 @@ def _proper_folds(nonempty: Sequence[I64Array], scored: Sequence[I64Array], targ
 @dataclass(frozen=True, slots=True)
 class _Reading:
     """One trait's held-out people as the report reads them: outcome (NaN off the held-out rows), own covariates and families by
-    row, and both arms' linear predictors, genetic scores and calibrated logits [arms, rows], each person's from the model that
-    held them out. The calibration is that model's own reserved families': another fold's model trained on this fold's labels."""
+    row; the genetic score [methods, rows] of each of ``methods``, the arms first; and both arms' linear predictors and calibrated logits
+    [arms, rows]. Each person's are from the model that held them out. The calibration is that model's own reserved families':
+    another fold's model trained on this fold's labels."""
 
     binary: bool
+    methods: tuple[str, ...]
     targets: F64Array
     covariates: F64Array
     families: I64Array
-    linear: F64Array
     genetic: F64Array
+    linear: F64Array
     frozen: F64Array
 
     @classmethod
     def of(cls, cohort: Cohort, scores: Scores, trait: int) -> _Reading:
         return cls(
-            cohort.trait_types[trait] == TraitType.BINARY, np.where(held_out_rows(cohort, trait), cohort.targets[:, trait], np.nan),
-            cohort.covariates[:, cohort.covariate_columns[trait]], cohort.families, scores.held_out_linear_predictor[:, :, trait],
-            scores.held_out_genetic[:, :, trait], scores.held_out_calibrated_logits[:, :, trait],
+            cohort.trait_types[trait] == TraitType.BINARY, ARMS, np.where(held_out_rows(cohort, trait), cohort.targets[:, trait], np.nan),
+            cohort.covariates[:, cohort.covariate_columns[trait]], cohort.families, scores.held_out_genetic[:, :, trait],
+            scores.held_out_linear_predictor[:, :, trait], scores.held_out_calibrated_logits[:, :, trait],
         )
+
+    def beside(self, baselines: Mapping[str, F64Array], structural: F64Array, folds: I64Array, evaluated: Sequence[int], seed: int) -> _Reading:
+        """With each of ``baselines`` that scored every held-out person, and what the arms add to it (``stacked_scores``)."""
+        held = np.isfinite(self.targets)
+        if not np.all(np.isfinite(self.genetic[:, held])):
+            raise ValueError("an arm's genetic score is missing for a held-out person the report reads.")
+        methods = dict(zip(ARMS, self.genetic)) | {name: values for name, values in baselines.items() if np.all(np.isfinite(values[held]))}
+        methods |= stacked_scores(self.targets, self.covariates, methods, structural, self.families, folds, evaluated, seed)
+        return dataclasses.replace(self, methods=tuple(methods), genetic=np.vstack(list(methods.values())))
 
     def at(self, rows: I64Array) -> _Reading:
-        return _Reading(
-            self.binary, self.targets[rows], self.covariates[rows], self.families[rows], self.linear[:, rows], self.genetic[:, rows], self.frozen[:, rows]
+        return dataclasses.replace(
+            self, targets=self.targets[rows], covariates=self.covariates[rows], families=self.families[rows], genetic=self.genetic[:, rows],
+            linear=self.linear[:, rows], frozen=self.frozen[:, rows],
         )
 
+    def of_metric(self, metric: str) -> tuple[str, ...]:
+        """The methods that have ``metric``: all have a genetic score, whose metrics begin with ``pgs_``, and the arms alone a whole model."""
+        return self.methods if metric.startswith("pgs_") else ARMS
 
-def _metrics(binary: bool, calibrated: bool) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The metrics of accuracy.tsv and of comparison.tsv; those of a disease's frozen probabilities where the run is ``calibrated``.
-    A disease's pgs_partial_r2 is a quantitative trait's, so each compares with LDpred2 (bench_real/aou_rivals.py) on one scale."""
+
+def _metrics(binary: bool, calibrated: bool) -> tuple[str, ...]:
+    """A trait's metrics; those of a disease's frozen probabilities where the run is ``calibrated``. A disease's pgs_partial_r2 is a
+    quantitative trait's, so all compare on one scale."""
     if not binary:
-        return ("r2", "pgs_partial_r2"), ("delta_pgs_partial_r2",)
-    ranked, compared = ("auc", "pgs_auc", "pgs_partial_r2"), ("delta_auc", "delta_pgs_auc")
-    if not calibrated:
-        return ranked, compared
-    return (*ranked, "log_loss", "brier", "calibration_intercept", "calibration_slope"), (*compared, "log_likelihood_gain", "brier_reduction")
+        return "r2", "pgs_partial_r2"
+    ranked = ("auc", "pgs_auc", "pgs_partial_r2")
+    return (*ranked, *LOSSES, "calibration_intercept", "calibration_slope") if calibrated else ranked
 
 
-def _held_out_metric(metric: str, fold: _Reading, arm: int) -> float:
-    """One arm's held-out ``metric`` on one fold's rows. One of the frozen calibrated logits is NaN on a fold whose calibration
-    has no maximum."""
-    targets, frozen = fold.targets, fold.frozen[arm]
-    if metric in ("log_loss", "brier", "calibration_intercept", "calibration_slope") and not np.all(np.isfinite(frozen)):
-        return float("nan")
-    if metric in ("log_loss", "brier"):
-        return float(np.mean(probability_calibration.proper_scores(targets, frozen)[metric]))
-    if metric in ("calibration_intercept", "calibration_slope"):
+def _frozen_metric(metric: str, fold: _Reading, logits: F64Array) -> Measured:
+    """One arm's ``metric`` of the frozen calibrated ``logits``, NaN on a fold whose calibration has no maximum."""
+    value = math.nan
+    if np.all(np.isfinite(logits)):
+        if metric in LOSSES:
+            return mean_of(probability_calibration.proper_scores(fold.targets, logits)[metric], fold.families)
         # Descriptive: the outcome's logistic fit on the frozen logit over the evaluated rows (intercept 0 and slope 1
         # where the frozen probabilities are calibrated there). It never changes a frozen probability or a proper score.
-        try:
-            intercept, slope = held_out_comparison.logistic_recalibration_coefficients(frozen, targets)
-        except held_out_comparison.RecalibrationSeparationError:
-            return float("nan")
-        return float(intercept if metric == "calibration_intercept" else slope)
+        with contextlib.suppress(held_out_comparison.RecalibrationSeparationError):
+            intercept, slope = held_out_comparison.logistic_recalibration_coefficients(logits, fold.targets)
+            value = float(intercept if metric == "calibration_intercept" else slope)
+    families = np.unique(fold.families)
+    return Measured(value, families, np.full(families.size, np.nan))
+
+
+def _measured(metric: str, fold: _Reading) -> list[Measured]:
+    """Each method's held-out ``metric`` on one fold's rows, in the order of ``of_metric``."""
     if metric in ("auc", "pgs_auc"):
-        return auc_components(targets, (fold.linear if metric == "auc" else fold.genetic)[arm]).auc
+        return [auc(fold.targets, scores, fold.families) for scores in (fold.linear if metric == "auc" else fold.genetic)]
     if metric == "r2":
-        return partial_r2(targets, fold.linear[arm], np.ones((targets.shape[0], 1)))
+        return partial_r2s(fold.targets, fold.linear, np.ones((fold.targets.shape[0], 1)), fold.families)
     if metric == "pgs_partial_r2":
-        return partial_r2(targets, fold.genetic[arm], fold.covariates)
-    raise ValueError(f"unknown metric {metric!r}")
+        return partial_r2s(fold.targets, fold.genetic, fold.covariates, fold.families)
+    return [_frozen_metric(metric, fold, logits) for logits in fold.frozen]
 
 
-def _paired(metric: str, fold: _Reading) -> PairedComparison:
-    """One fold's paired comparison of the arms on its held-out rows, in ARMS' order: positive favours ``with_sv``. One of the
-    frozen probabilities is NaN on a fold whose calibration has no maximum."""
-    if metric in ("log_likelihood_gain", "brier_reduction"):
-        if not np.all(np.isfinite(fold.frozen)):
-            return PairedComparison(float("nan"), float("nan"), float("nan"))
-        return probability_calibration.paired_frozen_gain(
-            fold.targets, *fold.frozen, fold.families, metric="log_loss" if metric == "log_likelihood_gain" else "brier"
-        )
-    if metric in ("delta_auc", "delta_pgs_auc"):
-        return paired_delta_auc(fold.targets, *(fold.linear if metric == "delta_auc" else fold.genetic), fold.families)
-    if metric == "delta_pgs_partial_r2":
-        return paired_delta_r2(fold.targets, *fold.genetic, fold.covariates, fold.families)
-    raise ValueError(f"unknown comparison {metric!r}")
+def _over_folds(metric: str, folds: Sequence[_Reading]) -> list[Measured]:
+    """Each method's ``metric`` over ``folds``, each fold's own model on its own fold, weighted by its rows: never one pooled correlation of
+    the folds' differently scaled predictors (``held_out_comparison``). The folds' models share training rows, and the covariance that
+    gives is left out: a biobank-scale fit never forms what it needs."""
+    counts = np.array([fold.targets.shape[0] for fold in folds], dtype=np.float64)
+    return [weighted_sum(found, counts / counts.sum()) for found in zip(*(_measured(metric, fold) for fold in folds))]
 
 
-def _primary_influence(metric: str, fold: _Reading) -> F64Array:
-    """The per-person influence of ``_paired``'s ``metric`` on one fold's rows, which its standard error is made from
-    (``held_out_comparison.clustered_standard_error``)."""
-    if metric == "log_likelihood_gain":
-        return probability_calibration.frozen_gain_influence(fold.targets, *fold.frozen, metric="log_loss")[1]
-    if metric == "delta_auc":
-        return held_out_comparison.delta_auc_influence(fold.targets, *fold.linear)[1]
-    if metric == "delta_pgs_partial_r2":
-        return held_out_comparison.delta_r2_influence(fold.targets, *fold.genetic, fold.covariates)[1]
-    raise ValueError(f"no primary influence for {metric!r}")
+def _gain(metric: str, candidate: Measured, baseline: Measured) -> Measured:
+    """How much better the ``candidate`` predicts than the ``baseline``, by the ``metric`` of each (COMPARED)."""
+    return baseline - candidate if metric in LOSSES else candidate - baseline
+
+
+def _inference(one: Measured, fold_count: int) -> str:
+    """What the interval of ``one`` holds. Folds share training rows, and the covariance that gives is not estimated."""
+    if fold_count > 1:
+        return "descriptive_cross_fit"
+    return "conditional_on_fitted_models" if np.isfinite(one.z_score) else "undefined"
 
 
 def report_inputs(config: WorkspaceConfig) -> dict[str, Any]:
@@ -205,26 +201,24 @@ def _panel_rows(run: Run, cohort: Cohort, readings: Sequence[_Reading], quaranti
     panel = run.config.panel
     assert panel is not None
     weights = dict(panel.weights)
-    tests: dict[str, PairedComparison] = {}
-    influences: list[F64Array] = []
+    tests: dict[str, Measured] = {}
     heads: list[tuple[str, str, str, str, bool]] = []
     for trait, (name, reading) in enumerate(zip(cohort.trait_names, readings)):
         rows = np.flatnonzero(np.isfinite(reading.targets) & (cohort.folds == panel.primary_fold))
         count, cases = evaluated_counts([rows], reading.targets, reading.binary)
         hidden = partition_hidden(evaluation_cells(cohort, trait, run.config.fold_count), reading.targets, reading.binary)
         counts, shown = shown_counts(count, cases, hidden.get(("fold", str(panel.primary_fold))))
-        metric = "delta_pgs_partial_r2" if not reading.binary else "log_likelihood_gain" if run.config.calibration_fraction else "delta_auc"
+        metric = "pgs_partial_r2" if not reading.binary else "log_loss" if run.config.calibration_fraction else "auc"
+        shown_metric = COMPARED[metric]
         if name in quarantined:
-            metric = "quarantined"
+            shown_metric = "quarantined"
         elif count and (cases is None or min(cases, count - cases) >= 2):
-            comparison = _paired(metric, reading.at(rows))
-            if np.isfinite(comparison.z_score) and comparison.standard_error > 0:
-                tests[name] = comparison
-                influence = np.zeros(reading.targets.shape[0])
-                influence[rows] = _primary_influence(metric, reading.at(rows))
-                influences.append(influence)
-        heads.append((name, *counts, metric, shown))
-    z = np.array([comparison.z_score for comparison in tests.values()])
+            without, with_sv = _measured(metric, reading.at(rows))
+            gain = _gain(metric, with_sv, without)
+            if np.isfinite(gain.z_score) and gain.standard_error > 0:
+                tests[name] = gain
+        heads.append((name, *counts, shown_metric, shown))
+    z = np.array([gain.z_score for gain in tests.values()])
     adjusted = dict(zip(tests, held_out_comparison.hommel_adjusted(stats.norm.sf(z))))
     table = []
     for name, *head, shown in heads:
@@ -234,14 +228,16 @@ def _panel_rows(run: Run, cohort: Cohort, readings: Sequence[_Reading], quaranti
     summary: dict[str, Any] = {"primary_fold": panel.primary_fold, "left_out": [name for name in cohort.trait_names if name not in tests]}
     weight = np.array([weights[name] for name in tests])
     if weight.sum() > 0:
-        statistic = held_out_comparison.panel_z(z, weight, held_out_comparison.influence_correlation(influences, cohort.families))
+        between = covariance(list(tests.values()))
+        spread = np.sqrt(np.diag(between))
+        statistic = held_out_comparison.panel_z(z, weight, between / np.outer(spread, spread))
         summary.update(panel_z=statistic, panel_p_one_sided=float(stats.norm.sf(statistic)), traits_in_panel=list(tests))
         table.append(PANEL.row("panel", "", "", "weighted_z", "", "", statistic, stats.norm.sf(statistic)))
     return table, summary
 
 
 def _cell_folds(held: HeldOutCell, reading: _Reading, hidden: str | None) -> dict[bool, tuple[list[_Reading], tuple[str, str]]]:
-    """The folds of a report cell that a metric is read on and the counts its row shows, by whether it is one of PROPER_SCORES. No
+    """The folds of a report cell that a metric is read on and the counts its row shows, by whether it is one of LOSSES. No
     folds where the cell is ``hidden`` or where they hold too few rows, cases or controls (``values_shown``)."""
     targets, binary = reading.targets, reading.binary
     counts, shown = shown_counts(*evaluated_counts(held.folds, targets, binary), hidden)
@@ -255,73 +251,75 @@ def _cell_folds(held: HeldOutCell, reading: _Reading, hidden: str | None) -> dic
     return read
 
 
-def _comparison_row(keys: Sequence[str], metric: str, certified: str, folds: Sequence[_Reading], counts: tuple[str, str]) -> tuple[Any, ...]:
-    """COMPARISON's row of ``metric`` over a cell's ``folds``, blank without any. The covariance that shared training rows give the
-    folds is not estimated, so several folds have no z or p."""
-    if not folds:
-        return COMPARISON.row(*keys, *counts, metric, notes=("", certified))
-    combined = fold_combined([(fold.targets.shape[0], _paired(metric, fold)) for fold in folds])
-    test, inference = ("", ""), "descriptive_cross_fit"
-    if len(folds) == 1:
-        test = (combined.z_score, 2.0 * stats.norm.sf(abs(combined.z_score)))
-        inference = "conditional_on_fitted_models" if np.isfinite(combined.z_score) else "undefined"
-    return COMPARISON.row(*keys, *counts, metric, combined.estimate, combined.standard_error, *test, notes=(inference, certified))
+def _comparison(metric: str, candidate: Measured, baseline: Measured, fold_count: int) -> tuple[tuple[Any, ...], Measured | None]:
+    """The values of a COMPARISON row by ``metric``, and the difference itself where the row holds a test: across several folds it is
+    descriptive, with no z or p."""
+    gain = _gain(metric, candidate, baseline)
+    single = fold_count == 1
+    test = (gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score))) if single else ("", "")
+    relative = relative_gain(candidate, baseline) if metric == "pgs_partial_r2" else ("", "", "")
+    values = (*with_interval(gain.estimate, gain.standard_error), *test, *relative, _inference(gain, fold_count))
+    return values, gain if single and np.isfinite(gain.z_score) and gain.standard_error > 0.0 else None
 
 
-def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certified: str) -> tuple[Rows, Rows]:
-    """One trait's rows of ACCURACY, over every report cell, and of COMPARISON, over all its held-out rows and each ancestry
-    group: a fold is one term of every cell's sum, and the halves split the measurement, not the population."""
+def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certified: str) -> tuple[Rows, Rows, list[tuple[tuple[str, ...], str, Measured]]]:
+    """One trait's rows of ACCURACY, over every report cell, and of COMPARISON, over all its held-out rows and each ancestry group (a
+    fold is one term of every cell's sum, and the halves split the measurement, not the population), and its tested differences in
+    partial r^2 as ``across_traits`` reads them."""
     name = cohort.trait_names[trait]
-    metrics, compared = _metrics(reading.binary, bool(run.config.calibration_fraction))
     cells = evaluation_cells(cohort, trait, run.config.fold_count)
     hidden = partition_hidden(cells, reading.targets, reading.binary)
-    accuracy, comparison = [], []
+    accuracy, comparison, tested = [], [], []
     for cell, level, held in cells:
         read = _cell_folds(held, reading, hidden.get((cell, level)))
-        for index, arm in enumerate(ARMS):
-            for metric in metrics:
-                folds, counts = read[metric in PROPER_SCORES]
-                value = fold_weighted([(fold.targets.shape[0], _held_out_metric(metric, fold, index)) for fold in folds])
-                accuracy.append(ACCURACY.row(name, arm, cell, level, *counts, metric, value))
-        if cell in ("all", "ancestry"):
-            comparison += [_comparison_row((name, cell, level), metric, certified, *read[metric in PROPER_SCORES]) for metric in compared]
-    return accuracy, comparison
-
-
-def _held_out_trait(run: Run, cohort: Cohort, trait: int, reading: _Reading, structural: F64Array, baselines: Mapping[str, F64Array]) -> HeldOutTrait:
-    """What ``partial_r2_tables`` reads of one trait: the genetic scores of the arms, of each baseline that scored it and of each
-    stacked one (``stacked_scores``)."""
-    evaluated = cohort.evaluated_folds(trait, run.config.fold_count)
-    methods = dict(zip(ARMS, reading.genetic))
-    methods |= {baseline: values[:, trait] for baseline, values in baselines.items() if np.isfinite(values[:, trait]).any()}
-    methods |= stacked_scores(
-        reading.targets, reading.covariates, methods, structural[:, trait], cohort.families, cohort.folds, evaluated, run.config.seed
-    )
-    return HeldOutTrait(cohort.trait_names[trait], reading.binary, reading.targets, reading.covariates, methods, evaluated)
+        for metric in _metrics(reading.binary, bool(run.config.calibration_fraction)):
+            folds, counts = read[metric in LOSSES]
+            methods = reading.of_metric(metric)
+            found = dict(zip(methods, _over_folds(metric, folds))) if folds else {}
+            for method in methods:
+                values: tuple[Any, ...] = ()
+                if method in found:
+                    one = found[method]
+                    ends = partial_r2_interval(one) if metric.endswith("r2") else with_interval(one.estimate, one.standard_error)[2:]
+                    values = (one.estimate, one.standard_error, *ends, _inference(one, len(folds)))
+                accuracy.append(ACCURACY.row(name, method, cell, level, *counts, metric, *values))
+            if metric not in COMPARED or cell not in ("all", "ancestry"):
+                continue
+            for candidate, baseline in method_pairs(methods):
+                values, gain = _comparison(metric, found[candidate], found[baseline], len(folds)) if found else ((), None)
+                comparison.append(COMPARISON.row(name, candidate, baseline, cell, level, *counts, COMPARED[metric], *values, notes=(certified,)))
+                if gain is not None and metric == "pgs_partial_r2":
+                    tested.append(((candidate, baseline, cell, level), name, gain))
+    return accuracy, comparison, tested
 
 
 def report_step(run: Run, directory: Path) -> dict[str, Any]:
-    """The tables of both arms' held-out accuracy, their paired comparison and every method's partial r^2 (``output_tables``),
-    per trait over all held-out rows, each fold, ancestry group and half. Each fold is read with its own model and weighted by
-    its rows (``_Reading``)."""
+    """The tables of every method's held-out accuracy and of their paired comparisons (``output_tables``), per trait over all held-out
+    rows, each fold, ancestry group and half, and the traits combined. Each fold is read with its own model and weighted by its rows
+    (``_Reading``)."""
     cohort = read_cohort(run)
     scores = read_scores(run)
     quarantined = run.summary("score")["quarantined"]
     uncertified = run.summary("score")["uncertified"]
     readings = [_Reading.of(cohort, scores, trait) for trait in range(len(cohort.trait_names))]
     reported = [trait for trait, name in enumerate(cohort.trait_names) if name not in quarantined]
-    rows = [_trait_rows(run, cohort, trait, readings[trait], "no" if cohort.trait_names[trait] in uncertified else "yes") for trait in reported]
     baselines, refused_baselines = baseline_scores(run, cohort)
-    held_out_tables, incomplete = partial_r2_tables(
-        [_held_out_trait(run, cohort, trait, readings[trait], scores.held_out_structural, baselines) for trait in reported],
-        cohort.families, cohort.folds, cohort.ancestry, run.config.seed, BOOTSTRAP_RESAMPLES, run.budget.host_bytes // 2,
-    )
+    accuracy, comparison, tested, incomplete = [], [], [], []
+    for trait in reported:
+        name = cohort.trait_names[trait]
+        given = {baseline: values[:, trait] for baseline, values in baselines.items() if np.isfinite(values[:, trait]).any()}
+        reading = readings[trait].beside(
+            given, scores.held_out_structural[:, trait], cohort.folds, cohort.evaluated_folds(trait, run.config.fold_count), run.config.seed
+        )
+        incomplete += [f"{name}: {baseline}" for baseline in given if baseline not in reading.methods]
+        for rows, more in zip((accuracy, comparison, tested), _trait_rows(run, cohort, trait, reading, "no" if name in uncertified else "yes")):
+            rows += more
     tables = {
-        ACCURACY.name: [row for accuracy, _comparison in rows for row in accuracy],
-        COMPARISON.name: [row for _accuracy, comparison in rows for row in comparison],
+        ACCURACY.name: accuracy,
+        COMPARISON.name: comparison,
         QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],
         UNCERTIFIED.name: [(name, "; ".join(arms)) for name, arms in uncertified.items()],
-        **held_out_tables,
+        **across_traits(tested),
     }
     panel_summary: dict[str, Any] | str = "no pre-registered panel in the run config"
     if run.config.panel is not None:
@@ -335,13 +333,10 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         "baselines": sorted(baselines),
         "baselines_refused": refused_baselines,
         "baselines_incomplete": incomplete,
-        "comparison_inference": (
-            "Standard errors are conditional on fitted models. Multi-fold comparisons are descriptive: "
-            "shared-training covariance is not estimated, so combined z and p-values are omitted."
-        ),
-        "partial_r2_inference": (
-            f"{BOOTSTRAP_RESAMPLES} family-clustered bootstrap resamples of the held-out people within each fold, every method "
-            "and trait on the same resamples; conditional on the fitted models and on each stacked score's weights, which are "
-            f"cross-fitted over {STACKING_SPLITS} parts of each fold's held-out families and never fitted on the person scored."
+        "inference": (
+            "Errors are summed within each family of the held-out people, for every method and trait on the same people. They are conditional "
+            "on the fitted models and on each stacked score's weights, which are cross-fitted over "
+            f"{STACKING_SPLITS} parts of each fold's held-out families and never fitted on the person scored. Multi-fold comparisons are "
+            "descriptive: shared-training covariance is not estimated, so combined z and p-values are omitted."
         ),
     }

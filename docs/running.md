@@ -1,0 +1,40 @@
+# Running it
+
+## Memory and disk
+
+`sv-pgs fit ... --check` reads the files, says whom the fit would learn from and how much memory it needs and finds, and stops. The fit says
+the same before it begins, and ends at once where the machine is too small. Memory doesn't grow with the number of traits: a finished one waits on
+the disk.
+
+While it runs, the fit keeps a copy of the genotypes it uses in its folder. How large it gets is in the first line that `--check` says about memory.
+
+## Stopping and going on
+
+Every command can be stopped at any time, also by a full disk or a power cut. **Run the same command again and it goes on** from what is finished:
+`import` after the last piece of a file, `fit` after the last finished trait and from the last saved state of the others. What is finished lies in a folder whose name begins with a dot and ends in `.work`, for `import` beside the store and for `fit` in the
+result's folder. It goes when the output is finished; to begin from the start, delete it.
+
+A finished output is never overwritten. Choose another name, or delete it first.
+
+## What a run says
+
+The screen shows how far the run is, with the time since it began. `log.txt` in the result's folder has everything, with times and memory. With several traits, each finished one
+is followed by how long the others will take at that pace.
+
+## Graphics cards
+
+There is nothing to choose: the commands use every NVIDIA card they find, if the package was installed with its extra `gpu`. A card
+needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. `--check` and the fit's first lines say which part runs on the cards and which on the
+processors. Part of every fit runs on the processors, also with a card. **For now that is all of it for a measured trait: only yes/no traits use the cards.** With
+several cards, each holds a part of the genotypes, and the traits are fitted one after the other. Whether a card makes a whole fit faster or cheaper has not been
+measured yet.
+
+To use only some of the cards, name them, as in `CUDA_VISIBLE_DEVICES=0`; with nothing after the `=`, the work runs on the processors. If a card can't be used, the
+log says why and what the work runs on instead; if you named it, the command ends.
+
+## What each variant does: `sv-pgs annotate STORE TABLES`
+
+Before a fit, a store can be told what each variant does to genes, conserved sequence and regulatory elements, and the fit then learns whether that goes with larger
+effects. `TABLES` is a folder with the public tables that `sv-pgs annotate --help` lists with their addresses, versions and terms, all for genome build hg38. The largest has
+9.6 GB. A store of another build is refused, because its reference bases differ. [What the columns mean](formats.md#what-each-variant-does-sv-pgs-annotate).
+`genes.tsv.gz` in the store lists the genes that each variant changes.

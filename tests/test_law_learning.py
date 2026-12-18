@@ -96,7 +96,7 @@ def test_a_measured_and_a_yes_no_trait_drawn_as_one_set_have_the_laws_that_each_
         beside[yes_no] = made.learnt(yes_no, seat=seat)
 
     side_by_side(made.source, (False, True), 2, fit)
-    assert sets and set(sets) == {2}
+    assert 2 in sets
     for yes_no, own in alone.items():
         np.testing.assert_array_equal(own.noise, beside[yes_no].noise)
         np.testing.assert_array_equal(own.means, beside[yes_no].means)
@@ -182,7 +182,13 @@ def test_two_traits_on_different_parts_of_the_genome_have_the_laws_that_each_has
         beside[name] = learnt(name, seat)
 
     alone = {name: learnt(name) for name in order}
-    monkeypatch.setattr(piece_chains, "_OneSet", lambda fits: apart.append(len({own._moving for own in fits}) > 1) or one_set(fits))
+
+    def set_of(fits: list[Any]) -> Any:
+        if len(fits) > 1:
+            apart.append(len({own._moving for own in fits}) > 1)
+        return one_set(fits)
+
+    monkeypatch.setattr(piece_chains, "_OneSet", set_of)
     side_by_side(made["quick"].source, order, 2, fit)
     assert True in apart and False in apart
     assert [alone[name].laws[0]["parts"][0] for name in ("quick", "slow")] == [(1, 8), (1, 16)]
@@ -243,13 +249,13 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
         return starts
 
     starts, others = learning(), learning()
-    own, = starts.moving._common.weighed
+    own, = set(starts.moving._by_trait)
     sampling, alone = (each.copied(len(STARTS) * CHAINS, PASSES) for each in (starts, others))
     sampling.read(np.repeat(starts.noise, CHAINS))
     made.source.kept().clear()
     alone.weighed = [None] * len(STARTS)
     alone.read(np.repeat(starts.noise, CHAINS))
-    assert own.tables is not sampling._tables and sampling._common.weighed == [own] and alone._common.weighed != [own]
+    assert own.tables is not sampling._tables and set(sampling._by_trait) == {own} and own not in alone._by_trait
     np.testing.assert_array_equal(sampling.effect, alone.effect)
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())
 

@@ -33,7 +33,7 @@ def _reference_digits(dense, count):
 
 @pytest.mark.parametrize("count", range(1, OPERAND_DIGITS + 1))
 @pytest.mark.parametrize("layout", ["c", "f", "strided", "empty"])
-def test_fused_digits_preserve_reference_bits(count, layout):
+def test_digits_split_in_one_pass_have_the_bits_of_the_plain_way(count, layout):
     rng = np.random.default_rng(71)
     values = rng.normal(size=(103, 7)) * np.exp2(np.arange(-200, 201, 200 / 3))
     values[:, 2] = 0.

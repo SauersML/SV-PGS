@@ -56,4 +56,4 @@ def test_the_ridge_is_that_of_the_other_methods():
     _, effects, _ = methods.logistic_ridge(codes, covariates, values)
     found, variance, _ = yes_no_judge.ridge(dosages, covariates, values, 1e-6, 0.05)
     print(variance, np.corrcoef(found, effects)[0, 1], found @ effects / (effects @ effects))
-    assert np.corrcoef(found, effects)[0, 1] > 0.999 and abs(found @ effects / (effects @ effects) - 1) < 0.15  # the variance is found to an eighth of its logarithm
+    assert np.corrcoef(found, effects)[0, 1] > 0.999 and abs(found @ effects / (effects @ effects) - 1) < 0.1  # each finds the variance's logarithm to 0.05

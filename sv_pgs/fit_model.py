@@ -4,7 +4,7 @@ A model is one trait on one training set (a fold's training rows, or all of a tr
 ``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same
 likelihood are fitted as one group, which reads the genotypes once for all of them (``stage2_wiring.model_groups``).
 
-``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``write_model`` is ``sv-pgs fit``."""
+``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``save_fit`` writes its model."""
 
 from __future__ import annotations
 
@@ -275,7 +275,7 @@ def fit(request: FitRequest) -> FittedModel | None:
     """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later. Each has a fit of its own; then the yes/no traits of the same
     people learn from each other (``related_traits``)."""
     row_count, model_count = request.store_columns.shape[0], request.model_count
-    store_key = store_digest(request.store.root)
+    store_key, sites = store_digest(request.store.root), sites_digest(request.store.root)
     identity = fit_identity(request, store_key)
     covariates = np.column_stack([np.ones(row_count), request.covariates])
     fitted = fit_models(
@@ -314,7 +314,7 @@ def fit(request: FitRequest) -> FittedModel | None:
         provenance=Provenance(
             code_digest=code_digest(),
             store_digest=store_key,
-            sites_digest=sites_digest(request.store.root),
+            sites_digest=sites,
             cohort_digest=cohort_digest([research_id for research_id, kept in zip(request.research_ids, trained) if kept]),
             offset_digest=identity["offset"],
             problem_digest=identity["problem"],

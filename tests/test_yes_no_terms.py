@@ -7,14 +7,14 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import host_kernels, piece_chains, visits, yes_no_terms
+from sv_pgs import exponentials, piece_chains, visits, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import PieceChains, chains_of
-from sv_pgs.piece_sweeps import Pieces, entering
+from sv_pgs.piece_chains import Model, PieceChains
+from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import SUMS, Law, Laws, laid, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
 from tests.test_piece_chains import in_one_read, read
@@ -84,10 +84,10 @@ def test_no_likelihood_rises_for_ever(carriers: tuple[int, int], ill: tuple[int,
 
 def test_heights_in_single_precision_are_those_in_double() -> None:
     far = np.linspace(-40.0, 40.0, 161, dtype=np.float32)
-    heights, lines, powers, exponents = (np.empty(far.size, dtype=kind) for kind in (np.float32, np.float32, np.float32, np.int32))
+    heights = np.empty(far.size, dtype=np.float32)
     for bend, square in ((1e-3, 1.0), (0.02, 1.0), (-0.3, 1.0), (1.0, 0.4), (-1.0, 0.002)):
         for share in (1e-6, 0.01, 0.5):
-            yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), np.float32(square), heights, lines, powers, exponents)
+            yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), np.float32(square), heights)
             exact = [3.0 * at - yes_no_terms._lost(at + 0.7, float(np.float32(bend)), float(np.float32(share)), square) for at in far.astype(np.float64)]
             # Of a nearly straight curve the difference of two terms counts, 4e6 times over at the least bend: a rounding of 1e-9 is .004 nats there.
             np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=0.02, err_msg=str((bend, share)))
@@ -114,10 +114,10 @@ def test_a_sum_over_the_points_is_the_integral(cases: int, carriers: int, chance
     peak = yes_no_terms._peak(*curve[:, 0])
     far, apart = yes_no_terms._points(abs(peak) + yes_no_terms.BEYOND, yes_no_terms._end(yes_no_terms._gain(0.0, peak, *curve[:, 0]), spread))
     line = np.concatenate([-far[:0:-1], far]).astype(np.float32)
-    heights, lines, powers, mass = (np.empty(line.size, dtype=np.float32) for _ in range(4))
+    heights, mass = np.empty(line.size, dtype=np.float32), np.empty(line.size, dtype=np.float32)
     yes_no_terms._wide_masses(far, apart, far.size - 1, np.zeros(1), np.array([spread]), np.zeros((0, 1)), np.zeros((0, 1)), mass, np.empty((0, line.size), dtype=np.float32))
     pull, bend, share, size = curve[:, 0].astype(np.float32)
-    yes_no_terms._heights(line, np.float32(0.0), pull, bend, share, size, heights, lines, powers, np.empty(line.size, dtype=np.int32))
+    yes_no_terms._heights(line, np.float32(0.0), pull, bend, share, size, heights)
     effect = np.linspace(-1.0, 1.0, 800_001) * (12.0 * np.sqrt(variance) + 15.0)
     exact = cases * effect - carriers * np.log1p(chance * np.expm1(effect)) - 0.5 * np.square(effect) / variance
     exact = np.logaddexp.reduce(exact) + np.log((effect[1] - effect[0]) / np.sqrt(2.0 * np.pi * variance))
@@ -145,10 +145,9 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
             line = own.line[own.middle[0] - half : own.middle[0] + half]
             curve, (unit, _per, peak) = own.curve[0, :, j] * np.array([less, less, 1.0, less * less]), own.units[0, :, j] / less
             for shift in (0.0, 0.4 * peak, -2.0, 3.0):
-                tight, centre, narrow, wide, lines, powers = (np.empty(max(nodes, points), dtype=np.float32) for _ in range(6))
+                tight, centre, narrow, wide, heights = (np.empty(max(nodes, points), dtype=np.float32) for _ in range(5))
                 of_narrow, of_wide, first, last, mean, spread, _steep = visits._weigh_own(
-                    line, own.mass[here], own.whole[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, lines, powers,
-                    np.empty(points, dtype=np.int32),
+                    line, own.mass[here], own.whole[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, heights,
                 )
                 far = effect * unit
                 height = curve[0] * far - _lost_at(far + shift, *curve[1:]) + yes_no_terms._lost(shift, *curve[1:])
@@ -202,22 +201,16 @@ def two_diseases(count: int) -> tuple[dict, Callable[..., PieceChains]]:
     rng, people = np.random.default_rng(4), 2_000
     alleles, covariates, everybody = rng.binomial(2, [[0.3], [0.1], [0.02]], (3, people)), np.ones((people, 1)), np.ones(people, dtype=bool)
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
-    means, scales, none = codes.mean(axis=1), codes.std(axis=1), np.zeros((3, 1))
+    means, scales = codes.mean(axis=1), codes.std(axis=1)
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 3)]}
     references = [about((rng.random(people) < share).astype(np.float64), covariates, np.zeros(people), everybody) for share in (0.3, 0.05)]
+    law = Law(np.log([[0.7, 0.3]]), np.log([[1e-5, 0.5]]), 2.0 * np.log(scales / CODES_PER_DOSAGE), rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
 
     def begun(traits: Sequence[int], source: Source) -> PieceChains:
-        parts = [chains_of(entering(
-            Pieces([np.arange(3)]), masks=np.sqrt(own.weights)[None], residuals=own.residuals(covariates, own.predictor[None]), columns=np.arange(1), factors=[own.factor], classes=np.zeros(3, dtype=np.int64),
-            log_density=np.log([[[0.7, 0.3]]]), grid=np.log([[[1e-5, 0.5]]]), log_scale=2.0 * np.log(scales / CODES_PER_DOSAGE)[:, None], squares=none, mean=none, shift=none,
-        ), count) for own in (references[trait] for trait in traits)]
-        chains = PieceChains(
-            source, np.arange(3), np.ones(3), [Adjusted.alone(covariates)] * len(traits), parts, names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]),
-            sets=range(len(traits) * count), passes=5, seed=3, numbers=1, yes_no={trait: references[trait] for trait in traits},
+        return PieceChains(
+            source, Pieces([np.arange(3)]), np.arange(3), np.ones(3), {trait: Model.yes_no(Adjusted.alone(covariates), references[trait], law) for trait in traits},
+            names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]), sets=range(len(traits) * count), passes=5, seed=3, numbers=1,
         )
-        for trait, law in chains.laws.items():
-            chains.laws[trait] = law._replace(rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
-        return chains
 
     return problem, begun
 
@@ -281,14 +274,40 @@ def _lost_at(far, bend, share, square):
     return found
 
 
+def test_a_trade_gains_what_both_orders_do() -> None:
+    """The likelihood's part in single precision, all terms at once, against one term after the other in double; the law's under one node and under all wide ones."""
+    rng, work = np.random.default_rng(11), [np.empty(yes_no_terms._TRADED, dtype=np.float32) for _ in range(3)]
+
+    def height(curves: np.ndarray, shift: np.ndarray, link: np.ndarray, far: np.ndarray) -> float:
+        orders = 0.0
+        for one, other in ((0, 1), (1, 0)):
+            for own, before in ((one, 0.0), (other, far[one])):
+                there = shift[own] + link[own] * before
+                orders += yes_no_terms._lost(there, *curves[own, 1:]) - yes_no_terms._lost(there + far[own], *curves[own, 1:])
+        return float(curves[:, 0] @ far + 0.5 * orders)
+
+    for _trade in range(300):
+        bend, share = rng.choice([-1.0, 1.0], 2) * np.exp(rng.uniform(np.log(0.02), 0.0, 2)), np.exp(rng.uniform(np.log(0.01), np.log(0.5), 2))
+        curves = np.stack([rng.normal(0.0, 3.0, 2), bend, share, rng.uniform(0.01, 1.0, 2)], axis=1)
+        shift, link, held, new = rng.normal(0.0, 4.0, 2), rng.uniform(-1.0, 1.0, 2), rng.normal(0.0, 4.0, 2), rng.normal(0.0, 4.0, 2)
+        found = yes_no_terms._traded(*curves, *shift, *link, *held, *new, *work)
+        assert abs(found - (height(curves, shift, link, new) - height(curves, shift, link, held))) < 0.01
+
+    log_weight, variance = np.log([0.5, 0.2, 0.2, 0.1]), np.array([1e-4, 0.01, 1.0, 25.0])
+    law, chances = np.stack([log_weight, variance, log_weight - 0.5 * np.log(variance)]), np.empty(4, dtype=np.float32)
+    for far in (0.0, -0.3, 7.0, 90.0):
+        each = log_weight - 0.5 * (np.log(variance) + far * far / variance)
+        np.testing.assert_allclose([yes_no_terms._law_at(far, node, law, chances) for node in (0, 1)], each[:2], rtol=1e-12)
+        np.testing.assert_allclose(yes_no_terms._law_at(far, -1, law, chances), np.logaddexp.reduce(each[variance > yes_no_terms.NARROW]), rtol=1e-6)
+    assert yes_no_terms._law_at(1.0, -1, law[:, :2], chances[:2]) == -np.inf
+
+
 def test_growths_and_logarithms_are_right_to_the_last_digits() -> None:
     values = np.concatenate([np.linspace(-80.0, 80.0, 4_001), np.geomspace(1e-12, 1.0, 400), -np.geomspace(1e-12, 1.0, 400)]).astype(np.float32)
-    found = values.copy()
-    host_kernels._growths(found, np.empty_like(found))
+    found = np.array([exponentials.growth(value) for value in values])
     np.testing.assert_allclose(found, np.expm1(values.astype(np.float64)), rtol=1e-6)
     values = np.concatenate([np.linspace(-0.5, 3.0, 4_001), np.geomspace(1e-12, 1e34, 2_000)]).astype(np.float32)
-    found = values.copy()
-    host_kernels._logarithms(found, np.empty_like(found), np.empty(found.size, dtype=np.int32))
+    found = np.array([exponentials.logarithm(value) for value in values])
     np.testing.assert_allclose(found, np.log1p(values.astype(np.float64)), rtol=5e-7, atol=1e-30)
 
 
@@ -369,17 +388,11 @@ def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: in
     group, sign, members = np.array([*range(10), 6]), np.array([1.0] * 10 + [-1.0]), 11
     deviation, chances, variances = (scales / CODES_PER_DOSAGE)[group], np.array([0.9, 0.07, 0.03]), np.array([1e-5, 0.05, 2.0])
     rates, stretches = np.array([[0.0, 1.0, 1.0], [0.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
-    pieces, reference = Pieces([np.arange(members)]), about(labels, covariates, np.zeros(labels.size), everybody)
-    none = np.zeros((members, 1))
-    part = entering(
-        pieces, masks=np.sqrt(reference.weights)[None], residuals=reference.residuals(covariates, reference.predictor[None]), columns=np.arange(2), factors=[reference.factor],
-        classes=np.zeros(members, dtype=np.int64), log_density=np.log(chances)[None, None], grid=np.log(variances)[None, None], log_scale=2.0 * np.log(deviation)[:, None], squares=none, mean=none, shift=none,
-    )
+    law = Law(np.log(chances)[None], np.log(variances)[None], 2.0 * np.log(deviation), rates=rates, stretches=stretches)
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(labels.size), everybody), law)
     chains = PieceChains(
-        Source(), group, sign, [Adjusted.alone(covariates)], [chains_of(part, count)], names=np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)]), sets=range(count), passes=passes, seed=3,
-        numbers=2, yes_no={0: reference},
+        Source(), Pieces([np.arange(members)]), group, sign, {0: model}, names=np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)]), sets=range(count), passes=passes, seed=3, numbers=2,
     )
-    chains.laws[0] = chains.laws[0]._replace(rates=rates, stretches=stretches)
     problem, states = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 10)]}, []
     for turn in range(200 + reads):
         if turn in (20, 100, 180):
@@ -422,33 +435,29 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
     protected, covariates, everybody = np.log(0.03) * alleles[0], np.ones((people, 1)), np.ones(people, dtype=bool)
     labels = (rng.random(people) < expit(protected - 2.63)).astype(np.float64)
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
-    means, scales, pieces, count = codes.mean(axis=1), codes.std(axis=1), Pieces([np.arange(2)]), 8
-    deviation, none = scales / CODES_PER_DOSAGE, np.zeros((2, 1))
+    means, scales, count = codes.mean(axis=1), codes.std(axis=1), 8
+    law = Law(np.zeros((1, 1)), np.zeros((1, 1)), 2.0 * np.log(scales / CODES_PER_DOSAGE))
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 2)]}
     first, now = (about(labels, covariates, score, everybody) for score in (np.zeros(people), protected))
 
     def begun(reference: Reference) -> PieceChains:
-        part = entering(
-            pieces, masks=np.sqrt(reference.weights)[None], residuals=reference.residuals(covariates, reference.predictor[None]), columns=np.arange(1), factors=[reference.factor],
-            classes=np.zeros(2, dtype=np.int64), log_density=np.zeros((1, 1, 1)), grid=np.zeros((1, 1, 1)), log_scale=2.0 * np.log(deviation)[:, None], squares=none, mean=none, shift=none,
-        )
-        names = np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
-        return PieceChains(Source(), np.arange(2), np.ones(2), [Adjusted.alone(covariates)], [chains_of(part, count)], names=names, sets=range(count), passes=10, seed=3, yes_no={0: reference})
+        model, names = Model.yes_no(Adjusted.alone(covariates), reference, law), np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
+        return PieceChains(Source(), Pieces([np.arange(2)]), np.arange(2), np.ones(2), {0: model}, names=names, sets=range(count), passes=10, seed=3)
 
     chains, fresh = begun(first), begun(now)
     read(chains, problem, np.ones(count))
-    old = chains._common.weighed[0].tables.table(0)
+    old = chains._by_trait[0].tables.table(0)
     assert abs(old[0, 1]) > 0.95 * old[0, 0]
     chains.write_about(0, now)
     for _turn in range(20):
         read(chains, problem, np.ones(count))
     read(fresh, problem, np.ones(count))
-    (own,), (wanted,) = chains._common.weighed, fresh._common.weighed
+    (own,), (wanted,) = chains._by_trait, fresh._by_trait
     now_there = wanted.tables.table(0)
     np.testing.assert_array_equal(own.tables.table(0), now_there)
     np.testing.assert_array_equal(own.links[0][2], wanted.links[0][2])
     assert abs(now_there[0, 1]) < 0.75 * old[0, 0]
-    assert np.max(np.abs(chains.states() / deviation)) < 10.0
+    assert np.max(np.abs(chains.states() / (scales / CODES_PER_DOSAGE))) < 10.0
 
 
 def visits_apart(states: np.ndarray) -> np.ndarray:

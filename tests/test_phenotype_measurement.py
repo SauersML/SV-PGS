@@ -3,7 +3,7 @@ the number of noise sizes, and gross errors, on simulated people."""
 from __future__ import annotations
 
 import warnings
-
+from dataclasses import replace
 
 import numba
 import numpy as np
@@ -144,13 +144,23 @@ def test_every_start_of_the_rule_ends_within_the_tolerance(residuals):
     the mass and a centre away from it."""
     arguments = 4.0, np.log([0.899, 0.05, 0.05, 1e-3]), np.append(_VARIANCES, 1e-6)
     exact = _posterior(np.array([residuals]), *arguments, 1e-10, None)
-    for step, centre, reach, near in ((1.0, 0.0, 1.0, 1e-3), (0.02, 0.0, 1.0, 1e-3), (0.3, 0.0, 1.0, 100.0), (0.3, 0.0, 1.0, 1e-6), (0.3, 2.0, 1e-3, 0.1)):
+    for step, centre, reach, near in ((1.0, 0.0, 1.0, 1e-3), (0.02, 0.0, 1.0, 1e-3), (0.3, 0.0, 1.0, 100.0), (0.1, 0.0, 50.0, 1e15), (0.3, 0.0, 1.0, 1e-6), (0.3, 2.0, 1e-3, 0.1)):
         grid = LevelGrid(*np.array([[step], [centre], [reach], [reach], [near], [1.0]]))
         posterior = _posterior(np.array([residuals]), *arguments, 1e-5, grid)
         first_error, second_error, _variance_error = _moment_errors(1.1e-5, exact.level_mean, exact.level_second_moment)
         assert abs(posterior.log_likelihood[0] - exact.log_likelihood[0]) <= 1.1e-5
         assert np.all(np.abs(posterior.level_mean - exact.level_mean) <= first_error)
         assert np.all(np.abs(posterior.level_second_moment - exact.level_second_moment) <= second_error)
+
+
+def test_how_near_a_reading_the_nodes_close_up_settles():
+    """With wide noise nearly every distance does as well as the last. It grew at every step without end, and once the noise had a narrow
+    size, a million nodes a person were too few."""
+    residuals, grid, seen = np.array([[-10.0, 3.0]]), None, []
+    for _step in range(60):
+        grid = _posterior(residuals, 4.0, np.zeros(1), np.ones(1), 1e-6, grid).grid
+        seen.append(float(grid.near[0]))
+    assert len(set(seen[-10:])) == 1
 
 
 def _integral(integrand, power: int, residuals: np.ndarray) -> tuple[float, float]:
@@ -238,6 +248,31 @@ def test_a_climb_ends_at_the_maximum_wherever_it_begins(exponent):
     reached, nearest = model.climb(begun, ()), model.climb(_begun(300, 5, 1.0)[1], ())
     assert _promised(reached) < 4.0 * FIT_TOLERANCE
     assert abs(reached.value - nearest.value) < 4.0 * FIT_TOLERANCE
+
+
+def test_a_climb_finds_its_way_back_from_a_level_without_variance():
+    """There the likelihood hardly knows u, and its prior is a slope without curvature."""
+    model, begun = _begun(300, 5)
+    far = begun.parameters.copy()
+    far[model.ratio_place] = -40.0
+    reached = model.climb(model.at(far, None), ())
+    assert abs(reached.value - model.climb(begun, ()).value) < 4.0 * FIT_TOLERANCE
+
+
+def test_a_fit_that_ends_short_of_its_maximum_says_so(monkeypatch, caplog):
+    """A climb whose every step is refused ends where it began, which is no maximum. One that reaches it says nothing."""
+    model, begun = _begun(300, 5, 3.0)
+    occasions = _begun()[0].occasions
+    fit_occasion_model(occasions)
+    assert model.climb(begun, ()).short == 0.0 and not caplog.records
+    with monkeypatch.context() as patched:
+        patched.setattr(_Model, "at", lambda *_: None)
+        ended = model.climb(begun, ())
+    assert ended.value == begun.value and ended.short > FIT_TOLERANCE
+    climb = _Model.climb
+    monkeypatch.setattr(_Model, "climb", lambda *arguments: replace(climb(*arguments), short=5.0))
+    fit_occasion_model(occasions)
+    assert "may end short of its maximum: its next step promised 5 nats" in caplog.text
 
 
 def test_a_gross_error_is_found_from_a_fit_that_knew_of_none():
