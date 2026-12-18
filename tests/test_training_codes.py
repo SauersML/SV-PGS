@@ -75,6 +75,17 @@ def test_the_genotypes_come_back_from_the_copy_beside_the_fit(store: DosageStore
         np.testing.assert_array_equal(mine, theirs)
 
 
+def test_the_size_is_judged_once(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also for a fit that was stopped before its genotypes were written. For other people it is judged anew."""
+    rows, people, unit = np.arange(1, store.n_variants), np.arange(1, store.n_samples, 2), Unit(tmp_path / "genotypes", {"of": "these"})
+    judged = shared_codes.held_bytes(store, rows, people, unit)
+    assert judged == shared_codes.held_bytes(store, rows, people) and unit.record() is None
+    monkeypatch.setattr(DosageStore, "read_codes", lambda *_arguments, **_keywords: pytest.fail("read the store again"))
+    assert shared_codes.held_bytes(store, rows, people, unit) == judged
+    with pytest.raises(pytest.fail.Exception):
+        shared_codes.held_bytes(store, rows, people, Unit(unit.place, {"of": "others"}))
+
+
 def test_a_fit_goes_on_without_a_copy(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Where the disk has no room for it, and where the fit ends before it is written. Nothing of it stays."""
     unit, stopped = Unit(tmp_path / "genotypes", {"of": "these"}), threading.Event()

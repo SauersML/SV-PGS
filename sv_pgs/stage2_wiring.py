@@ -305,7 +305,7 @@ def fit_size(
     store: DosageStore, columns: I64Array, covariates: int, sets: Counter, log_reliability: F64Array, budget: ComputeBudget, units: Path, store_key: str | None = None,
 ) -> FitSize | None:
     """``_fit_size`` of a group's fits that train on the people in the ascending store ``columns``, before anything is read but a sample of their genotypes, and nothing
-    where the group's ``units`` have them: None where no record can be fitted, and TooLittleMemory where not even the sample has room."""
+    where the group's ``units`` know their size: None where no record can be fitted, and TooLittleMemory where not even the sample has room."""
     candidates = stage0_candidates(store, columns, log_reliability)
     if not candidates.shape[0]:
         return None
