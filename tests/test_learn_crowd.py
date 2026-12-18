@@ -1,0 +1,101 @@
+"""Laws that a crowd of traits learns together (``benchmarks.averages.learn_crowd``), where the answer is known."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+
+from benchmarks.averages import learn_crowd, learn_law
+from benchmarks.averages.shared_step import SPREAD, gathered, moved, shared
+from sv_pgs.effect_law import PRIOR_SPREAD, TRAIT, posterior
+
+COLUMNS = 3
+OWN = len(TRAIT)
+SIZE = OWN + 2 * COLUMNS
+
+
+def quadratics(traits: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each trait's log evidence -1/2 x'Mx + b'x as M and b, and the middle of its prior; the first column raises both of its numbers by 1 in all traits."""
+    wide = rng.standard_normal((traits, SIZE, 40))
+    matrix = np.einsum("tik,tjk->tij", wide, wide) / 6
+    centre = np.column_stack([rng.normal(-5.0, 1.0, (traits, OWN)), np.zeros((traits, 2 * COLUMNS))])
+    truth = centre + np.column_stack([rng.normal(0.0, 1.0, (traits, OWN)), np.tile([1.0, 0.0, 0.0], (traits, 2)) + rng.normal(0.0, np.repeat(SPREAD, COLUMNS), (traits, 2 * COLUMNS))])
+    return matrix, np.einsum("tij,tj->ti", matrix, truth) + np.stack([np.linalg.cholesky(own) @ rng.standard_normal(SIZE) for own in matrix]), centre
+
+
+def test_a_crowd_of_one_whose_trait_has_no_distance_of_its_own_learns_what_the_trait_does_alone():
+    matrix, linear, centre = quadratics(1, np.random.default_rng(5))
+    numbers = centre + 0.3
+    together = shared(matrix, linear - np.einsum("tij,tj->ti", matrix, numbers), numbers, centre, 6000, 1, (1e-3, 1e-3))
+    alone = posterior(matrix[0], linear[0], centre[0], 6000, 2)
+    np.testing.assert_allclose(together.mean[0], alone.mean, atol=0.03)
+    np.testing.assert_allclose(together.matters, alone.matters, atol=0.04)
+
+
+def test_what_is_left_of_a_crowd_once_its_own_numbers_are_integrated_out_is_what_one_matrix_of_all_numbers_gives():
+    traits, wide = 5, 0.7
+    matrix, linear, centre = quadratics(traits, np.random.default_rng(6))
+    pull, near = linear - np.einsum("tij,tj->ti", matrix, centre), np.repeat(SPREAD, COLUMNS) ** -2.0
+    tied = np.concatenate([np.zeros(OWN), near])
+    _covariance, whole, left = gathered(matrix, pull, np.concatenate([PRIOR_SPREAD**-2.0, near]), tied)
+    everything, right = np.zeros((2 * COLUMNS + traits * SIZE,) * 2), np.zeros(2 * COLUMNS + traits * SIZE)
+    everything[: 2 * COLUMNS, : 2 * COLUMNS] = np.diag(np.full(2 * COLUMNS, wide**-2.0) + traits * near)
+    for trait in range(traits):
+        own = 2 * COLUMNS + trait * SIZE + np.arange(SIZE)
+        everything[np.ix_(own, own)], right[own] = matrix[trait] + np.diag(np.concatenate([PRIOR_SPREAD**-2.0, near])), pull[trait]
+        everything[np.arange(2 * COLUMNS), own[OWN:]] = everything[own[OWN:], np.arange(2 * COLUMNS)] = -near
+    np.testing.assert_allclose(np.linalg.solve(whole[OWN:, OWN:] + np.eye(2 * COLUMNS) / wide**2, left[OWN:]), np.linalg.solve(everything, right)[: 2 * COLUMNS], rtol=1e-9)
+
+
+def test_where_the_rounds_rest_each_trait_s_slope_is_what_its_distance_costs_though_the_information_is_wrong():
+    matrix, linear, centre = quadratics(5, np.random.default_rng(7))
+    ends = []
+    for wrong in (np.ones(5), np.array([0.6, 1.7, 1.0, 1.4, 0.7])):
+        numbers, late = centre, []
+        for turn in range(80):
+            slope = linear - np.einsum("tij,tj->ti", matrix, numbers)
+            found = shared(matrix * wrong[:, None, None], slope, numbers, centre, 200, turn)
+            late.append((numbers, slope[:, OWN:], found.held))
+            numbers = moved(numbers, found.mean, turn >= 40)
+        numbers, slope, held = (np.mean(values, axis=0) for values in zip(*late[40:], strict=True))
+        np.testing.assert_allclose(slope, held, atol=0.05)
+        ends.append(numbers)
+    np.testing.assert_allclose(*ends, atol=0.1)
+
+
+def test_no_number_of_a_trait_moves_by_more_than_one_and_the_others_shrink_with_it():
+    numbers = np.zeros((2, SIZE))
+    mean = np.stack([np.full(SIZE, 0.5), np.linspace(0.0, 4.0, SIZE)])
+    np.testing.assert_allclose(moved(numbers, mean, late=False), [mean[0], mean[1] / 4.0])
+    np.testing.assert_allclose(moved(numbers, mean, late=True), [mean[0] / 2.0, mean[1] / 4.0])
+
+
+def test_a_crowd_learns_from_many_weak_traits_what_none_of_them_shows_alone(tmp_path: Path):
+    rng, count, people = np.random.default_rng(8), 1500, 100_000
+    useful, noise = (rng.random(count) < 0.2 for _column in range(2))
+    columns, base = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1), np.zeros(count)
+    gram = people * 0.6 ** np.abs(np.arange(count)[:, None] - np.arange(count)).astype(np.float32)
+    products = []
+    for _trait in range(8):
+        effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-(np.log(0.03 / 0.97) + np.log(6.0) * (useful - 0.2))))) * rng.normal(0.0, 0.02, count)
+        left = rng.standard_normal(count)
+        for record in range(1, count):
+            left[record] = 0.6 * left[record - 1] + 0.8 * left[record]
+        scores = gram @ effect + np.sqrt(people) * left
+        products.append(learn_law.Products.of(gram, scores, people + 2.0 * effect @ scores - effect @ (gram @ effect), people, 1))
+    products = [replace(products[0], scores=own.scores, square=own.square) for own in products]
+    with ThreadPoolExecutor(4) as pool:
+        crowds = learn_crowd.learn(products, [range(8)], columns, base, 1, 40, 40, 3, pool)
+        alone = learn_crowd.learn(products, [[trait] for trait in range(8)], columns, base, 1, 40, 40, 3, pool)
+    for crowd in crowds:
+        assert crowd.late("matters")[0] > 0.9 > crowd.late("matters")[1]
+        assert np.abs(crowd.late("common")[[1, 3]]).max() < 0.3
+        assert crowd.unrest()[1] < 0.1
+    assert np.mean([one.late("matters")[0] for one in alone]) < 0.9
+    numbers = crowds[0].late("numbers")[0]
+    learn_crowd.written(tmp_path / "law.npz", numbers, columns, base, products[0])
+    law, (chance, middle, width, _small) = np.load(tmp_path / "law.npz"), learn_law.each(numbers, columns, base)
+    per_deviation = (law["share"] * law["variance"]).sum(axis=1) * law["scale"] / 127**2
+    np.testing.assert_allclose(per_deviation, chance * np.exp(middle + 0.5 * width**2) + (1.0 - chance) * np.exp(numbers[3]), rtol=0.02)
