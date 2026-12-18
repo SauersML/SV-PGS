@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 import numpy as np
+from scipy.optimize import lsq_linear
 from scipy.special import log_ndtr
 
 from sv_pgs.compiled import compiled
@@ -101,6 +102,12 @@ class OwnColumns:
     def __matmul__(self, numbers: np.ndarray) -> np.ndarray:
         """Record by record, so that one has the same last digits whichever others are asked for with it."""
         return self.frequency * numbers[0] + np.einsum("ij,j->i", self.others, numbers[1:])
+
+
+def farthest_of(columns: np.ndarray | OwnColumns) -> np.ndarray:
+    """How far from zero each column's values go: what one step of its number does to the record that it moves most."""
+    parts = (columns.frequency[:, None], columns.others) if isinstance(columns, OwnColumns) else (columns,)
+    return np.concatenate([np.maximum(part.max(axis=0), -part.min(axis=0)) for part in parts])
 
 
 def nodes_of(numbers: np.ndarray, columns: np.ndarray | OwnColumns, base: np.ndarray) -> Nodes:
@@ -265,11 +272,12 @@ class Update:
     that left some out for that and scaled up the rest would take its information from too few pieces, where some directions have none, and which ones it took would hang on what they said. After
     ``rounds`` of them ``found`` is the posterior."""
 
-    def __init__(self, name: str, level: float, columns: int, stretches: int, rounds: int, seed: int, acting: float = ACTING, known: np.ndarray | None = None) -> None:
-        """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``acting``: the prior's middle for the share of records that act. ``known``
+    def __init__(self, name: str, level: float, farthest: np.ndarray, stretches: int, rounds: int, seed: int, acting: float = ACTING, known: np.ndarray | None = None) -> None:
+        """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``farthest`` [columns]: ``farthest_of`` them. ``acting``: the prior's middle for the share of records that act. ``known``
         [2, numbers]: the middle and the standard deviation of each number's prior, NaN for one that isn't given. Then a column's width is learned around 0, and the acting records' log variance has
         its middle where they have all of the expected variance, at the middles of their share and width."""
-        self.numbers, self.seed = start(name, level, columns), seed
+        columns = farthest.size
+        self.numbers, self.seed, self.farthest = start(name, level, columns), seed, farthest
         # Acting records with a log-normal of width 1 and all of the expected variance: the same for every start.
         given, self.spread = (np.full(self.numbers.size, np.nan), None) if known is None else known
         share, width = acting if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
@@ -316,9 +324,19 @@ class Update:
         if self.turn >= self.rounds // 2:
             self.late.append((place, slope, fresh, error, count))
             step *= 0.5
-        self.numbers = self.numbers + step * min(1.0, 1.0 / np.abs(step).max())
+        self.numbers = self.numbers + self._held(step, whole)
         self.turn += 1
         return gain
+
+    def _held(self, step: np.ndarray, matrix: np.ndarray) -> np.ndarray:
+        """The best step towards the end of this one, by the information ``matrix`` and the prior, of those in which no number moves a record's log odds, or the log of a variance that it expects, by more
+        than 1: slopes say nothing about a law farther away. The variance of a log-normal goes with exp(width^2 / 2), so a wide one moves by the square of its width with every step in its log. Numbers that
+        make up for each other can't be shortened one by one, for what is left of such a step leads downhill; and shortened all alike they would wait for a column that nothing is known of."""
+        reach = np.concatenate([[1.0, 1.0, max(1.0, np.exp(2.0 * self.numbers[2])), 1.0], self.farthest, self.farthest])
+        root = np.linalg.cholesky(matrix + np.diag(np.concatenate([PRIOR_SPREAD, np.full(2 * self.farthest.size, WIDTHS[-1])]) ** -2.0)).T
+        with np.errstate(divide="ignore"):  # a column that is 0 everywhere moves nothing
+            most = 1.0 / reach
+        return lsq_linear(root, root @ step, bounds=(-most, most), method="bvls").x
 
     def found(self) -> dict:
         """The mean of the ``numbers`` that the rounds of the second half ran with, draws of them around it and each column's chance to matter. How far they scatter is from a quadratic averaged over these

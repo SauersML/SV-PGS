@@ -35,7 +35,7 @@ from benchmarks.averages.learn_law import SIDE_BY_SIDE, Law, Products, columns_o
 from benchmarks.averages.yes_no import YesNo
 from benchmarks.machine import processor
 from benchmarks.law_test import Trait, commit
-from sv_pgs.effect_law import Update, slopes_of
+from sv_pgs.effect_law import Update, farthest_of, slopes_of
 
 SIZES = ((10, 1), (3, 1), (1, 1), (1, 3), (1, 10), (10, 10))
 """Into how many parts the records are cut for a law of their own, and how many draws share one."""
@@ -110,7 +110,7 @@ def swept(products: list[Products], deviations: list[np.ndarray], laws: Laws, ef
     return slopes, means
 
 
-def learners_of(products: list[Products], columns: int, rounds: int, seed: int, pool: ThreadPoolExecutor) -> tuple[list[Learner], list[int]]:
+def learners_of(products: list[Products], farthest: np.ndarray, rounds: int, seed: int, pool: ThreadPoolExecutor) -> tuple[list[Learner], list[int]]:
     """The learners of all ``SIZES``, and the draw of every chain. A size with more draws together than there are is left out, and so are the draws that don't fill a group."""
     chain_draws, wanted = [], []
     for parts, together in SIZES:
@@ -122,7 +122,7 @@ def learners_of(products: list[Products], columns: int, rounds: int, seed: int, 
             wanted += [(parts, together, draws, cut, chains) for cut in cuts]
     places = sorted({(draw, cut) for _parts, _together, draws, cut, _chains in wanted for draw in draws}, key=str)
     levels = dict(zip(places, pool.map(lambda place: replace(products[place[0]], stretches=products[0].stretches[place[1].start : place[1].stop], pairs=[]).level(), places)))
-    return [Learner(*own[:5], Update("few", float(np.mean([levels[draw, own[3]] for draw in own[2]])), columns, len(own[4]) * len(own[3]), rounds, seed)) for own in wanted], chain_draws
+    return [Learner(*own[:5], Update("few", float(np.mean([levels[draw, own[3]] for draw in own[2]])), farthest, len(own[4]) * len(own[3]), rounds, seed)) for own in wanted], chain_draws
 
 
 def moved(update: Update, slopes: list[np.ndarray]) -> Update:
@@ -229,7 +229,7 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
         of_draw = [YesNo.read(given.cohort, trait, gram, 1, pool) for trait in traits]
     first, reading = of_draw[0], time.perf_counter() - start
     level_of_draw = [own.level() for own in of_draw]  # of the first read, as the learners'
-    learners, draw_of = learners_of(of_draw, columns.shape[1], given.rounds, given.seed, pool)
+    learners, draw_of = learners_of(of_draw, farthest_of(columns), given.rounds, given.seed, pool)
     print("KIND", kind, len(drawn), "draws", len(learners), "laws", len(draw_of), "chains", f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
     if given.saved:
@@ -250,7 +250,7 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
     for draw, name in enumerate(drawn):
         truth = true_law(given.cohort / "laws" / f"{name}.true.npz", traits[draw], of_draw[draw])
         laws.put([own + draw, count + own + draw], everywhere, truth, whole)
-        middle = Update("few", level_of_draw[draw], columns.shape[1], len(first.stretches), given.rounds, given.seed).centre
+        middle = Update("few", level_of_draw[draw], farthest_of(columns), len(first.stretches), given.rounds, given.seed).centre
         laws.put([own + len(drawn) + draw, count + own + len(drawn) + draw], everywhere, each(middle, columns, base), whole)
     effects, explained, total = np.zeros((2 * count, len(gram))), np.zeros((2 * count, len(first.stretches))), np.zeros((2 * count, len(gram)))
     used = max(given.laws, 1)
