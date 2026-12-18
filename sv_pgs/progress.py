@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,8 @@ _PACKAGE = Path(__file__).resolve().parent
 _FRAME = re.compile(r'^  File "(.*)", line (\S+) in (.*)$', re.MULTILINE)
 _FILE = "SV_PGS_LOG"
 """The environment variable with the log's file, which the processes that a run starts have too."""
+_ABOUT: ContextVar[str] = ContextVar("about", default="")
+"""What stands in the head of a line for what it is about."""
 _start_time: float = time.monotonic()
 _last_line: float = _start_time
 _watch: threading.Thread | None = None
@@ -105,10 +108,20 @@ def kept_in(file: Path) -> Iterator[None]:
             os.environ[_FILE] = before
 
 
+@contextmanager
+def about(name: str) -> Iterator[None]:
+    """Every line from here has ``name`` in its head meanwhile: fits side by side say the same things. A thread started inside sees it only through ``contextvars.copy_context``."""
+    before = _ABOUT.set(f" | {name}")
+    try:
+        yield
+    finally:
+        _ABOUT.reset(before)
+
+
 def tell(message: str) -> None:
     """Say something to the person who runs this, and note it in the log."""
     if _FILE in os.environ:
-        sys.stderr.write(f"[{elapsed()}] {message}\n")
+        sys.stderr.write(f"[{elapsed()}{_ABOUT.get()}] {message}\n")
         sys.stderr.flush()
     log(message)
 
@@ -118,7 +131,7 @@ def log(message: str) -> None:
     global _last_line, _watch
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     # In one write, so that lines of several threads don't run into each other.
-    line = f"[{timestamp} | {elapsed()} | {mem()}] {message}\n"
+    line = f"[{timestamp} | {elapsed()}{_ABOUT.get()} | {mem()}] {message}\n"
     if _FILE in os.environ:
         with open(os.environ[_FILE], "a", encoding="utf-8") as file:
             file.write(line)

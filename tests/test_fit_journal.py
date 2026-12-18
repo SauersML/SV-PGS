@@ -438,8 +438,11 @@ def test_a_yes_or_no_fit_that_another_type_of_processor_began_stops_with_a_messa
     assert stage2_wiring._arithmetic() == stage2_wiring._arithmetic()
 
 
-def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Three traits, of which two have room at once. The machine goes as soon as the first has ended, and the next one has room for one at a time."""
+def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Three traits, of which two have room at once. The machine goes as soon as the first has ended, and the next one has room for one at a time.
+    Every line about a trait's law names the trait."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     training = np.repeat(np.arange(store.n_samples)[:, None] < TRAINING, 3, axis=1)
     targets = trait[:, None] + np.random.default_rng(5).standard_normal(training.shape) * [0.0, 0.5, 1.0]
@@ -465,6 +468,8 @@ def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_m
     monkeypatch.setattr(stage2_wiring, "fit_from_samples", learning)
     expected = run("undisturbed", 3)
     assert len(begun) == 3
+    heads = [line.split("] ", 1)[0].split(" | ") for line in capfd.readouterr().err.splitlines() if "] learning how large effects are: " in line or "] the effects' law" in line]
+    assert {head[2] for head in heads} == {"one/fold0", "two/fold0", "three/fold0"}
     with monkeypatch.context() as patched:
         patched.setattr(Journal, "_is_time", lambda _journal: True)
         patched.setattr(stage2_wiring, "_keep", keeping_one)
