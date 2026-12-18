@@ -79,7 +79,7 @@ def test_each_yes_no_trait_takes_as_much_as_the_one_before_and_has_what_its_own_
     another = needed(5) - needed(4)
     assert needed(15) == needed(4) + 11 * another and needed(2) - needed(1) <= another
     # Measured traits of the same people share those and the tables.
-    assert another >= needed(5, False) - needed(4, False) + LAYOUTS * explained_bytes(size.records, size.covariates, size.people) + table_bytes(size.records, LAYOUTS)
+    assert another >= needed(5, False) - needed(4, False) + LAYOUTS * explained_bytes(size.records, size.covariates) + table_bytes(size.records, LAYOUTS)
     for limit in (64 * GB, 128 * GB, 256 * GB):
         fitting = learned_within(size, limit, Learning(starts=2, chains=4, columns=12, sampling=16, traits=15, own=15, yes_no=True)).traits
         assert needed(fitting) <= limit or fitting == 1

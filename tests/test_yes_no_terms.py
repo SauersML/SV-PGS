@@ -100,7 +100,7 @@ def test_chains_go_by_the_weights_that_their_tables_have() -> None:
     assert np.max(np.abs(own.weights - reference.weights)[reference.weights >= half]) <= half * (1.0 + 1e-6)
     np.testing.assert_array_equal(own.pull, reference.pull)
     assert own.in_steps(covariates) is own
-    np.testing.assert_allclose(own.predictors(model.residual[None])[0, 100:], reference.predictor[100:], atol=1e-4)
+    np.testing.assert_allclose(own.predictors(model.target[None])[0, 100:], reference.predictor[100:], atol=1e-4)
 
 
 @compiled(error_model="numpy")
