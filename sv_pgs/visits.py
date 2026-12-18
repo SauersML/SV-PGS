@@ -8,7 +8,7 @@ leaves an effect at the record that found it first. Which pair is proposed depen
 is taken by the ratio of the posterior's densities."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 from typing import NamedTuple
 
@@ -665,22 +665,23 @@ def draw(chains, products, record, signs, tables, among, loads, lanes, left, lin
             steps[k, j] = np.float64(mine[j]) - steps[k, j]
 
 
-@compiled(nogil=True)
-def _mark(table, least, partners):
-    """Sets bit i of row j of ``partners`` [members, words] where the ``table`` links the two."""
-    for j in range(table.shape[0]):
+@compiled(parallel=True, nogil=True)
+def _link(table, load, per_left, least, partners):
+    """``links``' marks: bit i of row j of ``partners`` [members, words] where the correlation of the two beside the covariates, rounded as a card keeps it, is more than ``least`` of ``_UNIT``."""
+    for j in numba.prange(table.shape[0]):
         for i in range(table.shape[0]):
-            if i != j and abs(np.int64(table[j, i])) > least:
+            along = 0.0
+            for direction in range(load.shape[1]):
+                along += load[j, direction] * load[i, direction]
+            beside = (table[j, i] * _UNIT - along) * per_left[j] * per_left[i]
+            if i != j and abs(np.rint(min(max(beside, -1.0), 1.0) / _UNIT)) > least:
                 partners[j, i // WORD] |= np.uint64(1) << np.uint64(i % WORD)
 
 
-def links(tables: Iterable[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Who may trade places in a piece, by each of its ``tables`` of correlations: the members that have a partner, one table's after the other's, where each table's begin,
-    and each member's partners [tables, members, words], bit i for member i. A row takes the same whoever is linked, so a fit knows it before it has a table; one for a longer
-    stretch than the piece would only have more words."""
-    linked, partners = list[np.ndarray](), list[np.ndarray]()
-    for table in tables:
-        partners.append(np.zeros((table.shape[0], -(-table.shape[0] // WORD)), dtype=np.uint64))
-        _mark(table, int(LINKED / _UNIT), partners[-1])
-        linked.append(np.flatnonzero(partners[-1].any(axis=1)))
-    return np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.stack(partners)
+def links(table: np.ndarray, load: np.ndarray, left: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Who may trade places in a piece, by its ``table`` of correlations without what the covariates explain of each, which follows from the members' ``load`` along them and what is ``left`` of the
+    members: those that have a partner, and each member's partners [members, words], bit i for member i. Of whom nothing is left is linked to nobody. A row takes the same whoever is linked, so a fit
+    knows it before it has a table; one for a longer stretch than the piece would only have more words."""
+    partners = np.zeros((table.shape[0], -(-table.shape[0] // WORD)), dtype=np.uint64)
+    launch(_link, table, load.astype(np.float64), np.where(left > _UNIT, 1.0 / np.sqrt(left), 0.0), int(LINKED / _UNIT), partners)
+    return np.flatnonzero(partners.any(axis=1)), partners
