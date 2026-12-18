@@ -61,6 +61,7 @@ jobs:
       - name: Answer
         env:
           TOKEN: ${{ github.token }}
+          MACHINE: ${{ inputs.machine }}
           QUESTIONS_AS: question
           PATH_OF_QUESTIONS: /home/question/venv/bin:/usr/local/bin:/usr/bin:/bin
           UV_PROJECT_ENVIRONMENT: /home/question/venv
