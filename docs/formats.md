@@ -119,14 +119,15 @@ model that found no genetic variance it can measure gets a single row. The table
 numbers don't support any yet.
 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published slope with frequency of -0.5, flatter below a frequency of about 0.6%, and from no difference between
-structural and small variants or between short and long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
+kinds of variants or between short and long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
 say so. For a measured trait, whose law of effects is learned from samples, two columns tell how much it learned about the ratio and the slopes:
 
 - `left_of_prior`: how wide the interval of the law's own number for this still is after the data, in units of its width before them.
 - `chance_it_matters`: the chance that the law needs this number at all. Before the data it is 0.5.
 
 Near 1 and 0.5 the trait said nothing about it. A small width alone is no finding: together with a small chance it says that the number stayed close to where it started. The number for the ratio is one for all
-types of SVs together, and so is that for the length. `nan` stands where the law has no such number: for the ratio of repeats, and for yes/no traits.
+types of SVs together and another for repeats, each against SNVs alone, while the ratio itself counts short indels among the small variants. That for the length is one for all SVs. `nan` stands where the
+law has no such number: for yes/no traits.
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the
 variants' own variances added up to 70% of the truth for single letters, 66% for indels and 57% for deletions. So the share of deletions comes out too low as well, by about a sixth in

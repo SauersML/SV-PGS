@@ -34,7 +34,7 @@ from benchmarks import law_test
 from benchmarks.averages.law_slopes import placed
 from benchmarks.compare_commits import said
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
-from benchmarks.simulate import CODES_PER_ALLELE
+from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, level_of, nodes_of, slopes_of
@@ -395,7 +395,8 @@ def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[LawC
     counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}
     variance = np.maximum(spread, 1e-12)
-    design = LawColumns.of(variance, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], annotations, {})
+    kinds = {name: np.isin(records["kind"], [CLASSES.index(own) for own in classes]) for name, classes in (("repeat", ("str_vntr_repeat",)), ("indel", ("deletion", "insertion")))}
+    design = LawColumns.of(variance, np.zeros(spread.size), records["kind"] >= STRUCTURAL, records["sv_length"], kinds, annotations, {})
     return design, *design.at(slice(None), variance)
 
 
