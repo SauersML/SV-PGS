@@ -354,20 +354,23 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
         expected_noise = float(np.sum((targets[training] - expected) ** 2) / (rows - 1))
         np.testing.assert_allclose(fitted.noise_variance, [expected_noise], rtol=1e-12, atol=1e-12)
     # The covariate-only model saves, loads and scores like any other: every person gets the covariate prediction.
+    covariates = np.zeros((samples, 0)) if covariate is None else covariate[:, None]
     model = fit_model.fit(
         fit_model.FitRequest(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.zeros((samples, 0)),
-            covariate_names=(), covariate_columns=np.zeros((1, 0), dtype=bool), targets=targets[:, None],
+            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariates,
+            covariate_names=("covariate",)[: covariates.shape[1]], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=targets[:, None],
             training=training[:, None], model_names=("trait/fold0",), trait_types=(TraitType.QUANTITATIVE,),
             research_ids=tuple(f"person{index}" for index in range(samples)), log_variance_offset=None,
             budget=cpu_budget(), work_dir=_made(tmp_path / "fit"), seed=2,
         )
     )
     save_model(tmp_path / "model", model)
-    prediction = predict(load_model(tmp_path / "model"), store, np.arange(samples), np.zeros((samples, 0)), cpu_budget())
-    np.testing.assert_allclose(prediction.predictive_mean[:, 0], expected, rtol=0.0, atol=1e-12)
-    # Its predictive variance is the noise's plus the intercept's own posterior variance, sigma^2 / n.
-    np.testing.assert_allclose(prediction.predictive_variance[:, 0], model.noise_variance[0] * (1.0 + 1.0 / rows), rtol=1e-12, atol=0.0)
+    prediction = predict(load_model(tmp_path / "model"), store, np.arange(samples), covariates, cpu_budget())
+    design = np.column_stack([np.ones(samples), covariates])
+    np.testing.assert_allclose(prediction.predictive_mean[:, 0], design @ expected, rtol=0.0, atol=1e-12)
+    # Its predictive variance is the noise's plus that of the covariates' own coefficients, sigma^2 / n for the constant alone.
+    own = np.einsum("ij,ji->i", design, np.linalg.solve(design[training].T @ design[training], design.T))
+    np.testing.assert_allclose(prediction.predictive_variance[:, 0], model.noise_variance[0] * (1.0 + own), rtol=1e-12, atol=0.0)
     assert expected_noise == 0.0 or abs(model.noise_variance[0] - expected_noise) <= 1e-12
 
 
