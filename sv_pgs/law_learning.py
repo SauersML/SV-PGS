@@ -196,15 +196,16 @@ class Starts:
                 into[:] = held["effect"][stood]
             return moving
 
-    def _about(self, score: np.ndarray) -> Reference:
-        return about(self.trait.labels, self.trait.gaussian.adjusted.own, score, self._counted)
+    def _about(self, score: np.ndarray, variance: float = 0.0) -> Reference:
+        return about(self.trait.labels, self.trait.gaussian.adjusted.own, score, self._counted, variance)
 
     def turn(self) -> None:
-        """The likelihood of a yes/no trait is written anew, about the mean log odds of all chains as they stand. One for all starts, so its people have one weight each and a piece one table. That of a
+        """The likelihood of a yes/no trait is written anew, about the mean log odds of all chains as they stand and their variance, a person's on average. One for all starts, so its people have one weight each and a piece one table. That of a
         measured trait is the same about any."""
         began = time.perf_counter()
         if self.trait.labels is not None:
-            reference = self._about(np.mean([self.moving.predictors(start).mean(axis=0) for start in range(self.count)], axis=0))
+            odds = self.explained()
+            reference = self._about(odds.mean(axis=0), float(odds[:, self._counted].var(axis=0, ddof=1).mean()))
             for start in range(self.count):
                 self.moving.write_about(start, reference)
         self.seconds += time.perf_counter() - began
