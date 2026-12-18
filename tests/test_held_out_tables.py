@@ -18,6 +18,7 @@ from all_of_us.held_out_comparison import Measured, summand, weighted_sum
 from all_of_us.people import Cohort
 from sv_pgs.config import TraitType
 from tests.oracles import partial_r2
+from tests.step_summaries import FLOORS, step_summary
 
 
 def _held_out_traits(generator: np.random.Generator, rows: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
@@ -65,8 +66,8 @@ def _report(
     monkeypatch.setattr(report, "read_cohort", lambda run: cohort)
     monkeypatch.setattr(report, "read_scores", lambda run: made)
     monkeypatch.setattr(report, "baseline_scores", lambda run, cohort: ({name: of_each(score) for name, score in scores.items() if name not in ARMS}, {}))
-    config = SimpleNamespace(fold_count=int(folds.max()) + 1, calibration_fraction=0.0, panel=None, seed=7, left_out_people=left_out, test_fold=lambda: 0)
-    run = SimpleNamespace(summary=lambda step: {"quarantined": {}, "uncertified": {}}, config=config)
+    config = SimpleNamespace(fold_count=int(folds.max()) + 1, fit_floors=lambda: FLOORS, calibration_fraction=0.0, panel=None, seed=7, left_out_people=left_out, test_fold=lambda: 0)
+    run = SimpleNamespace(summary=step_summary, config=config)
     summary = report.report_step(run, tmp_path)
     assert summary["not_exportable"] == {}
     return summary, {name: output_tables.read_table(tmp_path / name) for name in summary["files"]}

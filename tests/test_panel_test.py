@@ -15,6 +15,7 @@ from all_of_us.config import PanelInputs
 from all_of_us.output_tables import read_table
 from all_of_us.probability_calibration import proper_scores
 from sv_pgs.config import TraitType
+from tests.step_summaries import FLOORS, step_summary
 
 
 def test_hommel_matches_its_closed_form_and_never_falls_below_the_raw_p_value():
@@ -78,8 +79,8 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None
     monkeypatch.setattr(report, "read_scores", lambda run: scores)
     panel = PanelInputs.from_mapping({"primary_fold": primary_fold, "weights": weights}, cohort.trait_names, 3)
     run = SimpleNamespace(
-        summary=lambda step: {"quarantined": {}, "uncertified": {}}, budget=SimpleNamespace(host_bytes=1 << 28),
-        config=SimpleNamespace(fold_count=3, calibration_fraction=0.1, panel=panel, seed=7, left_out_people=None, test_fold=lambda: panel.primary_fold, baselines=lambda: tmp_path / "run" / "baselines"),
+        summary=step_summary, budget=SimpleNamespace(host_bytes=1 << 28),
+        config=SimpleNamespace(fold_count=3, fit_floors=lambda: FLOORS, calibration_fraction=0.1, panel=panel, seed=7, left_out_people=None, test_fold=lambda: panel.primary_fold, baselines=lambda: tmp_path / "run" / "baselines"),
     )
     summary = report.report_step(run, tmp_path)
     rows = read_table(tmp_path / "panel.tsv") if (tmp_path / "panel.tsv").exists() else []
