@@ -17,7 +17,6 @@ from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import Model, PieceChains, chains_bytes, explained_bytes
 from sv_pgs.piece_sweeps import PIECE, Pieces, half_bytes
 from sv_pgs.posterior_chains import _factor, rescaled
-from sv_pgs.shared_crosses import cross_bytes
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.visits import SUMS, Law
 from tests.test_piece_sweeps import Source, made
@@ -333,13 +332,13 @@ def test_a_trait_s_chains_have_the_same_bits_whether_its_tables_stay_or_are_made
     rng, samples, again = np.random.default_rng(11), 1_600, list[tuple[str, int]]()
     quarter, codes = np.arange(samples) % 4 == 0, rng.integers(-60, 61, (8, samples)).astype(np.int8)
     codes[1] = np.where(rng.random(samples) < 0.8, codes[0], codes[1])
-    outcome, everybody_s, own = 0.01 * codes[0] + rng.standard_normal(samples), cross_bytes(8, samples), half_bytes(8)
+    outcome, own = 0.01 * codes[0] + rng.standard_normal(samples), half_bytes(8)
     problems, models = in_part(codes, outcome, np.column_stack([~quarter, quarter, rng.uniform(0.2, 1.0, samples)]))
     monkeypatch.setattr(piece_chains, "timing", lambda phase, _seconds, pieces: again.append((phase, pieces)))
 
     def run(room: int, taken: bool) -> PieceChains:
-        """With room for the tables of so many traits beside everybody's products, which somebody else may have ``taken`` after the first read."""
-        broker = MemoryBroker({HOST: everybody_s + room * own})
+        """With room for the tables of so many traits, which somebody else may have ``taken`` after the first read."""
+        broker = MemoryBroker({HOST: room * own})
         monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
         chains = chains_over(problems[0], {trait: (model, 2) for trait, model in enumerate(models)}, sets=range(6), passes=2, seed=3)
         for turn in range(3):

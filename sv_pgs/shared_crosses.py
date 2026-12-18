@@ -332,11 +332,6 @@ def cross_type(people: int) -> type:
     return np.int32 if people * (MAXIMUM_CODE - SIGNED_CODE_OFFSET) ** 2 <= np.iinfo(np.int32).max else np.int64
 
 
-def cross_bytes(records: int, people: int) -> int:
-    """The bytes of the ``Crosses`` of so many ``records``."""
-    return np.dtype(cross_type(people)).itemsize * (records * (records + 1) // 2) + np.dtype(np.float64).itemsize * len(("sums", "lines", "order")) * records
-
-
 @compiled(nogil=True)
 def covariance(own, j, k):
     """n S W S' - s s' of the records j and k, which isn't the later one in ``own``: n is the count and s are the sums. Over n^2 it is their covariance among these people. Exact where a share is all or nothing."""
@@ -356,11 +351,6 @@ def _multiplied(left: _Side, right: _Side, rows: SharedRows, shares: NDArray[np.
     parts = np.empty((tasks, right.slices, left.slices * WIDE, WIDE), np.int32)
     _launch_blas(_cross, rows.packed.arrays, left, right, left is right, shares, parts, found, sums)
     return sums
-
-
-def between_bytes(records: int, others: int, people: int) -> int:
-    """The bytes of ``products_between`` for so many ``records`` and ``others``."""
-    return np.dtype(cross_type(people)).itemsize * records * others
 
 
 def products_between(rows: SharedRows, others: SharedRows, shares: NDArray[np.int32] | None = None) -> NDArray[Any]:
