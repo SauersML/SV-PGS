@@ -39,7 +39,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
 from sv_pgs.memory_broker import HOST, begin, broker_for
-from sv_pgs.sample_ids import ResearchId, SequencingId
+from sv_pgs.sample_ids import ResearchId, SampleName, SequencingId
 
 
 STORE_FORMAT = "svpgs-store-v1"
@@ -677,7 +677,7 @@ def read_identifier_columns(bytes_directory: Path, offsets_directory: Path) -> t
 
 # The ID systems of a half's sample names: imputed halves have DRAGEN names, the long-read half AoU research IDs. Equal strings
 # of the two are different people, so names are only mapped through the crosswalk (sample_crosswalk) or matched by genotype.
-SAMPLE_NAMESPACES = ("dragen_sample", "research_id")
+SAMPLE_NAMESPACES = {"dragen_sample": SequencingId, "research_id": ResearchId, "sample_name": SampleName}
 
 
 @dataclass(frozen=True, slots=True)
@@ -689,15 +689,13 @@ class HalfSamples:
 
     def __post_init__(self) -> None:
         if self.namespace not in SAMPLE_NAMESPACES:
-            raise ValueError(f"sample namespace must be one of {SAMPLE_NAMESPACES}; got {self.namespace!r}.")
+            raise ValueError(f"sample namespace must be one of {tuple(SAMPLE_NAMESPACES)}; got {self.namespace!r}.")
         if len(set(self.names)) != len(self.names) or not all(self.names):
             raise ValueError("a half lists a sample more than once or a blank sample name.")
 
-    def sample_ids(self) -> tuple[SequencingId, ...] | tuple[ResearchId, ...]:
+    def sample_ids(self) -> tuple[SequencingId, ...] | tuple[ResearchId, ...] | tuple[SampleName, ...]:
         """The names typed by their namespace, so they can never be compared across namespaces."""
-        if self.namespace == "dragen_sample":
-            return tuple(SequencingId(name) for name in self.names)
-        return tuple(ResearchId(name) for name in self.names)
+        return tuple(map(SAMPLE_NAMESPACES[self.namespace], self.names))
 
 
 def write_half_samples(root: Path, half_index: int, samples: HalfSamples) -> None:
