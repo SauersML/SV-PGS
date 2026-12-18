@@ -119,4 +119,9 @@ The scripts behind the files here have left main. All of them are at one commit,
     python -m benchmarks.repeat_length PANEL                    the row on repeats: `repeat_length.tsv` has its lines `LENGTH`
     python -m benchmarks.sv_sites real LONG_READS GNOMAD        `long_reads.tsv` and `failed_calls.tsv`, after `slim`; `dropped` makes `dropped.tsv`
 
-`benchmarks/averages/sv_in_law.py` and `benchmarks/averages/planted_svs.py` stand there too. They learn laws for yes/no traits, have no result on this page yet, and come back when those fits are repaired.
+The rows on limits come from a later one:
+
+    git checkout b4d9c4bb7a
+    python -m benchmarks.gene_limits --out limits.tsv
+
+At the first of the two, `benchmarks/averages/sv_in_law.py` and `benchmarks/averages/planted_svs.py` stand too. They learn laws for yes/no traits, have no result on this page yet, and come back when those fits are repaired.
