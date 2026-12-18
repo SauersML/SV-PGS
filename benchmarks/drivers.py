@@ -227,8 +227,8 @@ def laws_at_records() -> Iterator[list[dict[str, list]]]:
     the trait's own evidence about the numbers, -1/2 x'Mx + b'x with the ``matrix`` M and ``linear`` b, before any prior."""
     learn, seen = law_learning.learn, []
 
-    def learning(main: object, moment: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
-        found = learn(main, moment, columns, base, *arguments, **options)
+    def learning(trait: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
+        found = learn(trait, columns, base, *arguments, **options)
         own, rows = found.chains.trait.own, []
         for numbers in (law["numbers"] for law in found.laws):
             law = nodes_of(numbers, columns, base)
