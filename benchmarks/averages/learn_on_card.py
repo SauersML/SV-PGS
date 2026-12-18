@@ -80,7 +80,7 @@ def main() -> None:
         found = [law for own in every for law in own.laws]
         np.savez(given.out, traits=np.array(names), law=np.array([trait for trait, _start in laws]), start=np.array([start for _trait, start in laws]), columns=np.array(design.names),
                  noise=np.concatenate([own.noise for own in every]),
-                 **{name: np.stack([one[name] for one in found]) for name in ("numbers", "matters", "matrix", "linear", "linear_error")})
+                 **{name: np.stack([one[name] for one in found]) for name in ("numbers", "matters", "matrix", "linear", "linear_error", "by_round")})
         both = np.concatenate(held), np.concatenate([own.means for own in every])
         scores = np.stack([scores_of(cupy, problem, engine, means.reshape(-1, engine.rows.size)).reshape(len(laws), 2, -1) for means in both])
         covariates = problem.covariates[problem.test]

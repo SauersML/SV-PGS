@@ -550,7 +550,7 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
     law = SavedLaw(
         starts=np.array(["few", "many"]), columns=np.array(["frequency", "SV", "SV length"]), means=np.zeros(3), spreads=np.ones(3), level=np.zeros(1), numbers=np.zeros((2, 10)),
-        matters=np.array([[0.9, 0.5, 0.5], [0.7, 0.5, 0.5]]), factors=np.array([[[0.1, -0.2, 0.3]] * 3, [[0.2, -0.1, 0.4]] * 3]), prior=np.array([[0.0, -3.0, 3.0]] * 3),
+        matters=np.array([[0.9, 0.5, 0.5], [0.7, 0.5, 0.5]]), factors=np.array([[[0.1, -0.2, 0.3]] * 3, [[0.2, -0.1, 0.4]] * 3]), prior=np.array([[0.0, -3.0, 3.0]] * 3), by_round=np.zeros((2, 5, 10)),
     )
     model = replace(model, hyperparameters=(law, model.hyperparameters[1]))
     save_model(tmp_path / "model", model)

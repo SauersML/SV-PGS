@@ -254,6 +254,8 @@ class Update:
         middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level)], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)
         self.pieces = pieces_of(stretches)
+        self.by_round: list[np.ndarray] = []
+        """The numbers of the law that each round ran with."""
         self.last, self.stood = [np.zeros(0)] * stretches, np.zeros((stretches, self.numbers.size))
         self.taken: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
         """Of each round: where it was, its slope, its information, the slope's sampling error and how many stretches moved."""
@@ -265,6 +267,7 @@ class Update:
     def take(self, moved: Iterable[int], slopes: Iterable[np.ndarray]) -> float:
         """Sets the next numbers and gives the log evidence that the whole step there promises. The first round has to move every stretch."""
         count = 0
+        self.by_round.append(self.numbers)
         for at, own in zip(moved, slopes, strict=True):
             self.last[at], self.stood[at] = own, self.numbers
             count += 1
@@ -298,7 +301,7 @@ class Update:
         number's standard deviation, which leaves it out. ``moved``: how far the numbers' mean over the last
         quarter of the rounds is from that over the quarter before, in standard errors. ``away``: the farthest that one of the numbers' means lies from the last round's place. Beyond one step no
         round has seen the law that is handed out, and the rounds aren't at their end. ``prior`` [3, columns]: ``factors`` of the same posterior where nothing has been seen, so what an interval as wide
-        as its own says is that the trait was silent."""
+        as its own says is that the trait was silent. ``by_round`` [rounds, numbers]: the law that each round ran with."""
         whole, linear, error, near = self._near(self.taken[-1][0])
         found, unseen = (posterior(*seen, self.centre, 2000, self.seed, self.spread) for seen in ((whole, linear), (np.zeros_like(whole), np.zeros_like(linear))))
         where = np.stack([own[0] for own in self.taken[len(self.taken) // 2 :]])
@@ -306,7 +309,7 @@ class Update:
         moved = (where[half:].mean(axis=0) - where[:half].mean(axis=0)) / found.draws.std(axis=0)
         around = np.cov(found.draws.T)
         chance = np.sqrt(np.maximum(np.diag(around @ error @ around), 0.0) / np.diag(around))
-        return {"numbers": found.mean, "draws": found.draws, "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
+        return {"numbers": found.mean, "by_round": np.array(self.by_round), "draws": found.draws, "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
                 "prior": factors({"draws": unseen.draws, "matters": unseen.matters}), "near": near, "away": round(float(np.abs(found.mean - self.taken[-1][0]).max()), 2), "drops": self.drops}
 
 
@@ -314,7 +317,8 @@ class Update:
 class SavedLaw:
     """What a fit keeps of its learned law, by start. ``numbers`` [starts, numbers] are ``TRAIT`` and then what each of the ``columns``, by name, adds to the log odds of acting and to the log
     variance; ``matters`` [starts, columns] is each column's chance to matter, and ``factors`` [starts, columns, 3] what it does to the log of the expected variance per unit, with the ends of its
-    95 % interval. ``prior`` [columns, 3] is the same under the prior alone, for every start: a factor whose interval is as wide wasn't learned from the trait, and a middle other than 0 is from outside. The
+    95 % interval. ``prior`` [columns, 3] is the same under the prior alone, for every start: a factor whose interval is as wide wasn't learned from the trait, and a middle other than 0 is from outside. ``by_round`` [starts, rounds, numbers] are the
+    laws that the rounds ran with, from the start's own to the last, one step at most from each other: where the ``numbers`` come from, and where they went if the fit hasn't settled. The
     frequency's are what comes on top of the slope of ``FREQUENCY_SLOPE``. All hold for columns less these ``means`` over these ``spreads``, and for scales less this ``level`` (``annotation_design.LawColumns``)."""
 
     starts: np.ndarray
@@ -326,11 +330,13 @@ class SavedLaw:
     matters: np.ndarray
     factors: np.ndarray
     prior: np.ndarray
+    by_round: np.ndarray
 
     @classmethod
     def none(cls) -> SavedLaw:
         """Of a fit whose law was given: no start."""
-        return cls(np.zeros(0, dtype="U1"), np.zeros(0, dtype="U1"), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros((0, len(TRAIT))), np.zeros((0, 0)), np.zeros((0, 0, 0)), np.zeros((0, 0)))
+        none = np.zeros(0, dtype="U1")
+        return cls(none, none, np.zeros(0), np.zeros(0), np.zeros(0), np.zeros((0, len(TRAIT))), np.zeros((0, 0)), np.zeros((0, 0, 0)), np.zeros((0, 0)), np.zeros((0, 0, len(TRAIT))))
 
 
 def factors(found: dict) -> np.ndarray:

@@ -52,7 +52,9 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
     learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(tmp_path), trait, "--rounds", "25/2", "--truth"])
     found = [json.loads(line.split(maxsplit=3)[3]) for line in capsys.readouterr().out.splitlines() if line.startswith("LEARNED")]
     assert len(found) == 2 and all((tmp_path / f"{trait}.{name}.npz").exists() for name in ("few", "wide"))
-    for own in found:
+    for name, own in zip(("few", "wide"), found):
+        by_round = np.load(tmp_path / f"{trait}.{name}.npz")["by_round"]
+        assert len(by_round) == own["rounds"] and np.allclose(by_round[own["way"][1]["round"] + 1, :4], own["way"][1]["numbers"], atol=0.01), own
         assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
         for reached in (own, own["from the last rounds"]):
             assert abs(reached["r2"] - own["with the true law"]["r2"]) < 0.1, own

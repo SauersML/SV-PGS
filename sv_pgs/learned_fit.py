@@ -69,5 +69,5 @@ def _saved(law: LawColumns, learned: law_learning.Learned) -> SavedLaw:
     return SavedLaw(
         starts=np.array(law_learning.STARTS), columns=np.array(law.names), means=law.means, spreads=law.spreads, level=np.array([law.level]),
         numbers=np.stack([own["numbers"] for own in learned.laws]), matters=np.stack([own["matters"] for own in learned.laws]), factors=np.stack([factors(own).T for own in learned.laws]),
-        prior=learned.laws[0]["prior"].T,
+        prior=learned.laws[0]["prior"].T, by_round=np.stack([own["by_round"] for own in learned.laws]),
     )
