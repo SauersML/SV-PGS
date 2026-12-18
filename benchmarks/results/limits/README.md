@@ -128,20 +128,33 @@ files, which the forecast doesn't count and the system can take back. The foreca
 The products of a piece of 1,024 records and the steps of the piece before it are one pass over the people. Millions of instructions for one such pass, counted by the processor on one thread: real haplotypes, 100,000 people,
 16 chains, single precision, a trait that everybody has with weight 1. What is needed is calculated from the vectors that a row takes:
 
-| Part | 6bfcb723 | With the notes | Lists looked up | Needed |
-|---|---|---|---|---|
-| Rows of the runs and their parts' tables | 172 | 106 | 97 | 67 |
-| Lists of single people | 90 | 63 | 36 | 21 |
-| Covariates and weights | 29 | 15 | 15 | 5 |
-| People's columns in and out | 18 | 3 | 3 | 3 |
-| Around these | 72 | 4 | 3 |  |
-| **The whole pass** | **381** | **190** | **154** | **95** |
+| Part | 6bfcb723 | With the notes | Lists looked up | Sums in registers | Needed |
+|---|---|---|---|---|---|
+| Rows of the runs and their parts' tables | 172 | 106 | 97 | 85 | 67 |
+| Lists of single people | 90 | 63 | 36 | 36 | 21 |
+| Covariates and weights | 29 | 15 | 15 | 15 | 5 |
+| People's columns in and out | 18 | 3 | 3 | 3 | 3 |
+| Around these | 72 | 4 | 3 | 2 |  |
+| **The whole pass** | **381** | **190** | **154** | **140** | **95** |
 
 The tables of the parts were gone through for each of 48 stretches of people, though most of their entries are a record's commonest code and add nothing. Now the others are noted once a piece. On an EPYC 7763 at a load of 40, a pass took
 6.95 ms on 15 threads before and 4.63 after (medians of four runs at two places of the genome), and 67 and 40 ms on one thread. All 11 million numbers of these passes are the same to the last bit. A whole fit has not been timed with it yet.
 
 Then what an entry of a list adds was looked up in a table, where it had been worked out with two branches and a loop, and a person went to the rows of four runs at once. On the same type of processor, now at a load of
 96, a pass took 5.94 ms on 15 threads before and 3.86 after (medians of four runs), and 42 and 33 ms on one thread, again with the same numbers to the last bit.
+
+Then the entries of the tables were noted record by record, so that a record's sum stays in the registers. That changes the order of a sum and so its last digits: by at most 3.7 in 10 million of the largest product on
+these haplotypes. The product back does the same, and no kernel is told a power of the codes any more. How far sums of single precision lie from those of double, over the largest number, for 60,000 made-up people and
+1,024 records, half of whose codes are uncertain in the last two rows (largest, and root mean square):
+
+| Product back | Before | After |
+|---|---|---|
+| Certain genotypes | 7.5e-7, 7.0e-8 | 4.6e-7, 5.6e-8 |
+| Uncertain ones, records held as codes | 3.4e-6, 6.0e-7 | 5.1e-7, 1.1e-7 |
+| Uncertain ones, other records | 1.0e-6, 7.7e-8 | 4.1e-7, 6.4e-8 |
+
+In the single pass all root mean squares fell too. The largest one fell or stayed but in one case, uncertain genotypes of records not held as codes: 3.7e-7 before, 4.5e-7 after. A product back in double with 8 columns took 8.0 and 7.6 ms before and 5.3
+and 5.1 after (certain genotypes, 60,000 people, 1,024 records, 3 threads of a Xeon 8370C, two runs each in turn), one with half of the codes uncertain 34.7 and 33.8 ms before and 13.6 and 14.6 after.
 
 ## Eight traits together, 100,000 records
 
