@@ -79,17 +79,20 @@ ALL_TRAITS = "all traits"
 """The row of ACROSS_TRAITS, and of HETEROGENEITY, that takes the traits together."""
 ACROSS_TRAITS = Table(
     "across_traits.tsv",
-    f"candidate baseline cell level trait relative_gain relative_ci_low relative_ci_high {_INTERVAL} z p_value baseline_r2 share_of_sum",
+    f"candidate baseline cell level trait people fold relative_gain relative_ci_low relative_ci_high {_INTERVAL} z p_value baseline_r2 share_of_sum",
     notes="counted led_by",
 )
-"""How much better the ``candidate`` predicts than the ``baseline`` over all traits whose single test fold tests their difference, then in each of
-them. The main number is the first row's ``relative_gain``: the candidate's partial r^2 summed over the traits, over the baseline's, less 1, each
-trait weighted by the precision that its number of people and share of cases give it (``held_out.Tested``). It counts only traits whose fits
-all converged: ``counted`` says how many of how many in the first row, and yes or no in a trait's (UNCERTIFIED says why). ``estimate`` is the
-gain in r^2 itself, in the first row the plain mean of the same traits' gains. No r^2 here is the ``pgs_partial_r2`` of ACCURACY, the plain
-square: each is less its excess on average, and a yes/no trait's is on the scale of its liability at the share of cases among these people
-(``held_out_comparison.summand``). One without signal is 0 on average, so it is often below 0 and stays so: cut there, the excess would come back.
-``share_of_sum`` is a trait's part of the main number's weighted sum, below 0 with its r^2, and ``led_by`` names those that have more than half of it."""
+"""How much better the ``candidate`` predicts than the ``baseline`` over all traits, then in each of them, on the test ``fold`` alone
+(``WorkspaceConfig.test_fold``). The main number is the first row's ``relative_gain``: the candidate's partial r^2 summed over the traits, over the
+baseline's, less 1, each trait weighted by the precision that its number of people and share of cases give it (``across_traits.Tested``). Its ``people``
+are "main", all but the config's ``left_out_people``; the second row is the same for everybody and not the main number. A trait's row is for the main
+people where there are any. ``counted`` says how many traits of how many a number for all takes and why it leaves the others out: a fit that didn't
+converge (UNCERTIFIED), scores that can't be used (QUARANTINED), an arm that found no genetic signal, where the two arms are compared, or too few
+people. ``estimate`` is the gain in r^2 itself, in a row for all traits the plain mean of the same traits' gains. No r^2 here is the
+``pgs_partial_r2`` of ACCURACY, the plain square: each is less its excess on average, and a yes/no trait's is on the scale of its liability at the share
+of cases among the cell's people (``held_out_comparison.summand``). One without signal is 0 on average, so it is often below 0 and stays so: cut there,
+the excess would come back. ``share_of_sum`` is a trait's part of the main number's weighted sum, below 0 with its r^2, and ``led_by`` names those that
+have more than half of it."""
 TRAIT_COVARIANCE = Table("trait_covariance.tsv", "candidate baseline cell level trait other_trait covariance")
 """The covariance of every two traits' gains in ACROSS_TRAITS, for a mean over the traits of several runs."""
 HETEROGENEITY = Table("heterogeneity.tsv", "trait candidate baseline cell levels estimates q degrees p_value")

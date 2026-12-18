@@ -42,6 +42,7 @@ from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
+from sv_pgs.lanes import LANES
 from sv_pgs.visits import SUMS, Law as EffectLaw, Laws, all_measured, draw, laid, links
 
 NEAR_COPY = 0.9
@@ -128,6 +129,8 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
     effect, rng = np.tile(start.astype(np.float32), (chains, 1)), np.random.default_rng([seed, 3])
     single, signs, shared = np.ascontiguousarray(effect.T), np.ones(start.size), laid([EffectLaw(law.log_density, law.grid, law.log_scale)])
     owner, size, noise = np.zeros(chains, dtype=np.int64), np.zeros(chains), np.full(chains, law.noise)
+    # A measured trait's chains are drawn one by one: each is a task of its own, whose other lanes are empty.
+    tasks = np.pad(np.arange(chains)[:, None], ((0, 0), (0, LANES - 1)), constant_values=-1)
     for turn in range(reads):
         means, drawing = np.empty(effect.shape), 0.0
         for first, stop, table, linked in boards[turn % len(boards)]:
@@ -138,9 +141,9 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             own_law = Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
             began = time.perf_counter()
             launch(
-                draw, np.arange(chains), products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
+                draw, tasks, products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
                 np.ones((1, stop - first)), *linked,
-                own_law, all_measured(1, stop - first), owner, np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), own, steps, sums,
+                own_law, all_measured(1, stop - first), owner, np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), np.ones(chains, dtype=np.float32), own, steps, sums,
             )
             drawing += time.perf_counter() - began
             effect[:, here], single[here], means[:, here] = own, own.T, sums[:, SUMS.index("mean")] / inner

@@ -40,9 +40,9 @@ from sv_pgs.progress import GB, log, timing
 from sv_pgs.saved_values import Laid, Memory, decode, encode, laid, read
 from sv_pgs.shared_arrays import shared
 
-EVERY = 420.0
-"""The seconds from one save of a fit to the next. A stop shall cost a quarter of an hour at most, and to these seven minutes come the writing, the minute after which a folder is sent to its mirror, and
-the way there."""
+EVERY = 300.0
+"""The seconds from one save of a fit to the next. A machine that goes without notice shall cost ten minutes at most, and to these five come the writing, the minute after which a folder is sent to its
+mirror, and the way there."""
 
 SHARE = 0.01
 """The most of a fit's time in which it may wait for its saves."""
@@ -304,7 +304,8 @@ class Journal(_Course):
                 self._written, self._saves = set(record["values"]["held"]), int(place.name.removeprefix("course"))
                 self._running = -self._saves in self._written
                 break
-            # The machine was taken away while this one was sent to the mirror, and the one before is whole there.
+            # The machine was taken away while this one was sent to the mirror, and the one before is whole there; or it is of another fit.
+            log(f"fit journal: {self._folder.name} does not go on from {place.name}: {self._unit(place.name).changed() if record is None else 'a value that it names is not there'}")
             discard(place)
         else:
             empty(self._folder)

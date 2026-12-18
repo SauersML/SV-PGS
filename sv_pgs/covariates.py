@@ -2,6 +2,7 @@
 model's own where several are fitted side by side."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, NamedTuple
@@ -93,9 +94,11 @@ class Adjusted:
         return cls(covariates, np.arange(covariates.shape[1]), covariates)
 
 
-def shared_covariates(covariates: F64Array, chosen: BoolArray, training: BoolArray) -> tuple[tuple[Adjusted, F64Array], ...]:
+def shared_covariates(
+    covariates: F64Array, chosen: BoolArray, training: BoolArray, basis_of: Callable[[F64Array], CovariateBasis] = covariate_basis,
+) -> tuple[tuple[Adjusted, F64Array], ...]:
     """Each model's covariates, the columns of ``covariates`` [people, k] that its row of ``chosen`` [models, k] names, the intercept first, for the people who
-    count for it in ``training`` [people, models]: in the basis that these people give (``covariate_basis``), 0 for everybody else, and with that
+    count for it in ``training`` [people, models]: in the basis that these people give (``basis_of``), 0 for everybody else, and with that
     basis' coefficients. Nobody else has a part in it, so they have the same bits whichever models stand beside it."""
     values, everybody = list[F64Array](), dict[bytes, F64Array]()
     bases: dict[tuple[bytes, bytes], tuple[I64Array, F64Array]] = {}
@@ -106,7 +109,7 @@ def shared_covariates(covariates: F64Array, chosen: BoolArray, training: BoolArr
         if key in bases:
             continue
         people = own if own.any() else ~own  # a model without people has no fit, whatever its basis
-        basis, first = covariate_basis(covariates[people][:, row]), sum(columns.shape[1] for columns in values)
+        basis, first = basis_of(covariates[people][:, row]), sum(columns.shape[1] for columns in values)
         values.append(np.zeros((covariates.shape[0], basis.columns.shape[1])))
         values[-1][people] = basis.columns
         bases[key] = np.arange(first, first + basis.columns.shape[1]), basis.coefficients

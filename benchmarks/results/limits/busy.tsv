@@ -1,0 +1,17 @@
+records	trait	commit	processor	load	step	seconds	busy	instructions	per_cycle
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Reading and packing the genotypes	39.2	8.3	2402	2.06
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Digest of the store	11.8	1.1	37	1.15
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Sums with covariates and trait, and the screening before the fit	14.3	8.5	565	1.73
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Learning: draws	27.8	7.7	1865	2.36
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Learning: way back X'r	11.0	13.7	820	2.15
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Learning: forward X d	4.0	11.0	484	3.36
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Learning: residuals	4.7	10.5	579	3.39
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Learning: tables of the records' products	20.6	13.3	1802	1.82
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Learning: correlations with the steps	2.2	5.9	113	2.57
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Learning: between the loops	27.3	1.0		
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Sampling: draws	148.7	10.4	13361	2.34
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Sampling: way back X'r	24.6	14.0	1270	1.46
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Sampling: forward X d	17.4	12.3	2024	2.75
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Sampling: residuals	24.7	8.8	1268	1.64
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Sampling: correlations with the steps	4.0	5.7	232	3.05
+1000000	measured	2d45d552	EPYC 9534	43 to 76	Sampling: between the loops	51.3	1.0		
