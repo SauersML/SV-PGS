@@ -472,8 +472,9 @@ def free_bytes(folder: Path) -> int:
     return shutil.disk_usage(_nearest(folder)).free
 
 
-def on_memory(folder: Path, mounts: Path = Path("/proc/self/mountinfo")) -> bool:
+def on_memory(folder: Path) -> bool:
     """Whether the files of ``folder``, which needn't be there yet, lie in memory and on no disk (Linux's tmpfs and ramfs)."""
+    mounts = Path("/proc/self/mountinfo")
     if not mounts.exists():
         return False
     device = os.stat(_nearest(folder)).st_dev
@@ -795,12 +796,11 @@ class SharedCodes:
         if (whole := lines[lines >= 0]).size:
             yield self._plain, whole[0] * self.people, (whole[-1] + 1) * self.people
 
-    def signed(self, records: NDArray[np.int64], out: NDArray[np.int8] | None = None) -> NDArray[np.int8]:
-        """The codes less SIGNED_CODE_OFFSET of ``records``, a row each, in a new array or in the first columns of ``out``."""
-        if out is None:
-            out = np.empty((records.shape[0], self.people), dtype=np.int8)
-        if out.shape[0] != records.shape[0] or out.shape[1] < self.people or np.any((records < 0) | (records >= self.records)):
-            raise ValueError(f"{out.shape} has no row of {self.people} people for each of {records.shape[0]} records")
+    def signed(self, records: NDArray[np.int64]) -> NDArray[np.int8]:
+        """The codes less SIGNED_CODE_OFFSET of ``records``, a row each."""
+        if np.any((records < 0) | (records >= self.records)):
+            raise ValueError(f"the records are 0 to {self.records - 1}")
+        out = np.empty((records.shape[0], self.people), dtype=np.int8)
         launch(_signed, self.arrays, records, self.people, out)
         return out
 
