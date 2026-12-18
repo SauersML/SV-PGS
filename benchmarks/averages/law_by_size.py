@@ -3,7 +3,7 @@
     python -m benchmarks.law_test cohort SOURCE COHORT --kinds sparse dense --draws 10 20
     python -m benchmarks.law_test products COHORT
     python -m benchmarks.averages.law_by_size COHORT OUT.tsv KIND... [--minutes M]
-    python -m benchmarks.averages.law_by_size COHORT ONE.tsv KIND --one-law OUT.KIND.npz    the same laws again, each as its posterior's mean and not as draws from it
+    python -m benchmarks.averages.law_by_size COHORT DRAWN.tsv KIND --saved OUT.KIND.npz --laws 6    the same laws again, not each at its posterior's mean but as draws from it
 
 All draws of a kind that the cohort has are sampled under laws learned from a tenth of the records, a third, all, and from the records of 3 and of 10 draws together, which say as much about a law as one trait
 that is so many times as long. A part's law is used in its own part alone, beside the laws of the other parts. So every size is judged by the same whole trait: r2 of the effects' posterior means with the
@@ -36,6 +36,8 @@ from sv_pgs.effect_law import Update, slopes_of
 
 SIZES = ((10, 1), (3, 1), (1, 1), (1, 3), (1, 10), (10, 10))
 """Into how many parts the records are cut for a law of their own, and how many draws share one."""
+DRAWN = 12
+"""Laws from each posterior that are saved."""
 BLOCK = 250
 """Records whose products with all effects one processor calculates at a time."""
 COLUMNS = ("kind", "draw", "cases", "people", "learned_from", "parts", "together", "r2", "true_r2", "lost", "true_lost", "first_chain", "second_chain", "numbers", "seconds", "peak_gb", "cores", "processor", "commit", "laws")
@@ -100,7 +102,8 @@ def swept(products: list[Products], deviations: list[np.ndarray], laws: Laws, ef
 
         blocks = dict(zip(group, pool.map(lambda at: np.ascontiguousarray(gram[stretches[at][0] : stretches[at][-1] + 1, stretches[at][0] : stretches[at][-1] + 1]), group)))
         list(pool.map(reached, [stretches[at][first : first + BLOCK] for at in group for first in range(0, len(stretches[at]), BLOCK)]))
-        list(pool.map(one, product(range(len(products)), group)))
+        # All chains of a stretch one after the other: they share its products, which fit into a processor's cache; those of all stretches don't, and then every chain waits for the memory.
+        list(pool.map(one, ((chain, at) for at in group for chain in range(len(products)))))
     return slopes, means
 
 
@@ -132,8 +135,8 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=60)
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--last", type=int, default=120, help="rounds of ten sweeps for the means, for each of two chains")
-    parser.add_argument("--laws", type=int, default=6, help="drawn from each law's posterior, for each of the two chains")
-    parser.add_argument("--one-law", type=Path, metavar="OUT.KIND.npz", help="learn nothing: the means under the one law at each saved posterior's mean, in place of drawn ones")
+    parser.add_argument("--laws", type=int, default=0, choices=range(DRAWN // 2 + 1), help="drawn from each law's posterior, for each of the two chains; 0: the one law at the posterior's mean")
+    parser.add_argument("--saved", type=Path, metavar="OUT.KIND.npz", help="learn nothing: the laws that an earlier run saved")
     parser.add_argument("--seed", type=int, default=11)
     parser.add_argument("--minutes", type=float, default=np.inf, help="stop after three rounds of a kind if it would end later than so many minutes after the start")
     given = parser.parse_args()
@@ -144,8 +147,8 @@ def main() -> None:
         design, columns, base = columns_of(records, spread_of(gram, int(training.sum())))
         held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
         print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
-        if given.one_law and len(given.kinds) > 1:
-            parser.error("--one-law holds the laws of one kind")
+        if given.saved and len(given.kinds) > 1:
+            parser.error("--saved holds the laws of one kind")
         for kind in given.kinds:
             one_kind(given, kind, sorted((name for name in listed if name.rpartition("_")[0] == kind), key=lambda name: int(name.rpartition("_")[2])), gram, scores, design.names, columns, base, held, others, pool, began)
 
@@ -185,7 +188,8 @@ def learned(given: argparse.Namespace, kind: str, learners: list[Learner], produ
     found = list(others.map(Update.found, [learner.update for learner in learners]))
     given.out.parent.mkdir(parents=True, exist_ok=True)
     np.savez(given.out.with_name(f"{given.out.stem}.{kind}.npz"), names=names, size=sizes_of(learners),
-             away=np.array([law["away"] for law in found]), numbers=np.stack([law["numbers"] for law in found]), error=np.stack([law["draws"].std(axis=0) for law in found]))
+             away=np.array([law["away"] for law in found]), numbers=np.stack([law["numbers"] for law in found]), error=np.stack([law["draws"].std(axis=0) for law in found]),
+             draws=np.stack([law["draws"][np.linspace(0, len(law["draws"]) - 1, DRAWN).astype(int)] for law in found]))
     print("LEARNED", kind, "laws further than one step from the last round", sum(law["away"] > 1.0 for law in found), "of", len(found), f"[{time.perf_counter() - began:.0f} s]", flush=True)
     return found
 
@@ -203,11 +207,11 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
     learners, draw_of = learners_of(of_draw, columns.shape[1], given.rounds, given.seed, pool)
     print("KIND", kind, len(drawn), "draws", len(learners), "laws", len(draw_of), "chains", f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
-    if given.one_law:
-        saved = np.load(given.one_law)
+    if given.saved:
+        saved = np.load(given.saved)
         if not np.array_equal(saved["size"], sizes_of(learners)):
-            raise ValueError(f"{given.one_law} holds the laws of other draws or sizes")
-        found = [{"numbers": numbers, "draws": numbers[None]} for numbers in saved["numbers"]]
+            raise ValueError(f"{given.saved} holds the laws of other draws or sizes")
+        found = [{"numbers": numbers, "draws": draws} for numbers, draws in zip(saved["numbers"], saved["draws"], strict=True)]
     else:
         found = learned(given, kind, learners, [of_draw[draw] for draw in draw_of], [deviation_of[draw] for draw in draw_of], names, columns, base, others, pool, began)
 
@@ -222,17 +226,19 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
         middle = Update("few", of_draw[draw].level(), columns.shape[1], len(first.stretches), given.rounds, given.seed).centre
         laws.put([own + len(drawn) + draw, count + own + len(drawn) + draw], everywhere, each(middle, columns, base), whole)
     effects, explained, total = np.zeros((2 * count, len(gram))), np.zeros((2 * count, len(first.stretches))), np.zeros((2 * count, len(gram)))
-    each_law = given.last // given.laws
-    for turn in range(each_law * given.laws):
+    used = max(given.laws, 1)
+    each_law = given.last // used
+    for turn in range(each_law * used):
         if turn % each_law == 0:
             for learner, law in zip(learners, found):
-                rows, chosen = rows_of(first, learner.stretches), law["draws"][np.linspace(0, len(law["draws"]) - 1, 2 * given.laws).astype(int)]
+                rows = rows_of(first, learner.stretches)
+                chosen = law["draws"][np.linspace(0, len(law["draws"]) - 1, 2 * given.laws).astype(int)] if given.laws else [law["numbers"]] * 2
                 for copy in (0, 1):
                     laws.put([copy * count + chain for chain in learner.chains], learner.stretches, each(chosen[2 * (turn // each_law) + copy], columns[rows], base[rows]), rows)
         _slopes, means = swept(products, deviations, laws, effects, explained, 0, 10, 200_000_000 * (given.seed + 1) + 1_000_000 * turn, pool)
         if turn % each_law >= each_law // 5:
             total += means
-    total /= given.laws * (each_law - each_law // 5)
+    total /= used * (each_law - each_law // 5)
     print("MEANS", kind, f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
     judged = []
@@ -253,7 +259,7 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
             (true_r2, true_lost), numbers = judged[own + draw][0], [law["numbers"][:4].round(2).tolist() for learner, law in zip(learners, found) if chain in learner.chains]
             learned_from = {"true": "", "nothing": 0}[together] if parts == "" else round(len(gram) * together / parts)
             table.writerow([kind, drawn[draw].rpartition("_")[2], traits[draw].cases or "", people, learned_from, parts, together, round(r2, 6), round(true_r2, 6), round(lost, 7), round(true_lost, 7),
-                            *(round(one[0], 6) for one in alone), json.dumps(numbers if len(numbers) == 1 else []), lasted, peak, len(os.sched_getaffinity(0)), processor(), commit(), 1 if given.one_law else 2 * given.laws])
+                            *(round(one[0], 6) for one in alone), json.dumps(numbers if len(numbers) == 1 else []), lasted, peak, len(os.sched_getaffinity(0)), processor(), commit(), 2 * given.laws or 1])
     for parts, together in [*SIZES, ("", "nothing")]:
         gaps = np.array([judged[chain][0][0] - judged[own + order[chain]][0][0] for one, other, chain in asked if (one, other) == (parts, together)])
         noise = np.array([judged[chain][1][0] - judged[chain][2][0] for one, other, chain in asked if (one, other) == (parts, together)])
@@ -265,7 +271,7 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
                   "by draw", np.round(gaps, 4).tolist(), "chains apart", round(float(np.sqrt(np.mean(np.square(noise)))), 5), flush=True)
     print("TRUTH", kind, "r2", [round(judged[own + draw][0][0], 4) for draw in range(len(drawn))], f"most memory {peak} GB [{time.perf_counter() - began:.0f} s]", flush=True)
     for learner, law in zip(learners, found):
-        if learner.parts == 1 and not given.one_law:
+        if learner.parts == 1 and not given.saved:
             print("LAW", kind, "together", learner.together, "from draw", learner.draws[0], json.dumps(told(law, names)), flush=True)
 
 
