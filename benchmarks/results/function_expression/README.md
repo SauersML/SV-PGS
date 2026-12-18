@@ -76,3 +76,7 @@ found no other feature than exons and nearness enriched among the SVs that move 
 
 Expression in one kind of cell isn't a trait. An SV that acts only in the brain looks harmless here. And effects on expression say nothing about effects that
 go through a changed protein.
+
+## Run it again
+
+[`run.toml`](run.toml) has the commands. The script is no longer on main but at `4416905699a0`.
