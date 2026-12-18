@@ -255,22 +255,22 @@ def called_in_some(called: float = 0.23, tagged: float = 0.75) -> dict[str, Gain
     return found
 
 
-def called_twice(part: str) -> dict[str, Gain]:
-    """This part of what the SVs from short reads are worth, all types and frequencies (``called_twice.tsv``)."""
-    row = next(row for row in rows_of("called_twice.tsv") if (row["way"], row["type"], row["frequency"]) == ("OTHER in OWN", "all", "all"))
-    untold = 1.0 - float(row["told"])
-    share, error = (float(row["told"]), 0.0) if part == "told" else (untold * float(row["back"]), untold * float(row["back se"]))
+def of_all_svs(share: float, error: float) -> dict[str, Gain]:
+    """This share of what all SVs bring."""
     return {kind: (SHARE * OF_SVS * REACHED[kind] * share, SHARE * OF_SVS * REACHED[kind] * error) for kind in KINDS}
 
 
 def found_near() -> dict[str, Gain]:
-    """What a near record in the files of people who were called in another way tells of a model's SV beyond the small variants beside it."""
-    return called_twice("back")
+    """What a near record in the files of people who were called in another way tells of a model's SV beyond the small variants beside it (SVs from short reads, ``called_twice.tsv``)."""
+    row = next(row for row in rows_of("called_twice.tsv") if (row["way"], row["type"], row["frequency"]) == ("OTHER in OWN", "all", "all"))
+    untold = 1.0 - float(row["told"])
+    return of_all_svs(untold * float(row["back"]), untold * float(row["back se"]))
 
 
 def without_svs() -> dict[str, Gain]:
-    """Small variants would carry this much of the SVs' part in a model that was fitted without SVs. One that was fitted with them has it in the SVs, and a file without SVs loses it."""
-    return called_twice("told")
+    """Small variants would carry this much of the SVs' part in a model that was fitted without SVs (``neighbours_told.tsv``). One that was fitted with them has it in the SVs, and a file without SVs loses it."""
+    row = next(row for row in rows_of("neighbours_told.tsv") if row["frequency"] == "all")
+    return of_all_svs(float(row["better"]), float(row["better se"]))
 
 
 def one_person_s_doubt() -> dict[str, Gain]:

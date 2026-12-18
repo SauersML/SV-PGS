@@ -187,6 +187,28 @@ def test_a_few_unclear_people_get_the_likelier_number_of_copies(tmp_path: Path, 
         _import(_vcf(tmp_path / "more.vcf", sites, "GT", shown, people), "more")
 
 
+def test_three_unclear_people_of_150_go_through(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Three are more than one in a hundred, but the import stops for wrong answers and not for unclear people. With three or four calls each, all three are answered
+    rightly. A man without any call gets two copies: that is wrong, and one wrong answer in 150."""
+    sites, people = _sites(), [f"Q{person}" for person in range(150)]
+    man = np.arange(len(people)) % 2 == 0
+    single = outside_the_ends(np.array([site[0] for site in sites]), "GRCh38")
+    haplotypes = np.random.default_rng(8).random((2, len(sites), len(people))) < 0.5
+    counts = np.where(single[:, None] & man, 2 * haplotypes[0], haplotypes[0].astype(int) + haplotypes[1])
+    shown, first = np.array(["0/0", "0/1", "1/1"])[counts], int(np.flatnonzero(single)[0])
+    shown[:, :3] = "./."
+    shown[first : first + 3, 0] = shown[first : first + 3, 2] = "1/1"
+    shown[first : first + 4, 1] = "0/1", "1/1", "0/1", "0/1"
+    right = [str(1 if one else 2) for one in man]
+    _codes, _store, x_copies = _import(_vcf(tmp_path / "calls.vcf", sites, "GT", shown, people), "calls")
+    assert x_copies == right
+    assert "3 of them have too few calls there to be sure" in capsys.readouterr().err
+    shown[:, 2] = "./."
+    _codes, _store, x_copies = _import(_vcf(tmp_path / "none.vcf", sites, "GT", shown, people), "none")
+    assert x_copies == [*right[:2], "2", *right[3:]]
+    assert "3 of them have too few calls there to be sure" in capsys.readouterr().err
+
+
 def test_a_covariate_that_tells_men_from_women_is_enough() -> None:
     copies = np.where(MAN, 1.0, 2.0)
     age = np.random.default_rng(6).normal(size=copies.size)

@@ -210,7 +210,7 @@ def main() -> None:
                     row("read", number + 1, read(sampler))
                 began, targets = time.perf_counter(), state.residuals[cupy.arange(0, columns, given.chains)]
                 sampler.measured(targets)
-                sampler.resize(np.full(columns, 1.01), np.ones(columns, dtype=bool), targets)
+                sampler.resize(np.full(columns, 1.01), sampler.held()["residuals"])
                 stream.synchronize()
                 row("size and noise", 1, time.perf_counter() - began)
                 if share.count == 1:
