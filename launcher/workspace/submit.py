@@ -234,18 +234,26 @@ def named_in(config: dict) -> list:
     return [entry if isinstance(entry, str) else entry["name"] for key in ("diseases", "traits") for entry in config.get(key, ())]
 
 
-MADE = ("run_directory", "marker_directory", "baseline_directory")
-"""The paths of a run config that its jobs write, or that may be empty."""
+NOT_NEEDED = ("run_directory", "marker_directory", "baseline_directory", "left_out_people")
+"""The paths of a run config that its jobs write themselves, or do without where nothing is there."""
+READ_FROM = {
+    **dict.fromkeys(("strata_directory", "bubble_split", "genetic_map", "tandem_repeats", "gene_annotation"), "store"),
+    "direct_sv": "direct_sv", "fit_variant_sites": "fit", "locus_panel": "effects",
+}
+"""The first step that reads the files of a key of the run config, for the keys that the first of all doesn't read. A job that ends before that step needs none of them."""
 STRATA = ("{chromosome}.strata.tsv.gz", "{chromosome}.json", "_done/{chromosome}.json")
 """What the run config's strata_directory holds for each chromosome (all_of_us/sites.py)."""
 
 
-def input_files(config: dict) -> list:
-    """The path of every file that a run config names, for each of its chromosomes and batches."""
+def input_files(config: dict, last: str) -> list:
+    """The path of every file that a job reads whose last step is ``last``, for each chromosome and batch of its run config. Every start reads the files of
+    all its steps, also of the finished ones."""
     found = set()
 
     def look(value, batches=("",)) -> None:
-        if isinstance(value, str) and value.startswith("/"):
+        # The run disk holds what the job brings along, such as its source.
+        if isinstance(value, str) and value.startswith("/") and not value.startswith("/mnt/disks/run/"):
+            value = os.path.normpath(value)
             found.update(value.replace("{chromosome}", chromosome).replace("{batch}", batch) for chromosome in config["chromosomes"] for batch in batches)
         elif isinstance(value, dict):
             for part in value.values():
@@ -256,17 +264,17 @@ def input_files(config: dict) -> list:
 
     for key, value in config.items():
         if key == "strata_directory" and value:
-            value = [f"{value.rstrip('/')}/{name}" for name in STRATA]
-        if key not in MADE:
+            value = [f"{value}/{name}" for name in STRATA]
+        if key not in NOT_NEEDED and STEPS.index(READ_FROM.get(key, STEPS[0])) <= STEPS.index(last):
             look(value)
     return sorted(found)
 
 
 def look_for_inputs(cloud: Gcloud, settings: dict, config: dict) -> None:
-    """Raise where a file that the run config names is in none of the job's buckets: the job would find that out one file at a time, on a paid
+    """Raise where a file that the job reads is in none of the job's buckets: the job would find that out one file at a time, on a paid
     machine. A folder that can't be listed from here is only named, as the job's account may see it."""
     seen, missing, folders = mounts(settings), [], {}
-    for path in input_files(config):
+    for path in input_files(config, "fit" if settings["FIT_FIRST"] else settings["THROUGH"]):
         mount = next((mount for mount in seen if path.startswith(f"{mount}/")), None)
         if mount is None:
             missing.append(f"{path} (the job sees only {', '.join(seen)})")
@@ -285,7 +293,7 @@ def look_for_inputs(cloud: Gcloud, settings: dict, config: dict) -> None:
         missing += [url for urls in pool.map(absent, folders) for url in urls]
     if missing:
         more = f"; and {len(missing) - 20} more" if len(missing) > 20 else ""
-        raise RoundError(f"{len(missing)} of the files that {settings['RUN_ID']}'s run config names are not there, so nothing is submitted: {'; '.join(missing[:20])}{more}")
+        raise RoundError(f"{len(missing)} files that this job reads are not where {settings['RUN_ID']}'s run config names them, so nothing is submitted: {'; '.join(missing[:20])}{more}")
 
 
 def likelihood_of(cloud: Gcloud, run: str, config: dict) -> str:
