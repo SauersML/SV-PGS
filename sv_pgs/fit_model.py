@@ -32,12 +32,12 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.finished import remove_tree
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.progress import log
 from sv_pgs import stage2_wiring
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
-from sv_pgs.units import remove_tree
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 DRAW_COUNT = 64

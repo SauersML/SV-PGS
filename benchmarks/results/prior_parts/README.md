@@ -1,5 +1,9 @@
 # Which part of the learned prior costs accuracy on yes/no traits?
 
+<!-- version -->
+*Made with 3a8b2712 (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** The learned density of effect sizes, not what the records' frequency, length and annotations say. With the true density in its place r2 rises
 by .014 for 20% cases and by .057 for 5% cases, but each number rests on one or two of five traits, and neither is clearly above zero. In the two traits
 where the learned variance ran away, the bound on the evidence is higher than at the true prior, so a better search alone would keep the bad fit.

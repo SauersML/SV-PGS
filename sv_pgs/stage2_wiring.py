@@ -39,6 +39,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs import THREADS_STARTED_TOO_EARLY, law_learning, posterior_chains
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.filed_arrays import free_bytes, on_memory
+from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest
 from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
 from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
@@ -47,9 +48,8 @@ from sv_pgs.side_by_side import side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
-from sv_pgs.content_identity import named_digest
 from sv_pgs.device_plan import ShardedDualSource
-from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable
+from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import (
@@ -62,18 +62,8 @@ from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate,
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.annotation_design import (
-    FREQUENCY,
-    LOG_SCALE_ANNOTATIONS,
-    RARE_VARIANCE,
-    LawColumns,
-    annotation_design,
-    checked_log_reliability,
-    frequency_annotation,
-    most_columns,
-    most_law_columns,
-    smooth_shift_record,
-    standardized_terms,
-    structural_records,
+    FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
+    most_law_columns, smooth_shift_record, standardized_terms, structural_records,
 )
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
@@ -88,7 +78,6 @@ from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.shared_codes import Held
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
-from sv_pgs.units import UNDER_WAY, Unit, clean, discard, empty, facts
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -298,7 +287,7 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
         people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=on_memory(folder), table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
-        traits=max(sets.values()), tables=len(budget.device_ids) != 1,
+        traits=max(sets.values()), tables=not budget.device_ids,
     )
 
 
@@ -497,12 +486,11 @@ class _OwnRecords:
         del design
         places = np.searchsorted(np.asarray(group.active_rows, dtype=np.int64), rows)
         class_labels = [VARIANT_CLASSES[int(code)].value for code in classes]
-        lengths = np.asarray(table.annotations["sv_length"])[rows] if "sv_length" in table.annotations else None
         return cls(
             statistics=statistics, rows=rows, places=places, log_ratio=2.0 * np.log(np.asarray(group.scales, dtype=np.float64)[places] / np.asarray(statistics.scales, dtype=np.float64)),
             offsets=offsets, class_index=records.class_index, grouped=over_more_records(records, places, kinds), annotated=named_digest({"annotations": records.design}),
             class_labels=class_labels, annotation_groups=groups, annotation_names=names, log_genotype_variance=log_genotype_variance,
-            structural=structural_records(class_labels, class_index, lengths).astype(np.float64), codes_per_unit=codes_per_unit,
+            structural=structural_records(class_labels, class_index, record_lengths(table)[rows]).astype(np.float64), codes_per_unit=codes_per_unit,
             values={name: column for name, column in values.items() if name in LOG_SCALE_ANNOTATIONS}, log_reliability=reliability,
         )
 
@@ -551,9 +539,9 @@ def _law_columns(store: DosageStore, group: GenotypeSufficientStatistics, log_re
     """What the laws of the group's traits are learned over; without an ``annotated_prior`` the frequency and structural variants alone."""
     table, rows = store.variant_table, np.asarray(group.active_rows, dtype=np.int64)
     annotations = {name: values[rows] for name, values in _annotations(table).items()}
-    lengths = annotations.get("sv_length", np.full(rows.size, np.nan))
+    lengths = record_lengths(table)[rows]
     classes, class_index = np.unique(table.variant_class[rows], return_inverse=True)
-    structural = structural_records([VARIANT_CLASSES[int(code)].value for code in classes], class_index, annotations.get("sv_length"))
+    structural = structural_records([VARIANT_CLASSES[int(code)].value for code in classes], class_index, lengths)
     law = LawColumns.of(_dosage_variance(group, table.codes_per_unit), log_reliability[rows], structural, lengths, annotations if annotated_prior else {}, table.annotation_legends)
     log(f"stage2 wiring: the law of a trait's effects has {len(law.names)} columns: {', '.join(law.names)}")
     return law
@@ -599,7 +587,7 @@ def _fit_group(
     - ``now``: the models to fit, by default all; one left out that needs a genetic fit and has none in ``kept`` comes back as None.
     - ``mode_orders``: how many orders a yes/no model's mode search tries after the ridge start (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0
-      (``sv_pgs.units``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
+      (``sv_pgs.finished``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
       that was stopped goes on from its journal there (``fit_journal``), so it is the fit it would have been.
 
     Everything up to the finished models takes each model's covariates in the basis that its own people give (``shared_covariates``): their products are then
@@ -991,7 +979,7 @@ def fit_models(
     models are fitted now, and it returns None unless every other one was there already. ``laws``: for each model the law of its effects, or None where it is learned; only a measured trait's can be
     given, and an ``identity`` has to name it.
 
-    Each finished model is a unit (``sv_pgs.units``) of its own, models/<model>/ in the folder ``restart`` (by default one in
+    Each finished model is a unit (``sv_pgs.finished``) of its own, models/<model>/ in the folder ``restart`` (by default one in
     ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
     an ``identity`` they are this call's alone. A group is taken up again unless every one of its models is there, with the request's ``seed``
     as every group is, so a rerun fits it the same way and a model's start and search orders are those it has alone. Only the missing

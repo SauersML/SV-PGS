@@ -1,5 +1,9 @@
 # Does a fit that knows the true prior lose anything against the exact posterior when the signal is weak?
 
+<!-- version -->
+*Made with e70000a0 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Hardly anything. At heritability 0.008 the fits' r2 is 0.0007 (standard error 0.0005) below that of the exact posterior means, trained on all ancestry groups, and
 0.0003 (0.0010) below it trained on Europeans. The gain from structural variants (SVs) is 0.0126 against 0.0127, and 0.0162 against 0.0150.
 

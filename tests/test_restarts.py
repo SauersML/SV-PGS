@@ -1,4 +1,4 @@
-"""A preempted fit goes on from what it made (``sv_pgs.units``), and is the fit it would have been. All fixtures are small synthetic
+"""A preempted fit goes on from what it made (``sv_pgs.finished``), and is the fit it would have been. All fixtures are small synthetic
 CPU problems."""
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ import pytest
 
 from sv_pgs import fit_model, full_data_fit, null_fit, stage2_wiring
 from sv_pgs.config import TraitType
+from sv_pgs.finished import RECORD
 from sv_pgs.genotype_statistics import STATISTICS, load_statistics, save_statistics
-from sv_pgs.units import RECORD
 from tests.stores import trait_request, trait_store, training_statistics
 
 

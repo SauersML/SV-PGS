@@ -1,5 +1,9 @@
 # Does SV-PGS return nothing where ridge regression finds something?
 
+<!-- version -->
+*Made with d4a9190a (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 A small fixed test of one fault. It says whether a change repairs it, and what the repair costs.
 
 ## The traits

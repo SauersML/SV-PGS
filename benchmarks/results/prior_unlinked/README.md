@@ -1,5 +1,9 @@
 # How close does the learned prior come to the true one when no variants are in LD?
 
+<!-- version -->
+*Made with 627546ed (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Within .013 in r2 once every penalty weight is tried, and within .017 before. Trying them raises r2 by .0043 (standard error .0008), from .6891 to
 .6934, where the true prior reaches .7061: before, the fit used the annotation in 5 of 144 problems, and now in 90. The price is that 82 fits are certified
 instead of 142, and that a fit takes 33 seconds instead of 5.

@@ -1,5 +1,9 @@
 # Do structural variants help to predict gene expression?
 
+<!-- version -->
+*Made with 975db33a (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *The question, the rules and the first expectations were written before anyone had looked at a score, and the section on the first 192 genes before anyone had looked at the other 177.
 The answer and "What came out" came last.*
 

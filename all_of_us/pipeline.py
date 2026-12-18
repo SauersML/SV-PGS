@@ -61,9 +61,8 @@ from all_of_us.score import score_step
 from all_of_us.store import NO_CALL_FILL, store_inputs, store_step
 from all_of_us.traits import phenotype_inputs, phenotypes_step
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.content_identity import bytes_digest
+from sv_pgs.finished import RECORD, bytes_digest, sync
 from sv_pgs.progress import timing
-from sv_pgs.units import RECORD, sync
 
 LOGGER = logging.getLogger(__name__)
 PART = 4

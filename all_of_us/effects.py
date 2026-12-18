@@ -37,8 +37,8 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
+from sv_pgs.finished import Unit, facts
 from sv_pgs.model_acceptance import require_scorable
-from sv_pgs.units import Unit, facts
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 LENGTH_DECADE = 10

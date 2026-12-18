@@ -1,5 +1,9 @@
 # How small and how fast do a fit's genotypes get without losing anything?
 
+<!-- version -->
+*Made with 9a0bc370 (2026-12-17), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** That depends on how frequent the variants are. Of the 8 bits a byte gives each genotype, imputed genotypes need .1 to .7 for variants rarer than 1% and
 1.9 to 2.7 for more frequent ones, in simulated sets of several sizes; where alleles are unknown at random they need .7 and 3.8. The gain is in memory. In time it
 depends on the processor: with a quarter of the records from 1% up, products take .3 to .9 of the time a byte for every person takes on an EPYC 7763 and .9 to 1.6 on an EPYC 9534, a

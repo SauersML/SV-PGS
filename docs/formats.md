@@ -148,8 +148,8 @@ variants and alleles in the same order and dosage units. Anything else is refuse
 - `genetic_mean`, `genetic_variance`: the score. The variance is an estimate from 64 random draws of the effects, which
   alone leaves it uncertain by about 18%, and by more where a few large effects make up the score. For a yes/no trait, whose
   effects are not sampled, it is usually too small. With fits of that kind, on simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
-  genetic value of 66 to 85% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
-  How many people the intervals of a measured trait hold has not been measured since it is sampled.
+  genetic value of 66 to 78% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
+  Those of a measured trait, whose effects are sampled, held 80 to 89% in the same kind of data.
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 

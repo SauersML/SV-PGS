@@ -1,5 +1,9 @@
 # Do the intervals hold when all effects are drawn together?
 
+<!-- version -->
+*Made with d9308125 (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** No, though they hold more than the fit's own: a 90% interval of a person's score holds the truth in 83% of the people where the fit has a
 certificate (standard error 1.4, 55 fits) and in 82% where it has none (1.1, 89 fits), against 76% in both with the fit's own law, which takes the
 records as independent. Traits with few cases fare worst: with 5% cases it is 79% (3) here and 71% (7) in a later run, with the fit's own law 71% (5). The

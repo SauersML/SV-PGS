@@ -754,6 +754,16 @@ class VariantTable:
         ]
 
 
+def record_lengths(table: VariantTable) -> F64Array:
+    """Each record's length in bases, NaN where it isn't known: the store's ``sv_length``, or how much the alleles differ in length where it has no
+    such column. Where the column doesn't know, the alleles don't either: a symbolic one has the length of its name."""
+    if "sv_length" in table.annotations:
+        return np.asarray(table.annotations["sv_length"], dtype=np.float64)
+    lengths = np.abs(np.asarray(table.ref_length, dtype=np.float64) - np.asarray(table.alt_length, dtype=np.float64))
+    lengths[(lengths == 0) & (np.asarray(table.variant_class) != VARIANT_CLASSES.index(VariantClass.SNV))] = np.nan
+    return lengths
+
+
 def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: Sequence[int]) -> VariantTable:
     chromosomes = manifest["chromosomes"]
     record_counts = manifest["record_counts"]

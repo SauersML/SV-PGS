@@ -2,10 +2,13 @@
 
 How good a score is, others judge. Here every road has to end in one, so a wrong shape, name or number anywhere on it shows at once.
 """
+import dataclasses
+
 import numpy as np
 import pytest
 
 from benchmarks import correctness, drivers, failures
+from sv_pgs import fit_model
 from sv_pgs.dosage_store import DosageStore
 from tests.budgets import cpu_budget
 from tests.stores import write_store
@@ -30,6 +33,15 @@ def test_a_trait_gets_its_line_in_the_studies(haplotypes, tmp_path, cases):  # n
         with np.load(tmp_path / "kept.npz") as kept:
             assert kept["trait0_log_density"].shape[1] == kept["trait0_nodes"].size and kept["trait0_log_scale"].size == kept["trait0_store_rows"].size
         assert np.isfinite(float(line["best_other"]))
+
+
+def test_a_failed_trait_costs_the_other_one_nothing(haplotypes, monkeypatch):  # noqa: F811
+    study, fit = drivers.simulate(drivers.setting(0) | {"records": 200, "people": 300, "traits": 2, "cases": 0.0, "heritability": 0.3}, 1), fit_model.fit
+    _, whole = drivers.package(study, False)
+    monkeypatch.setattr(fit_model, "fit", lambda request: dataclasses.replace(fit(request), refusals=("model 0: the fit failed: no start",)))
+    failed, other = drivers.package(study, False)
+    assert (failed["r2"], failed["converged"], failed["refusals"]) == (0, "failed", ("model 0: the fit failed: no start",))
+    assert other["r2"] == pytest.approx(whole["r2"], rel=1e-6) and other["r2"] > 0
 
 
 def test_both_kinds_of_traits_get_their_rows_beside_ridge_regression(tmp_path):

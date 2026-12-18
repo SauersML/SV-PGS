@@ -1,5 +1,9 @@
 # Does the search for the prior find more when it looks along each penalty weight's whole range?
 
+<!-- version -->
+*Made with 57d7bfb4 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** A little, at six times the cost. On two traits the criterion V rose by .23 nats in one and fell by .18 in the other, while the search
 took 2,483 s instead of 402 and 1,942 s instead of 308. Neither fit that searched the whole range ended within its limit, so there is no r2 for
 them, and this search does not go into the package.

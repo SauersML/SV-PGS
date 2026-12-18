@@ -24,9 +24,9 @@ from sv_pgs.artifact import NonFinitePredictions, model_part
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.finished import Unit, facts
 from sv_pgs.model_acceptance import failures, require_scorable, unscorable_codes
 from sv_pgs.progress import timing
-from sv_pgs.units import Unit, facts
 
 LOGGER = logging.getLogger(__name__)
 

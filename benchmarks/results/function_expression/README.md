@@ -1,5 +1,9 @@
 # Do the annotations of a structural variant predict which genes it moves?
 
+<!-- version -->
+*This page doesn't say with which version of the package its numbers were made.*
+<!-- /version -->
+
 *All but the answer and "What came out" was written before anything was counted or measured for this question.*
 
 **Question.** `sv-pgs annotate` describes a structural variant (SV, 50 bp or more) by the genes, conserved bases and regulatory elements that it changes. In

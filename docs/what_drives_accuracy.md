@@ -1,5 +1,9 @@
 # What drives accuracy
 
+<!-- version -->
+*18 of the 19 results behind this page were made before d0c49a9b (2026-12-17). Since then measured traits are fitted in another way, so the page says how the package did, and not how it does now.*
+<!-- /version -->
+
 What the experiments in [`benchmarks/results`](../benchmarks/README.md#results) say when they are put side by side, the
 largest effect first.
 

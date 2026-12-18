@@ -27,7 +27,7 @@ from all_of_us.run import COMPLETE_FILE
 from all_of_us.samples import samples_inputs
 from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
-from sv_pgs import content_identity
+from sv_pgs import finished
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
 from sv_pgs.store_converter import tr_loci
@@ -284,7 +284,7 @@ def test_the_steps_name_their_input_files_by_the_same_values_when_read_together(
     for size in (0, 1, 2**18, 3 * 2**18 + 5):
         path = tmp_path / f"bytes_{size}"
         path.write_bytes(generator.integers(0, 256, size, dtype=np.uint8).tobytes())
-        assert content_identity.bytes_digest(path) == whole(path)
+        assert finished.bytes_digest(path) == whole(path)
 
 
 def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mount(tmp_path: Path, monkeypatch) -> None:
@@ -313,9 +313,9 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         return SimpleNamespace(generation=5, size=len(stored), content_encoding=encoding, download_as_bytes=download_as_bytes)
 
     client = SimpleNamespace(bucket=lambda bucket, user_project=None: SimpleNamespace(get_blob=lambda name: blob(bucket, name, user_project)))
-    monkeypatch.setattr(content_identity, "_storage_client", lambda: client)
+    monkeypatch.setattr(finished, "_storage_client", lambda: client)
     monkeypatch.setenv("GOOGLE_PROJECT", "workspace-project")
-    monkeypatch.setenv(content_identity.GCS_MOUNTS, json.dumps({str(mount): "gs://ops-bucket/copies"}))
+    monkeypatch.setenv(finished.GCS_MOUNTS, json.dumps({str(mount): "gs://ops-bucket/copies"}))
     opened = Path.open
 
     def recorded(self, *args, **kwargs):
@@ -324,19 +324,19 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         return opened(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", recorded)
-    assert content_identity.bytes_digest(mount / "cdr" / "ancestry.tsv") == hashlib.sha256(stored).hexdigest()
+    assert finished.bytes_digest(mount / "cdr" / "ancestry.tsv") == hashlib.sha256(stored).hexdigest()
     assert downloads == [("ops-bucket", "copies/cdr/ancestry.tsv", "workspace-project", {"if_generation_match": 5})] and mounted == []
-    assert content_identity.bytes_digest(mount / "cdr" / "repeats.bed.gz") == hashlib.sha256(compressed).hexdigest()
+    assert finished.bytes_digest(mount / "cdr" / "repeats.bed.gz") == hashlib.sha256(compressed).hexdigest()
     assert len(downloads) == 1 and mounted == ["repeats.bed.gz"]
     # Files off the mounts are read from the disk, as before.
     (tmp_path / "local.tsv").write_bytes(b"local bytes")
-    assert content_identity.bytes_digest(tmp_path / "local.tsv") == hashlib.sha256(b"local bytes").hexdigest() and len(downloads) == 1
+    assert finished.bytes_digest(tmp_path / "local.tsv") == hashlib.sha256(b"local bytes").hexdigest() and len(downloads) == 1
     with pytest.raises(FileNotFoundError, match="gs://ops-bucket/copies/cdr/absent.tsv"):
-        content_identity.bytes_digest(mount / "cdr" / "absent.tsv")
+        finished.bytes_digest(mount / "cdr" / "absent.tsv")
     # A download short of the size the metadata gives is refused.
     objects[("ops-bucket", "copies/cdr/ancestry.tsv")] = (stored[:-1], None)
     with pytest.raises(RuntimeError, match="bytes of its"):
-        content_identity.bytes_digest(mount / "cdr" / "ancestry.tsv")
+        finished.bytes_digest(mount / "cdr" / "ancestry.tsv")
 
 
 def test_a_group_without_fitted_people_takes_the_moments_of_all() -> None:

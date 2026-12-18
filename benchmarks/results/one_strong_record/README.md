@@ -1,5 +1,9 @@
 # Does the fit find a trait's one strong record, or does it stop where no record has an effect?
 
+<!-- version -->
+*Made with 7b633120 (2026-12-17), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** That depends on where the search for the prior starts, and on the evidence it climbs. From the densities' own start and with the evidence repaired, as the package does
 it since b85dbb88, a fit loses 2 of the 133 signals that can be found. Three starts lose 17 with the same repair, and mean r2 is .815 against .727. Before the repair one start,
 another one, lost 62 and three lost 26 or 28. Whether a sweep updates the records in pieces of 1,024 or in panels of 32 makes no difference that these data sets can show.
