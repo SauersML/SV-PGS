@@ -6,7 +6,7 @@ row without a problem has all it takes to be made again, and nobody has checked 
 - **44 of 98 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
 - **6 have no answer, no fits and name no version.** 6 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
-- **61 of the 70 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **60 of the 70 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
 - **38 of 80 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
@@ -47,7 +47,7 @@ the fits that stored theirs, each on the cores it had.
 | [gene_sharing](results/gene_sharing) | `gene_ceiling.py`, `prior_study/gene_gain.py`, `prior_study/gene_prediction.py`, `prior_study/genes.py` | ff92a7e3, 03d2e24f, f79859e6 and 1 more | 2026-12-16 | 0 to 31 | made up | 64.5 h in 1152 fits | has no command; no answer yet |
 | [gene_sharing_expression](results/gene_sharing_expression) | `bench_real/fetch_mage.py` at 44169056, `breaking_variants.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression | the page says 22 minutes | names no commit |
 | [gene_sharing_yes_no](results/gene_sharing_yes_no) |  | 59accff7 | 2026-12-16 | 0 to 15 | made up | 3.65 h in 192 fits | names no script |
-| [harmless](results/harmless) | `harmless.py` | 2ba1e8b8, ecf34d31 | 2026-12-17 | 0 to 9 |  | 18.1 h in 2276 fits | doesn't say what the data are |
+| [harmless](results/harmless) | `harmless.py` | f948bbdf, ecf34d31 | 2026-12-17 | 0 to 9, 1300 to 1307 | made up | 7.63 h in 1872 fits | f948bbdf: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
 | [hunt](results/hunt) | `r_environment.sh`, `rivals_environment.sh`, `hunt.py` |  |  |  | made up |  | no answer yet, no fits here, and no version named |
 | [independent_directions](results/independent_directions) | `independent_directions.py` at 7b9be1a0, `closed_weights.py` at fd89a071 | fd89a071, 7b9be1a0, 74997bf1 | 2026-12-17 |  | made up | 0.304 h in 26 fits |  |
 | [independent_pieces](results/independent_pieces) | `independent_pieces.py` at eb94b166 | eb94b166 | 2026-12-16 |  | traits made up on public 1000 Genomes haplotypes | the page says 15 minutes |  |
