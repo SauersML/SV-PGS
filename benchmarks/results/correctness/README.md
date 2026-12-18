@@ -14,7 +14,7 @@ traits with 30% and 5% cases. 100 draws of people, effects and trait in each of 
 | `package` | SV-PGS as it is, with the prior it learns |
 | `corrected` | SV-PGS where the learning corrects its bound on the evidence for LD. It was predicted but never fitted: that correction was given up |
 | `best_variance` | closed form: the exact posterior at the variance and noise of the highest exact evidence. No fit that learns them from one trait can do better |
-| `true_variance`, `bound`, `corrected_bound` | closed forms that predict `true_prior`, `package` and `corrected` |
+| `true_variance`, `bound`, `corrected_bound` | closed forms that predict `true_prior`, `package` and `corrected`; since the chains draw their law's size and the noise, `averaged` predicts `true_prior` |
 
 SV-PGS always fits over the samples here. Its own choice between that route and the one over the band goes by the clock, and the two can end at
 different solutions of the same model. So this says nothing about the band.
