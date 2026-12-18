@@ -35,8 +35,8 @@ from sv_pgs.store_block_source import compute_product_statistics
 from tests.budgets import cpu_budget
 
 PART = 1 << 20
-STEPS = ("read", "_tally", "_write_plain", "_write_lists", "_share", "write", "the rest")
-"""From the store; three passes over the codes that arrived; runs of records; to the file; and what no step names, such as copies from one array to another."""
+STEPS = ("read", "_tally", "_write_plain", "_write_lists", "_share", "_close_up", "write", "the rest")
+"""From the store; three passes over the codes that arrived; runs of records, made and put in their place; to the file; and what no step names, such as copies from one array to another."""
 
 
 def large_files(store: Path) -> list[Path]:

@@ -95,7 +95,7 @@ def test_a_fit_goes_on_without_a_copy(store: DosageStore, tmp_path: Path, monkey
     codes = TrainingCodes(store, np.arange(4), np.arange(store.n_samples), unit)
     genotypes_written()
     assert unit.record() is None and not list(tmp_path.glob("*genotypes*"))
-    np.testing.assert_array_equal(codes.signed(np.arange(4)) + np.int64(127), store.read_codes(0, 4))
+    np.testing.assert_array_equal(codes.signed(np.arange(4)).astype(np.int64) + 127, store.read_codes(0, 4))
 
 
 def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

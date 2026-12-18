@@ -34,6 +34,7 @@ from numpy.typing import NDArray
 
 from sv_pgs._typing import I64Array
 from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, _pread_exact
+from sv_pgs.codes_together import TOGETHER, lowest, ones, unlike
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader, finish
 from sv_pgs.finished import Unit
@@ -82,8 +83,6 @@ _HALF_WORD = np.uint64(32)
 # Tables counted in by turns, so that no count waits for the one before; it changes the time alone.
 _TABLES = 4
 """The tables ``_count`` counts in by turns."""
-_COUNTED = _ROWS_OF_A_BLOCK // 2
-"""The people whose codes are compared together: a byte can count them, and with bytes a processor compares the most at a time."""
 
 
 class Places(NamedTuple):
@@ -214,19 +213,16 @@ def _count(line, counts):
     """counts[0, code] = the people with that code. One by one only where somebody has no whole number of copies, and then in several tables,
     since a count can't rise twice in a row without waiting."""
     counts[:] = 0
-    for start in range(0, line.shape[0], _COUNTED):
-        part, none, one, two = line[start : start + _COUNTED], np.uint8(0), np.uint8(0), np.uint8(0)
-        for i in range(part.shape[0]):
-            none = np.uint8(none + (part[i] == 0))
-            one = np.uint8(one + (part[i] == CODES_PER_DOSAGE))
-            two = np.uint8(two + (part[i] == MAXIMUM_CODE))
-        if np.int64(none) + np.int64(one) + np.int64(two) == part.shape[0]:
-            counts[0, 0] += np.int64(none)
-            counts[0, CODES_PER_DOSAGE] += np.int64(one)
-            counts[0, MAXIMUM_CODE] += np.int64(two)
+    for start in range(0, line.shape[0], TOGETHER):
+        people = min(TOGETHER, line.shape[0] - start)
+        none, one, two = people - ones(unlike(line, start, 0)), people - ones(unlike(line, start, CODES_PER_DOSAGE)), people - ones(unlike(line, start, MAXIMUM_CODE))
+        if none + one + two == people:
+            counts[0, 0] += none
+            counts[0, CODES_PER_DOSAGE] += one
+            counts[0, MAXIMUM_CODE] += two
         else:
-            for i in range(part.shape[0]):
-                counts[i % _TABLES, part[i]] += 1
+            for i in range(start, start + people):
+                counts[i % _TABLES, line[i]] += 1
     for table in range(1, _TABLES):
         for code in range(counts.shape[1]):
             counts[0, code] += counts[table, code]
@@ -238,12 +234,11 @@ def _differs(code, in_run, most):
 
 
 @compiled(nogil=True)
-def _apart(part, in_run, most):
-    """How many of at most ``_COUNTED`` people differ from the record's rule."""
-    found = np.uint8(0)
-    for i in range(part.shape[0]):
-        found = np.uint8(found + _differs(part[i], in_run, np.uint8(most)))
-    return np.int64(found)
+def _apart(part, start, in_run, most):
+    """The word of those among the ``TOGETHER`` people from ``start`` on who differ (``_differs``) from the record's rule."""
+    if in_run:
+        return unlike(part, start, 0) & unlike(part, start, CODES_PER_DOSAGE) & unlike(part, start, MAXIMUM_CODE)
+    return unlike(part, start, most)
 
 
 @compiled(parallel=True, nogil=True)
@@ -272,8 +267,8 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
         for b in range(counts.shape[1]):
             found, part = 0, line[b * PEOPLE : min(people, (b + 1) * PEOPLE)]
             if not whole:
-                for start in range(0, part.shape[0], _COUNTED):
-                    found += _apart(part[start : start + _COUNTED], shared, most)
+                for start in range(0, part.shape[0], TOGETHER):
+                    found += ones(_apart(part, start, shared, most))
             counts[row // GROUP, b, row % GROUP] = found
 
 
@@ -287,12 +282,12 @@ def _write_lists(tile, people, base, in_run, counts, at, person, code):
             if not counts[group, b, own]:
                 continue
             entry, part = at[group, b, own], tile[row, b * PEOPLE : min(people, (b + 1) * PEOPLE)]
-            for start in range(0, part.shape[0], _COUNTED):
-                if _apart(part[start : start + _COUNTED], in_run[row], most):
-                    for i in range(start, min(start + _COUNTED, part.shape[0])):
-                        if _differs(part[i], in_run[row], most):
-                            person[entry], code[entry] = i, np.int64(part[i]) - SIGNED_CODE_OFFSET
-                            entry += 1
+            for start in range(0, part.shape[0], TOGETHER):
+                left = _apart(part, start, in_run[row], most)
+                while left != np.uint64(0):
+                    i = start + lowest(left)
+                    person[entry], code[entry] = i, np.int64(part[i]) - SIGNED_CODE_OFFSET
+                    entry, left = entry + 1, left & (left - np.uint64(1))
 
 
 @compiled(parallel=True, nogil=True)
