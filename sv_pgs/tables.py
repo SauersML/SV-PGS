@@ -22,6 +22,8 @@ from sv_pgs.progress import tell
 
 MISSING = frozenset({"", "na", "nan", "n/a", "null", "."})
 """What stands in a table where a value isn't known, in any case."""
+FAMILY = ("family", "fid")
+"""The names, in small letters, of the column that says who is related."""
 YES_NO = {"no": 0.0, "yes": 1.0, "false": 0.0, "true": 1.0, "control": 0.0, "case": 1.0}
 
 Table = dict[str, list[str]]
@@ -143,8 +145,8 @@ def _known(table: Table, own: str, notes: Notes) -> Table:
 
 
 def _once(path: Path, table: Table, own: str, notes: Notes) -> Table:
-    """``table`` with one line for each person. Somebody who was measured several times has the mean of the numbers, and nothing where the lines say different words, or different ones of two numbers: a
-    column of two numbers is a yes or no."""
+    """``table`` with one line for each person. Somebody who was measured several times has the mean of the numbers, and nothing where the lines say different words, different families, or different ones
+    of two numbers: a column of two numbers is a yes or no, and so may be one of PLINK's 0, 1 and 2, where a mean of 1.5 would hide that its 0 is a missing value (``People.trait``)."""
     lines: dict[str, list[int]] = {}
     for line, name in enumerate(table[own]):
         lines.setdefault(name, []).append(line)
@@ -155,7 +157,7 @@ def _once(path: Path, table: Table, own: str, notes: Notes) -> Table:
     found: dict[str, list[str]] = {}
     for name, values in table.items():
         numbers, one_each, differ = _numbers(values), list[str](), 0
-        measured = numbers is not None and len(set(numbers[~np.isnan(numbers)].tolist())) > 2
+        measured = numbers is not None and len(set(numbers[~np.isnan(numbers)].tolist())) > 2 and not set(values) <= {"", "0", "1", "2"} and name.lower() not in FAMILY
         for its in lines.values():
             said = {values[line] for line in its if values[line]}
             differ += len(said) > 1
@@ -316,7 +318,7 @@ class People:
         """Who is held out: those whom the column ``asked`` marks with 1 or yes, or, where it is a number, that share of the people. The share is drawn from the IDs alone, so a person is on the same
         side in every run, and people with the same ``family`` (or PLINK's ``FID``) are on the same one."""
         if asked in self.table:
-            marks = self.column(asked)
+            marks = self._used(asked)
             chosen = [YES_NO.get(mark.lower(), {"1": 1.0, "0": 0.0, "": 0.0}.get(mark)) for mark in marks]
             if None in chosen:
                 raise InputError(f"{self.path}: the column {asked} says who is held out, with 1 or yes; it has {marks[chosen.index(None)]!r}")
@@ -327,8 +329,8 @@ class People:
             raise InputError(f"--hold-out is a share of the people, such as 0.2, or a column of {self.path.name}; {asked!r} is neither") from None
         if not 0.0 <= share < 1.0:
             raise InputError(f"--hold-out {asked}: a share lies between 0 and 1, and somebody has to be left to learn from")
-        family = next((name for name in self.table if name.lower() in ("family", "fid")), None)
-        together = [name if family is None or self.table[family][row] in ("", "0") else f"family {self.table[family][row]}" for row, name in enumerate(self.names)]
+        families = next((self._used(name) for name in self.table if name.lower() in FAMILY), [""] * len(self.names))
+        together = [name if family in ("", "0") else f"family {family}" for name, family in zip(self.names, families)]
         # The first 8 bytes of a SHA-256 are a number that is uniform below 2**64.
         return np.array([int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big") < share * 2.0**64 for name in together], dtype=bool)
 
