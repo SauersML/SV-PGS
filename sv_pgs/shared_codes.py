@@ -804,18 +804,27 @@ def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I6
 
 
 def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None) -> Held:
-    """What the codes of all ``candidates`` take once they are held: what ``unit`` says that has them, and without one judged by some of their
-    groups, evenly spread, as many as a chunk has records, or all where there are no more. ``candidates`` and ``columns`` themselves stay as well."""
-    if unit is not None and (record := unit.record()) is not None:
-        codes = sum(record["files"][f"{name}.npy"] for name in _CODES)
-        return Held(codes, sum(record["files"].values()) - codes + candidates.nbytes + columns.nbytes)
+    """What the codes of all ``candidates`` take once they are held, judged by some of their groups, evenly spread, as many as a chunk has records,
+    or all where there are no more. ``candidates`` and ``columns`` themselves stay as well. The answer is kept beside the ``unit`` for the codes:
+    a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
+    if unit is not None:
+        judged = Unit(unit.place.with_name("size_of_genotypes"), unit.facts)
+        if (record := unit.record()) is not None:
+            codes = sum(record["files"][f"{name}.npy"] for name in _CODES)
+            return Held(codes, sum(record["files"].values()) - codes + candidates.nbytes + columns.nbytes)
+        if (record := judged.record()) is not None:
+            return Held(**record["values"])
     groups = -(-candidates.shape[0] // GROUP)
     chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
     sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in chosen])
     codes = SharedCodes(sample.shape[0], columns.shape[0])
     _fill(codes, store, sample, columns)
     codes_bytes, places = (part * candidates.shape[0] // sample.shape[0] for part in codes.held)
-    return Held(codes_bytes, places + candidates.nbytes + columns.nbytes)
+    found = Held(codes_bytes, places + candidates.nbytes + columns.nbytes)
+    if unit is not None:
+        with judged.make(**found._asdict()):
+            pass  # all of it is in the record
+    return found
 
 
 def _bytes_of(part: Growing | NDArray[Any]) -> NDArray[np.uint8]:

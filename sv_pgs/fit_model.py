@@ -247,9 +247,9 @@ def _restart(request: FitRequest) -> Path:
 
 
 def _memory(request: FitRequest) -> list[Needed]:
-    """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a stopped fit has left its genotypes."""
+    """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a fit has begun before."""
     restart = _restart(request)
-    store_key = request.store.digest if any(restart.glob("*/genotypes")) else None
+    store_key = request.store.digest if restart.is_dir() else None
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
