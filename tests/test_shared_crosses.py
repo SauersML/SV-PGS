@@ -145,6 +145,8 @@ def test_records_of_few_people_who_weigh_little_go_together_only_as_their_codes_
 
     values = codes.astype(np.float64)
     centred = values - (values @ weights / weights.sum())[:, None]
+    # A record that nobody varies in has no variance at all, where these sums leave the rounding of its mean.
+    centred[(codes == codes[:, :1]).all(axis=1)] = 0.0
     exact, rows = correlations((centred * weights) @ centred.T), _both(codes)[1]
     carriers = (codes[few] == 0).astype(np.int64)
     alone, among_few = carriers @ carriers.T == 0, np.ix_(few, few)
