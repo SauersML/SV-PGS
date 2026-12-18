@@ -73,6 +73,11 @@ def test_two_methods_are_compared_with_and_without_the_traits_that_have_no_score
     assert float(found["all", "0.01"]["difference"]) > 0.17
     assert float(found["with a score", "0.01"]["difference"]) == 0.1 and float(found["with a score", "above .001"]["difference"]) == 0.1
     assert int(found["with a score", "above .001"]["traits"]) == 28 and float(found["all", "0.2"]["difference"]) == 0.1
+    # The first twelve alone: each kind once at each share above .1 %.
+    yes_no_judge.compare(tmp_path, ["new"], "old", yes_no_judge.TWELVE)
+    with (tmp_path / "compare.tsv").open() as handle:
+        assert {(row["counted"], row["cases"]): int(row["traits"]) for row in csv.DictReader(handle, delimiter="\t") if row["counted"] == "all"} == {("all", "0.2"): 4, ("all", "0.05"): 4, ("all", "0.01"): 4, ("all", "above .001"): 12}
+    assert sorted(yes_no_judge.TRAITS[name][:2] for name in yes_no_judge.TWELVE) == sorted((kind, share) for kind in yes_no_judge.KINDS for share in yes_no_judge.SHARES[:3])
 
 
 def test_an_interval_without_a_variance_is_missing_and_not_missed():
