@@ -44,6 +44,12 @@ def test_a_haplotype_is_imputed_from_those_it_looks_like() -> None:
     assert found.min() >= 0.0 and found.max() <= 1.0 + 1e-6
 
 
+def test_haplotypes_that_hardly_recombine_are_imputed_with_numbers() -> None:
+    haplotypes = np.random.default_rng(6).integers(0, 2, (50, 900)).astype(np.uint8)
+    found = estimates.imputed_haplotypes(haplotypes, 1e-7 * np.arange(900), np.arange(0, 900, 3))
+    assert np.isfinite(found).all() and found.min() >= 0.0 and found.max() <= 1.0 + 1e-6
+
+
 def test_the_parts_of_a_right_score_have_slopes_of_one() -> None:
     """The second part's score is twice too large."""
     rng = np.random.default_rng(5)
