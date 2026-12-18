@@ -30,7 +30,6 @@ from all_of_us.sites import (
 )
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.content_identity import bytes_digest
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.dosage_store import (
     DosageStore,
@@ -43,7 +42,7 @@ from sv_pgs.dosage_store import (
     write_column,
     write_variant_columns,
 )
-from sv_pgs.feature_identity import IDENTITY_FILE, chromosome_identity
+from sv_pgs.finished import IDENTITY_FILE, bytes_digest, chromosome_identity, sync
 from sv_pgs.store_converter import (
     ExpectedSites,
     TrLoci,
@@ -55,7 +54,6 @@ from sv_pgs.store_converter import (
     tr_loci,
     write_store_manifest,
 )
-from sv_pgs.units import sync
 
 NO_CALL_FILL = "its ancestry group's mean, drawn towards the common one"
 """What ``no_call_fill`` gives a missing call, named in each chromosome's facts; those that name nothing are of the older rule."""

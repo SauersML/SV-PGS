@@ -22,7 +22,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sv_pgs.units import RECORD, UNDER_WAY, discard, places, read_record, sync, write_record
+from sv_pgs.finished import RECORD, UNDER_WAY, discard, places, read_record, sync, write_record
 from all_of_us.bucket import GcsRemote, Object, Remote, cpus, crc32c, download
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.run import (

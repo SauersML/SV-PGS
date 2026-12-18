@@ -29,14 +29,12 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, NDArray
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import REPORT, effect_report
-from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
     BatchReducer,
     GeneticScores,
@@ -45,6 +43,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
+from sv_pgs.finished import layout_digest, named_digest, portable, tree_digest
 from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
 
@@ -346,7 +345,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
 
 
 def _arrays_sha256(path: Path) -> str:
-    """The SHA-256 of arrays.npz, which ``save_model`` writes and ``load_model`` checks. ``content_identity.file_digest`` cannot
+    """The SHA-256 of arrays.npz, which ``save_model`` writes and ``load_model`` checks. ``finished.file_digest`` cannot
     serve: under a mounted bucket it is the object's generation, size and CRC32C."""
     with open(path, "rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -458,7 +457,7 @@ def _checked_people(store: DosageStore, sample_indices: NDArray, covariates: NDA
 
 def _checked_store(models: Sequence[FittedModel], store: DosageStore) -> None:
     """Refuse a store whose records are not the training store's: the same variants, alleles, order and dosage units
-    (``feature_identity.layout_digest``). A store that does not record its alleles must be the training store itself."""
+    (``finished.layout_digest``). A store that does not record its alleles must be the training store itself."""
     layout, whole = sites_digest(store.root), None
     for model in models:
         if layout != model.provenance.sites_digest:

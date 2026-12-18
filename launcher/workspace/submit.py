@@ -144,7 +144,7 @@ def launcher_of(settings: dict) -> str:
 
 def task_script(job: str, settings: dict) -> str:
     """run_step.sh behind the settings it reads, and the likelihood for ``expected``. The mounts let it key an input file by its object's generation
-    (sv_pgs/content_identity.py) instead of a pass over its bytes, terabytes for the imputed and GATK-SV calls."""
+    (sv_pgs/finished.py) instead of a pass over its bytes, terabytes for the imputed and GATK-SV calls."""
     values = {
         **{name: settings[name] for name in TASK}, "DISEASE_LIKELIHOOD": settings.get("DISEASE_LIKELIHOOD", ""), "UV_EXTRAS": GPU_EXTRAS if uses_gpus(job, settings) else "",
         "SVPGS_GCS_MOUNTS": json.dumps({folder: f"gs://{bucket}" for folder, bucket in mounts(settings).items()}),
