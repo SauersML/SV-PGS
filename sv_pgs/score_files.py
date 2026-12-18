@@ -98,9 +98,9 @@ class PublishedScore:
                 f"{100.0 * abs(self.either_counts):.0f}% of its weight" + (", turned round" if self.either_counts < 0.0 else "")
             )
         if self.carried < _HALF:
-            absent, left_out = (math.floor(100.0 * part) for part in (self.absent, self.left_out))
             lines.append(
-                f"{self.name}: it says less here than it could. Of the sum of its squared weights {absent}% is in variants that the store lacks, and {left_out}% in lines left out"
+                f"{self.name}: it says less here than it could. Of the sum of its squared weights {math.floor(100.0 * self.absent)}% is in variants that the store lacks, and "
+                f"{math.floor(100.0 * self.left_out)}% in lines left out"
                 + (". Imputing the genotypes first, on a public panel, brings most small variants back" if self.absent > self.left_out else "")
             )
         return lines
