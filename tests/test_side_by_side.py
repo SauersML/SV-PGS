@@ -8,7 +8,7 @@ import time
 import numpy as np
 import pytest
 
-from sv_pgs import dual_solve, full_data_fit, trait_data
+from sv_pgs import dual_solve, full_data_fit, trait_data, trait_fit
 from sv_pgs.covariates import DualModels, _column_squares
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.full_data_fit import _transposed_products, _transposed_times
@@ -276,7 +276,7 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
         trait_data.genotype_products: rights,
         full_data_fit._transposed_products: lefts,
         full_data_fit._variance_sums: [(variances[:, model], weighted[model], factor[model], rights[2][:, model]) for model in range(2)],
-        full_data_fit._draw_covariates: [(law, ties, rights[2][:, model], weighted[model], 1 << 20) for model, law in enumerate(laws)],
+        trait_fit._draw_covariates: [(law, ties, rights[2][:, model], weighted[model], 1 << 20) for model, law in enumerate(laws)],
         dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances)],
         _column_squares: [(own, None) for own in models],
     }
