@@ -8,6 +8,7 @@ import pytest
 from scipy.special import expit
 
 from sv_pgs import exponentials, lanes, piece_chains, visits, yes_no_terms
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
@@ -462,6 +463,12 @@ def few_cases() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return alleles, labels.astype(np.float64), np.column_stack([np.ones(people), side])
 
 
+def _anew(labels: np.ndarray, covariates: np.ndarray, chains: PieceChains) -> Reference:
+    """What the learner writes a trait's likelihood about (``law_learning.Starts.turn``)."""
+    odds = chains.predictors(0)
+    return about(labels, covariates, odds.mean(axis=0), np.ones(labels.size, dtype=bool), float(odds.var(axis=0, ddof=1).mean()))
+
+
 def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: int = 10) -> dict[str, np.ndarray]:
     """Of each member: the effect's ``mean`` in standard errors from the chains and from the walk, and the walk's halves, and so its ``slopes`` in two numbers of the law; the chains' effects after every read."""
     alleles, labels, covariates = few_cases()
@@ -478,7 +485,7 @@ def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: in
     problem, states = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 10)]}, []
     for turn in range(200 + reads):
         if turn in (20, 100, 180):
-            chains.write_about(0, about(labels, covariates, chains.predictors(0).mean(axis=0), everybody))
+            chains.write_about(0, _anew(labels, covariates, chains))
         if turn == 200:
             chains.restart()
         read(chains, problem, np.ones(count))
@@ -540,6 +547,77 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
     np.testing.assert_array_equal(own.links[0][1], wanted.links[0][1])
     assert abs(now_there[0, 1]) < 0.75 * old[0, 0]
     assert np.max(np.abs(chains.states() / (scales / CODES_PER_DOSAGE))) < 10.0
+
+
+@pytest.mark.parametrize("variance", [0.0, 0.3, 3.0])
+def test_a_reference_is_a_mean_over_what_the_chains_move(variance: float) -> None:
+    """Every number of a person against a Gauss rule, and the covariates take nothing more from the slope."""
+    rng, people = np.random.default_rng(21), 4_000
+    covariates, everybody = np.column_stack([np.ones(people), rng.standard_normal(people)]), np.ones(people, dtype=bool)
+    labels, score = (rng.random(people) < expit(0.5 * covariates[:, 1] - 2.0)).astype(np.float64), rng.standard_normal(people)
+    found = about(labels, covariates, score, everybody, variance)
+    nodes, weights = np.polynomial.hermite_e.hermegauss(80)
+    chance, weak = expit(found.predictor + np.sqrt(variance) * nodes[:, None]), 1.0 / (people * LOGISTIC_VARIANCE)
+    weight, share = chance * (1.0 - chance), weights / weights.sum()
+    for own, wanted in (
+        *((own, chance**power) for power, own in enumerate(found.powers, 1)), (found.weights - weak, weight),
+        (found.pull, labels - chance - weak * (found.predictor - np.log(labels.mean() / (1.0 - labels.mean())))),
+    ):
+        np.testing.assert_allclose(own, share @ wanted, atol=1e-6)
+    assert np.max(np.abs(covariates.T @ found.pull)) < 1e-4
+
+
+def _left_of_the_labels(relation: np.ndarray, labels: np.ndarray, level: float, draws: int, rng: np.random.Generator) -> np.ndarray:
+    """The posterior mean of y - p for log odds of ``level`` + N(0, ``relation``): elliptical slice sampling under the people's likelihood itself."""
+    root, signs = np.linalg.cholesky(relation + 1e-9 * np.eye(labels.size)), 2.0 * labels - 1.0
+
+    def height(odds: np.ndarray) -> float:
+        return -float(np.logaddexp(0.0, -signs * (level + odds)).sum())
+
+    odds, total, early = np.zeros(labels.size), np.zeros(labels.size), draws // 10
+    here = height(odds)
+    for draw in range(early + draws):
+        other, bar, angle = root @ rng.standard_normal(labels.size), here + np.log(rng.random()), 2.0 * np.pi * rng.random()
+        low, high = angle - 2.0 * np.pi, angle
+        moved = np.cos(angle) * odds + np.sin(angle) * other
+        while (here := height(moved)) <= bar:
+            low, high = (angle, high) if angle < 0.0 else (low, angle)
+            angle = low + (high - low) * rng.random()
+            moved = np.cos(angle) * odds + np.sin(angle) * other
+        odds = moved
+        if draw >= early:
+            total += labels - expit(level + odds)
+    return total / draws
+
+
+def test_a_score_has_its_full_size_where_little_is_known() -> None:
+    """400 small effects in 200 people, a fifth of them cases: the chains' log odds still differ by a variance of about 2. About their mean alone the score of new people is a tenth too small."""
+    rng, people, records, variance, count = np.random.default_rng(22), 200, 400, 3.0, 16
+    codes = (rng.binomial(2, 0.3, (records, people + 300)) * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
+    own = np.ascontiguousarray(codes[:, :people])
+    means, scales = own.mean(axis=1), own.std(axis=1)
+    genotypes = (codes - means[:, None]) / scales[:, None]
+    odds = rng.normal(0.0, np.sqrt(variance / records), records) @ genotypes[:, :people]
+    labels, covariates = np.zeros(people), np.ones((people, 1))
+    labels[np.argsort(odds + rng.logistic(size=people))[-people // 5 :]] = 1.0
+    law = Law(np.zeros((1, 1)), np.full((1, 1), np.log(variance / records)), np.zeros(records))
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), np.ones(people, dtype=bool)), law)
+    names = np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
+    chains = PieceChains(Source(), Pieces([np.arange(records)]), np.arange(records), np.ones(records), {0: model}, names=names, sets=range(count), passes=10, seed=3)
+    problem = {"tiles": [CodeBlockTile(own, means, scales, np, 1 << 24)], "bounds": [(0, records)]}
+    for turn in range(300):
+        if turn in (20, 60, 100):
+            chains.write_about(0, _anew(labels, covariates, chains))
+        if turn == 100:
+            chains.restart()
+        read(chains, problem, np.ones(count))
+    score = chains.averages()[:, SUMS.index("mean")].mean(axis=0) @ genotypes[:, people:]
+    # The package's weak prior gives the constant this variance.
+    relation = variance / records * genotypes[:, :people].T @ genotypes[:, :people] + LOGISTIC_VARIANCE
+    left = _left_of_the_labels(relation, labels, float(np.log(0.25)), 40_000, rng)
+    exact = variance / records * (genotypes[:, :people] @ left) @ genotypes[:, people:]
+    assert abs(score @ exact / (exact @ exact) - 1.0) < 0.04
+    assert np.corrcoef(score, exact)[0, 1] > 0.99
 
 
 def visits_apart(states: np.ndarray) -> np.ndarray:
