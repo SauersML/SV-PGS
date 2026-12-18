@@ -154,6 +154,41 @@ def _put_vector(typingctx, target, t, value, source, s, lanes):
 
 
 @intrinsic
+def _copy(typingctx, target, t, source, s, lanes):
+    """target[t] = source[s], of the same precision."""
+    def generated(context, builder, signature, arguments):
+        size, (own, at, other, of, _lanes) = _bytes_of(target), zip(arguments, signature.args)
+        into, out_of = (_row(context, builder, kind, array, context.cast(builder, *place, types.intp), lanes) for (array, kind), place in ((own, at), (other, of)))
+        builder.store(builder.load(out_of, align=size), into, align=size)
+        return context.get_dummy_value()
+    return types.void(target, t, source, s, lanes), generated
+
+
+@intrinsic
+def _count_in(typingctx, target, t, source, s, lanes):
+    """target[t] += source[s], in the target's precision, which is the higher one."""
+    def generated(context, builder, signature, arguments):
+        (own, at, other, of, _lanes), size = zip(arguments, signature.args), _bytes_of(target)
+        into, out_of = (_row(context, builder, kind, array, context.cast(builder, *place, types.intp), lanes) for (array, kind), place in ((own, at), (other, of)))
+        exact = builder.fpext(builder.load(out_of, align=_bytes_of(source)), ir.VectorType(context.get_value_type(target.dtype), lanes.count))
+        builder.store(builder.fadd(builder.load(into, align=size), exact), into, align=size)
+        return context.get_dummy_value()
+    return types.void(target, t, source, s, lanes), generated
+
+
+@intrinsic
+def _take_weighed(typingctx, target, t, value, source, s, chosen, c, lanes):
+    """target[t] -= (value source[s]) chosen[c], lane by lane, with 1 in the ``chosen`` lanes and 0 in the others: a lane has the same bits whatever the others are."""
+    def generated(context, builder, signature, arguments):
+        size, (own, at, (factor, _kind), other, of, those, which, _lanes) = _bytes_of(target), zip(arguments, signature.args)
+        into, out_of, lane = (_row(context, builder, kind, array, context.cast(builder, *place, types.intp), lanes) for (array, kind), place in ((own, at), (other, of), (those, which)))
+        product = builder.fmul(_everywhere(builder, factor, lanes), builder.load(out_of, align=size))
+        builder.store(builder.fsub(builder.load(into, align=size), builder.fmul(product, builder.load(lane, align=size), flags=tuple(_FAST)), flags=tuple(_FAST)), into, align=size)
+        return context.get_dummy_value()
+    return types.void(target, t, target.dtype, source, s, chosen, c, lanes), generated
+
+
+@intrinsic
 def _add_four(typingctx, target, t, source, places, lanes):
     """target[t] += (source[a] + source[b]) + (source[c] + source[d]) for the ``places`` a to d: the target is read and written once for all four."""
     def generated(context, builder, signature, arguments):
@@ -252,7 +287,8 @@ def _add_run(form, u, power, sums, first, places, target, lanes):
             for j in range(PART):
                 if places[q * PART + j] >= 0:
                     value = np.float64(form.table[form.few[u] + t, j]) - form.base[form.slot[u, q * PART + j]]
-                    _put(target, places[q * PART + j], _raised(value, power), sums, first + t, lanes)
+                    if value != 0.0:  # most of a rare record's rows have its commonest code
+                        _put(target, places[q * PART + j], _raised(value, power), sums, first + t, lanes)
 
 
 @compiled(nogil=True)
@@ -360,17 +396,20 @@ def _back_lists(form, part, own, power, shift, factor, column, sums, step, whole
 def _run_values(form, part, r, power, right, factor, column, values, lanes):
     """values[row of a part] = the ``power`` of that row's codes, counted from their bases, times the variants' factors and the columns of ``right`` from
     ``column`` on, for run ``r`` of the part."""
-    u, held = part.runs[r], np.zeros((1, len(lanes)), dtype=values.dtype)
+    u, held = part.runs[r], np.zeros((PART, len(lanes)), dtype=values.dtype)
     for q in range(PARTS):
+        for j in range(PART):
+            variant = part.slot[r, q * PART + j]
+            if variant >= 0:
+                for k in range(min(held.shape[1], right.shape[1] - column)):
+                    held[j, k] = right[variant, column + k] * factor[variant]
         for t in range(form.edges[u, q], form.edges[u, q + 1]):
             values[part.ahead[r] + t] = 0.0
             for j in range(PART):
-                variant = part.slot[r, q * PART + j]
-                if variant >= 0:
+                if part.slot[r, q * PART + j] >= 0:
                     value = np.float64(form.table[form.few[u] + t, j]) - form.base[form.slot[u, q * PART + j]]
-                    for k in range(min(held.shape[1], right.shape[1] - column)):
-                        held[0, k] = right[variant, column + k] * factor[variant]
-                    _put(values, part.ahead[r] + t, _raised(value, power), held, 0, lanes)
+                    if value != 0.0:
+                        _put(values, part.ahead[r] + t, _raised(value, power), held, j, lanes)
 
 
 @compiled(nogil=True)
@@ -576,14 +615,39 @@ def _forward(form, part, power, right, shift, factor, wide, at, values, image, t
 
 
 @compiled(nogil=True)
-def _take_covariates(tile, image, people, which, covered, along, places, lanes):
+def _people_in(tile, carried, start, chosen, together, lanes):
+    """The rows of the ``tile`` become the ``chosen`` columns of the people from ``start`` on. ``together``: those are as many as there are lanes, one beside the other."""
+    if together:
+        own = carried[start : start + tile.shape[0], chosen[0] : chosen[0] + len(lanes)]
+        for i in range(tile.shape[0]):
+            _copy(tile, i, own, i, lanes)
+    else:
+        for i in range(tile.shape[0]):
+            for k in range(chosen.shape[0]):
+                tile[i, k] = carried[start + i, chosen[k]]
+
+
+@compiled(nogil=True)
+def _people_out(tile, carried, start, chosen, together, lanes):
+    """The way back of ``_people_in``."""
+    if together:
+        own = carried[start : start + tile.shape[0], chosen[0] : chosen[0] + len(lanes)]
+        for i in range(tile.shape[0]):
+            _copy(own, i, tile, i, lanes)
+    else:
+        for i in range(tile.shape[0]):
+            for k in range(chosen.shape[0]):
+                carried[start + i, chosen[k]] = tile[i, k]
+
+
+@compiled(nogil=True)
+def _take_covariates(tile, image, people, covered, theirs, along, places, lanes):
     """tile -= w image - F b: what people count for in each column's trait, ``people`` [person, trait, 0], times the ``image``, less what the covariates explain of it, F behind w in the same rows, times
-    ``along`` [trait, covariate, column], b in that trait's columns and 0 in the others. ``covered``: the traits that the columns have; ``places``: 0, 1 and so on."""
+    ``along`` [trait, covariate, column], b in that trait's columns and 0 in the others. ``covered``: the traits that the columns have, ``theirs`` [trait, column]: 1 in the columns of each, else 0;
+    ``places``: 0, 1 and so on."""
     for i in range(tile.shape[0]):
-        for k in range(which.shape[0]):
-            image[i, k] *= people[i, which[k], 0]
-        _put(tile, i, -1.0, image, i, lanes)
         for trait in range(covered.shape[0]):
+            _take_weighed(tile, i, people[i, covered[trait], 0], image, i, theirs, trait, lanes)
             _add_rows(tile, i, people[i, covered[trait], 1:], along[trait], places, lanes)
 
 
@@ -594,30 +658,29 @@ def _hand_over_people(form, leaving, right, scale, entering, s, blocks, column, 
     most, width, columns, records = form.people, len(lanes), min(len(lanes), chosen.shape[0] - column), found.shape[0] // (blocks.shape[0] - 1)
     own, covered = which[chosen[column : column + columns]], np.unique(which[chosen[column : column + columns]])
     explained, places = np.zeros((covered.shape[0], along.shape[0], width), dtype=room.dtype), np.arange(along.shape[0])
+    theirs, level, counted, mine = np.zeros((covered.shape[0], width), dtype=room.dtype), np.zeros((1, width), dtype=room.dtype), np.zeros((1, width)), chosen[column : column + columns]
+    together = columns == width
     for k in range(columns):
-        explained[np.searchsorted(covered, own[k]), :, k] = along[:, column + k]
+        trait = np.searchsorted(covered, own[k])
+        explained[trait, :, k], theirs[trait, k], level[0, k] = along[:, column + k], 1.0, everybody[column + k]
+        together &= mine[k] == mine[0] + k
     tile, image, held = room[:most], room[most : 2 * most], room[2 * most : 3 * most]
     rows, total = room[3 * most : 3 * most + entering.ahead[-1]], room[3 * most + entering.ahead[-1] :]
-    rows[:], total[:], tile[:], sums[s, column : column + columns] = 0.0, 0.0, 0.0, 0.0
+    rows[:], total[:], tile[:] = 0.0, 0.0, 0.0
     for b in range(blocks[s], blocks[s + 1]):
         start, here = b * most, min(most, carried.shape[0] - b * most)
-        for i in range(here):
-            for k in range(columns):
-                tile[i, k] = carried[start + i, chosen[column + k]]
+        _people_in(tile[:here], carried, start, mine, together, lanes)
         if leaving.groups.shape[0]:
             for i in range(here):
-                for k in range(width):
-                    image[i, k] = everybody[column + k] if k < columns else 0.0
+                _copy(image, i, level, 0, lanes)
             _forward_block(form, leaving, b, 1, right, scale, column, values, held, image[:here], lanes)
-            _take_covariates(tile[:here], image, people[start : start + here], own, covered, explained, places, lanes)
-            for i in range(here):
-                for k in range(columns):
-                    carried[start + i, chosen[column + k]] = tile[i, k]
+            _take_covariates(tile[:here], image, people[start : start + here], covered, theirs, explained, places, lanes)
+            _people_out(tile[:here], carried, start, mine, together, lanes)
         for i in range(here):
-            for k in range(columns):
-                sums[s, column + k] += tile[i, k]
+            _count_in(counted, 0, tile, i, lanes)
         for g in range(entering.groups.shape[0]):
             _back_block(form, entering, g, b, 1, tile[:here], held, rows[entering.ahead[entering.start[g]] :], total[g * GROUP :], lanes)
+    sums[s, column : column + columns] = counted[0, :columns]
     into = found[s * records : (s + 1) * records]
     into[:] = 0.0
     for g in range(entering.groups.shape[0]):
