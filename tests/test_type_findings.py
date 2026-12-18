@@ -32,8 +32,9 @@ def row(trait: str, rounds: int, quantity: str, truth: float, mean: float, half:
 def test_coverage_counts_the_traits_whose_interval_holds_the_truth() -> None:
     rows = [row(trait, 60, "genetic_variance", 1.0, 1.0, 0.1, group="all") for trait in "abc"]
     rows += [row("a", 60, "share", 0.3, 0.25, 0.1), row("b", 60, "share", 0.3, 0.15, 0.1), row("c", 60, "share", 0.0, 0.0105, 0.01, acting=0)]
-    found = {line[2:4]: line[4:] for line in coverage(rows)}
-    np.testing.assert_allclose(found["deletion", "share"], (2, 0.5, 1.0, 0.5, 0.0, 0.4 / 0.6, 0.4 / 0.6))
+    found = {line[1:3]: line[3:] for line in coverage(rows)}
+    np.testing.assert_allclose(found["acting: deletion", "share"], (2, 0.5, 1.0, 0.5, 0.0, 0.4 / 0.6, 0.4 / 0.6, 0.2 / 0.02**0.5))
+    np.testing.assert_allclose(found["deletion", "share"], (3, 2 / 3, 1.0, 1 / 3, 0.0, 0.4105 / 0.6, 0.4105 / 0.6, 0.1895 / 0.0201**0.5))
     assert found["nothing: deletion", "share"][:5] == (1, 1.0, 1.0, 0.0, 0.0)
 
 
