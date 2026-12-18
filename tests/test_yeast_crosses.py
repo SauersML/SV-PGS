@@ -55,10 +55,12 @@ def test_ridge_is_the_contests_and_reaches_what_it_promises(tmp_path):
         score = np.load(tmp_path / "fits" / tmp_path.name / trait / "ridge.npz")["genetic_mean"]
         reached.append(np.corrcoef(score, outcome[~training])[0, 1] ** 2)
     yeast_crosses.ridge(tmp_path, tmp_path / "fits", cross[~training], standardized=True)
+    varied = codes[codes[:, training].std(axis=1) > 0]  # a record that is the same in everybody has no standard deviation to go by
+    assert 0 < varied.shape[0] < codes.shape[0]
     for standardized, name in ((False, "ridge"), (True, "ridge_standardized")):
         score = np.load(tmp_path / "fits" / tmp_path.name / trait / f"{name}.npz")["genetic_mean"]
-        means, effects = methods.ridge(codes[:, training], covariates[training], outcomes[trait][training], standardized=standardized)
-        known = effects @ (codes[:, ~training] / CODES_PER_DOSAGE - means[:, None])
+        means, effects = methods.ridge(varied[:, training], covariates[training], outcomes[trait][training], standardized=standardized)
+        known = effects @ (varied[:, ~training] / CODES_PER_DOSAGE - means[:, None])
         assert score == pytest.approx(known - known.mean(), abs=1e-3 * known.std())
     assert np.mean([row["expected"] for row in promised]) == pytest.approx(np.mean(reached), abs=0.02) and np.mean(reached) > 0.05
 

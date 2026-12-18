@@ -12,7 +12,7 @@ import numpy as np
 
 from all_of_us import measurement_model
 from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE
-from all_of_us.trait_definitions import DiseaseDefinition, disease_of, trait_named
+from all_of_us.trait_definitions import DISEASE_DEFINITIONS, MEASUREMENT_DEFINITIONS, DiseaseDefinition, disease_of, trait_named
 from all_of_us.trait_queries import workspace_client
 from sv_pgs import artifact, fit_model
 from sv_pgs.code_arrays import Codec
@@ -169,7 +169,8 @@ class PoppedSidecars:
 class PanelInputs:
     """The pre-registered panel test, frozen before any test phenotype is
     read: the outer fold its per-trait tests are read on, and each trait's non-negative weight, proportional to the
-    trait's expected z under a power model that uses no SV biology."""
+    trait's expected z under a power model that uses no SV biology. No weights where the run lacks one of the panel's traits:
+    the test was planned for all of them, so it isn't made."""
 
     primary_fold: int
     weights: tuple[tuple[str, float], ...]
@@ -184,14 +185,18 @@ class PanelInputs:
         if not _is_integer(fold) or not 0 <= fold < fold_count:
             raise ValueError(f"panel primary_fold must be an integer fold in [0, {fold_count}).")
         weights = raw["weights"]
-        if not isinstance(weights, Mapping) or set(weights) != set(phenotypes):
-            raise ValueError("panel weights name every disease and trait of the run, each once.")
-        values = [weights[name] for name in phenotypes]
+        defined = {definition.canonical_name for definition in (*DISEASE_DEFINITIONS, *MEASUREMENT_DEFINITIONS)}
+        if not isinstance(weights, Mapping):
+            raise ValueError("panel weights are a number for each of the panel's diseases and traits.")
+        if unknown := sorted(set(weights) - {*phenotypes, *defined}):
+            raise ValueError(f"panel weights name {', '.join(unknown)}, which neither the run nor the package defines.")
+        values = list(weights.values())
         if not all(_is_number(value) and 0 <= value < np.inf for value in values):
             raise ValueError("panel weights are finite and non-negative.")
         if not sum(values) > 0:
             raise ValueError("panel weights cannot all be 0.")
-        return cls(primary_fold=int(fold), weights=tuple((name, float(weights[name])) for name in phenotypes))
+        tested = [name for name in phenotypes if name in weights] if set(weights) <= set(phenotypes) else []
+        return cls(primary_fold=int(fold), weights=tuple((name, float(weights[name])) for name in tested))
 
 
 @dataclass(frozen=True, slots=True)

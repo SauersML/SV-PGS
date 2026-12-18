@@ -239,6 +239,7 @@ class Plan:
         self.spec = spec
         self.staging = f"{ROUNDS}/{spec['round']}"
         self.env_home = spec["env_from"]
+        self.own_ledger = ""
         self.work = Path(tempfile.mkdtemp(prefix="round-"))
         self.files: dict = {}
         self.runs: list = []
@@ -304,6 +305,7 @@ def submitted(recorded: dict) -> Plan:
     """The plan of one job that submit.py has submitted, from its file (``submit.record``): it has nothing to stage or to submit, only to follow."""
     environment = dict(recorded["job"], SPEND_ROUND=recorded["round"], SPEND_CAP_USD=str(recorded["spend_cap_usd"]))
     plan = Plan({**recorded, "arms": [], "traits": [], "env_from": environment["RUN_ID"]})
+    plan.own_ledger = environment["RUN_ID"] if environment.get("OWN_CAP") else ""
     plan.jobs.append(_job("", environment["FIT_ARMS"] if environment["FIT_ARMS"] in ARMS else "", environment))
     return plan
 
@@ -633,6 +635,10 @@ class Follower:
             except RoundError as error:
                 print(f"follow.log not copied to the bucket: {error}", file=sys.stderr, flush=True)
 
+    def reserved(self) -> dict:
+        """The jobs of the ledger that the plan's count in: the study's, or its run's own (OWN_CAP)."""
+        return self.cloud.reserved(self.plan.own_ledger)
+
     def record(self, name: str):
         """A job's record, read once a pass (a terminal one once)."""
         if name not in self.records:
@@ -692,7 +698,7 @@ class Follower:
         ledger counts them when it reserves the next one (budget_guard.submit). One that is over counts at its cost there; before the ledger has it, at
         what Batch's record of its tasks gives (budget_guard.cost); and where Batch has no whole record of them, or no such job any more, at the most it could
         cost. A record that cannot be read fails the pass. A job the ledger never held and Batch doesn't know was never submitted."""
-        ledger, over, going = self.cloud.reserved(), [], []
+        ledger, over, going = self.reserved(), [], []
         chained = [job["name"] for entry in self.plan.jobs for job in self.chain(entry)]
         for name in dict.fromkeys([*chained, *(name for name, entry in ledger.items() if entry.get("round") == self.plan.spec["round"])]):
             entry, record = ledger.get(name, {}), self.record(name)
@@ -711,8 +717,8 @@ class Follower:
 
     def free_slot(self, run: str) -> str:
         """The first of train-3, train-4, ... (after SLOTS) that names no job of ``run`` in Batch or in
-        the study's ledger."""
-        reserved = self.cloud.reserved()
+        the ledger."""
+        reserved = self.reserved()
         return next(slot for slot in (f"train-{number}" for number in itertools.count(3))
                     if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
 
@@ -758,7 +764,7 @@ class Follower:
             submit(job, self.launcher)
         except RoundError as error:
             self.say("not submitted", job=job["name"], reason=job["reason"], why=str(error)[-300:])
-            if job["name"] not in self.cloud.reserved():
+            if job["name"] not in self.reserved():
                 self.write_chain(entry, before)
             raise
         self.say("submitted", job=job["name"], reason=job["reason"], attempts=int(chosen["MAX_RETRIES"]) + 1, most_usd=round(_most(chosen), 2), spent_usd=round(math.fsum(over), 2),
@@ -769,7 +775,7 @@ class Follower:
         """The planned job submitted where nothing reserved its slot. A slot reserved with no job in Batch and no chain is a job
         someone deleted, or one whose launcher stopped halfway: once the reservation is SUBMITTING_SECONDS old (a submission
         still running has its job by then) it is ended, not submitted again. Before that it waits."""
-        reserved = self.cloud.reserved().get(entry["name"])
+        reserved = self.reserved().get(entry["name"])
         if reserved is None:
             self.send(entry, self.first(entry))
         elif self.clock() - reserved.get("reserved_at", 0) < SUBMITTING_SECONDS:
@@ -811,8 +817,8 @@ class Follower:
             state = self.state(entry)
             if state == "DELETED":
                 # A follower that stopped, or could not read the ledger, after it recorded the job and before it was reserved.
-                if jobs[-1]["name"] not in self.cloud.reserved():
-                    self.say("never submitted", job=jobs[-1]["name"], why="the study's ledger never held it: the next pass tries again")
+                if jobs[-1]["name"] not in self.reserved():
+                    self.say("never submitted", job=jobs[-1]["name"], why="its ledger never held it: the next pass tries again")
                     if self.cloud.execute:
                         self.write_chain(entry, jobs[:-1])
                     continue

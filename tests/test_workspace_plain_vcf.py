@@ -19,7 +19,7 @@ import pytest
 from all_of_us import direct_sv, store
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.pipeline import run_pipeline
-from all_of_us.run import COMPLETE_FILE, STEP_NAMES, remove_own
+from all_of_us.run import BATCHES, COMPLETE_FILE, STEP_NAMES, remove_own
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASS_LEGEND, encode_dosage_milli
 from tests.workspace import (
     BUDGET,
@@ -382,14 +382,12 @@ def test_a_record_is_written_after_the_files_it_calls_done_are_on_the_disk(works
 
     def checked(source: Path, target: Path) -> None:
         source, target = Path(source), Path(target)
-        if target.name.endswith(".statistics.npz"):
-            kind, files = "batch", [target.with_name(target.name.replace(".statistics.npz", ".npy"))]
-        elif target.parent.name == "chromosomes":
+        if target.parent.name == "chromosomes":
             held = [path for path in target.parent.parent.rglob("*") if path.is_file()]
             names = {target.stem, f"{target.stem}.npy", f"{target.stem}.npz"}
             kind, files = "chromosome", [path for path in held if names & {*path.parts} and not {"batches", "blocks"} & {*path.parts}]
         elif target.name == COMPLETE_FILE:
-            kind, files = "step", [path for path in target.parent.rglob("*") if path.is_file()]
+            kind, files = "batch" if BATCHES in target.parts else "step", [path for path in target.parent.rglob("*") if path.is_file()]
         else:
             return replace(source, target)
         assert files

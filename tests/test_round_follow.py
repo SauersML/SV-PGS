@@ -290,6 +290,11 @@ def test_a_store_s_job_is_followed_too_and_the_next_converts_what_is_left(tmp_pa
     assert (sent["BUDGET_SLOT"], sent["THROUGH"], sent["STORE_SHARDS"], sent["TASK_COUNT"]) == ("train-3", "store", "0 2", "2")
     # Together they can cost what the first alone could have.
     assert follower.cap == 40.0
+    # A job that counts in its run's own ledger is followed by that one, and so are those that go on from it.
+    own = planner.submitted({**json.loads(file.read_text()), "job": {**json.loads(file.read_text())["job"], "OWN_CAP": "1"}})
+    (run / budget_guard.LEDGER).write_text(json.dumps({"jobs": {"svpgs-base-store-1": {"most_usd": 3.0}}}))
+    assert own.jobs[0]["environment"]["OWN_CAP"] == "1"
+    assert planner.Follower(own, planner.Gcloud(BUCKET, True), cloud, "p", "r").reserved() == {"svpgs-base-store-1": {"most_usd": 3.0}} != follower.reserved()
 
 
 def test_the_follower_ends_with_the_round_and_stops_on_stop(tmp_path, cloud) -> None:  # noqa: F811

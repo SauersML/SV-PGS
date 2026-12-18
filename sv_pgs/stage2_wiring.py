@@ -81,6 +81,7 @@ from sv_pgs.store_block_source import (
 from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, reading_bytes
 from sv_pgs.trait_data import DualGaussian
 from sv_pgs.trait_fit import FitCertificate, scoring_models
+from sv_pgs.variant_typing import REPLACED_BASE
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -107,8 +108,8 @@ _STAGE0_KEY = 1 + len(("fit", "scoring"))
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
 """Sidecar columns that are a measurement's reliability (``store_log_reliability``), never annotations."""
 
-IDENTIFIER_COLUMNS = ("tr_locus",)
-"""Sidecar columns that name a record's locus (the workspace pipeline's TR locus id): a label, never a quantity, so
+IDENTIFIER_COLUMNS = ("tr_locus", REPLACED_BASE)
+"""Sidecar columns that name a record's locus (the workspace pipeline's TR locus id) or its bases: a label, never a quantity, so
 never a smooth's argument."""
 
 

@@ -112,7 +112,7 @@ if [ -n "$runtime" ] && [ -z "$prebuilt" ] && ! ls "$runtime"/*/COMPLETE > /dev/
     > "$RUN/runtime-publish.log" 2>&1 &
   publisher=$!
 fi
-export WORKSPACE_CDR GOOGLE_PROJECT SVPGS_GCS_MOUNTS TMPDIR="$RUN/tmp"
+export WORKSPACE_CDR GOOGLE_PROJECT QUERY_CAP_USD SVPGS_GCS_MOUNTS TMPDIR="$RUN/tmp"
 mkdir -p "$TMPDIR"
 # google-auth 2.4x reaches the metadata server over mTLS when the VM offers its certificates, and the Batch image's do not verify
 # ("CERTIFICATE_VERIFY_FAILED"): the job then had no credentials. Plain HTTP to it never leaves the VM.

@@ -26,7 +26,7 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
-from scipy.special import ndtr
+from scipy.special import logit, ndtr
 from scipy.stats import qmc
 
 from benchmarks import panel_people, profile_log
@@ -34,8 +34,9 @@ from benchmarks.machine import peak_gb
 from benchmarks.prior_study.arms import laws_learned, learned_with, replaced
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASS_SHARE, CODES_PER_ALLELE, CLASSES, chromosome, imputed, principal_components, records_of
-from benchmarks.studies import Study, judged, risks
+from benchmarks.studies import Study, calibrated, judged, risks
 from sv_pgs import law_learning
+from sv_pgs.config import TraitType
 from sv_pgs.effect_law import Nodes, SavedLaw, nodes_of, second_moment
 from sv_pgs.learned_fit import GivenLaw
 
@@ -245,9 +246,10 @@ def told_law(law: object, seen: Sequence[Mapping[str, list]]) -> dict[str, list]
     return fields | next(found for found in seen if found["numbers"] == fields["numbers"])
 
 
-def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "learned") -> list[dict[str, object]]:
+def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "learned", as_numbers: bool = False) -> list[dict[str, object]]:
     """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. A trait without a fit has
-    an r2 of 0. Its seconds are those of all traits together. The posterior goes to the file ``keep``, the log beside it. ``law``: one of ``LAWS``."""
+    an r2 of 0. Its seconds are those of all traits together. The posterior goes to the file ``keep``, the log beside it. ``law``: one of ``LAWS``.
+    ``as_numbers``: the zeros and ones of yes/no traits are fitted as if they were measurements."""
     from benchmarks import fitting
     from sv_pgs import fit_model
     from sv_pgs.artifact import predict, save_model
@@ -269,7 +271,8 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
         started = time.perf_counter()
         given = contextlib.nullcontext() if law in ("learned", "unannotated") else replaced(fit_model, fit_models=partial(fit_model.fit_models, laws=[drawn_law(study, law == "flat")] * count))
         with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log), laws_learned() as learned, laws_at_records() as seen, given:
-            model = fit_model.fit(fitting.request(store, study.covariates, study.traits, training, annotated_prior=law != "unannotated", budget=budget, work_dir=root / "work", seed=SEED))
+            kinds = {"trait_types": (TraitType.QUANTITATIVE,) * count} if as_numbers else {}
+            model = fit_model.fit(fitting.request(store, study.covariates, study.traits, training, **kinds, annotated_prior=law != "unannotated", budget=budget, work_dir=root / "work", seed=SEED))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
         save_model(root / "model", model)
@@ -280,7 +283,11 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
         if f"trait{trait}" in predicted.failed:
             return {"r2": 0.0, "slope": np.nan}
         means, expected = (values[:, column[f"trait{trait}"]] for values in (predicted.genetic.means, predicted.predictive_mean))
-        return judged(study, trait, means) | (risks(study, trait, means, expected) if binary else {})
+        found = judged(study, trait, means)
+        if as_numbers:
+            return found | calibrated(study, trait, expected, False)
+        # A chance that was rounded to 0 or 1 has no log odds that a calibration could use.
+        return found | risks(study, trait, means, expected) | calibrated(study, trait, logit(np.clip(expected, 1e-15, 1 - 1e-15)), True) if binary else found
 
     if keep is not None:
         laws = [learned_with(learned, np.asarray(scoring.coefficients))[1] or {} for scoring in model.scoring]
