@@ -6,7 +6,7 @@ person decides whether to stage, submit or follow anything, never an agent.**
 | File | What it does |
 | --- | --- |
 | `stage.sh` | uploads the source, the locked environment and a run's config, made from `run_config.template.json` |
-| `submit.py` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs or on CPUs alone), after it has shown which steps the job will keep and which it will run; without arguments it lists its settings |
+| `submit.py` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs or on CPUs alone), after it has looked for every file that the run config names and has shown which steps the job will keep and which it will run; without arguments it lists its settings |
 | `round.py` | plans, starts and follows a round: one run for each trait, with a fit job for each arm |
 | `follow.sh` | keeps `round.py --follow` running on the app |
 | `budget_guard.py` | the study's ledger: no job starts that could take the study over its cap |

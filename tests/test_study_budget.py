@@ -33,6 +33,7 @@ def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
     versions = re.search(r"^STEP_VERSIONS = \{.*?^\}\n", source, re.M | re.S)[0]
     for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7"):
         put(tmp_path, f"gs://workspace/svpgs/{run}/source/all_of_us/run.py", versions)
+        put(tmp_path, f"gs://workspace/svpgs/{run}/run_config.json", json.dumps({"disease_likelihood": "bernoulli"}))
     put(tmp_path, LEDGER, json.dumps(ledger))
     # The launcher calls python3: the one that runs the test, not a system's old one.
     environment = dict(os.environ, PATH=os.pathsep.join([str(tmp_path), os.path.dirname(sys.executable), os.environ["PATH"]]), FAKE_CLOUD=str(tmp_path))
