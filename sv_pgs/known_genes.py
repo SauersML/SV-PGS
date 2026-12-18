@@ -16,6 +16,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -36,6 +37,7 @@ FILE = Path(__file__).with_name("known_genes.npz")
 BUILD = "GRCh38"
 SOURCES = ("genes", "tolerance", "elements")
 """The public tables (``function_annotations.TABLES``) that the package's is made from."""
+# Human autosomes, chr1 to chr22: a store has no others.
 _AUTOSOMES = tuple(f"chr{number}" for number in range(1, 23))
 _COPY_NUMBER, _SNV = (VARIANT_CLASSES.index(kind) for kind in (VariantClass.COPY_NUMBER, VariantClass.SNV))
 
@@ -174,4 +176,4 @@ def add_where_known(store: DosageStore) -> None:
 
 
 if __name__ == "__main__":
-    write_known_genes(Path(sys.argv[1]), Path(sys.argv[2]), processes=4)
+    write_known_genes(Path(sys.argv[1]), Path(sys.argv[2]), processes=len(os.sched_getaffinity(0)))
