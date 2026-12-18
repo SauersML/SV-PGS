@@ -13,8 +13,7 @@ import numpy as np
 
 from all_of_us.phenotypes import reportable_count
 from sv_pgs._typing import I64Array
-from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_ids import ResearchId
+from sv_pgs.dosage_store import HalfSamples, ResearchId
 
 ABSENT_COLUMN = -1
 

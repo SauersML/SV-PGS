@@ -21,27 +21,36 @@ from threadpoolctl import threadpool_info, threadpool_limits
 from sv_pgs import fit_model, full_data_fit, law_learning, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.cli import FAILED_FITS, main
+from sv_pgs.code_arrays import write_column
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
-    VARIANT_CLASS_LEGEND,
     VARIANT_CLASSES,
+    VARIANT_CLASS_LEGEND,
     DosageStore,
     VariantTable,
     variant_column_directory,
-    write_column,
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
-from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, search_bytes, set_bytes, unasked_bytes
+from sv_pgs.finished import discard
+from sv_pgs.fit_memory import (
+    FitSize,
+    curvature_bytes,
+    design_bytes,
+    modes_bytes,
+    once_bytes,
+    search_bytes,
+    set_bytes,
+    unasked_bytes,
+)
 from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.stage2_wiring import Memory, fit_places, host_beside_card, host_memory
 from sv_pgs.training_codes import TrainingCodes
-from sv_pgs.units import discard
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store

@@ -16,10 +16,9 @@ from typing import Any, Callable, Mapping, Sequence
 from all_of_us.bucket import DownloadFailed, Remote, download
 from all_of_us.config import ARMS, WorkspaceBindings, WorkspaceConfig
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.content_identity import file_digest, record_restored, require_whole_vcf
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.phase_timer import GB, timing
-from sv_pgs.units import sync
+from sv_pgs.finished import file_digest, record_restored, sync
+from sv_pgs.progress import GB, timing
 
 LOGGER = logging.getLogger(__name__)
 
@@ -50,7 +49,7 @@ FINISHERS = ".finishers"
 OFFSETS = ".offsets"
 """In a run's mirror, for each key of its fit step, the digest of the record offsets that the first job to fit has (``fit._fit_models``)."""
 RESTART_DIRECTORY = "restart"
-"""In a run directory, a folder for each arm of what a stopped fit goes on from (``sv_pgs.units``), and TABLES."""
+"""In a run directory, a folder for each arm of what a stopped fit goes on from (``sv_pgs.finished``), and TABLES."""
 TABLES = "tables"
 """The folder in RESTART_DIRECTORY of the sample tables that a phenotypes step has finished, until all are (``traits``)."""
 BATCHES = "batches"
@@ -59,6 +58,30 @@ ARM_DONE = "done"
 """The unit in an arm's folder of the effects step's BATCHES that says that all of the arm's parts are made (``effects.arm_done``)."""
 def json_digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+_BGZF_END = bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000")
+"""The empty block that ends every BGZF file (SAM specification, 4.1.2)."""
+
+
+def require_whole_vcf(path: Path) -> None:
+    """Refuse a VCF or BCF without its end. Cut at a block's end, a BGZF file reads as a shorter file; cut inside its last value, a
+    text reads as another value. A text cut at a line's end looks whole."""
+    with path.open("rb") as handle:
+        handle.seek(max(path.stat().st_size - len(_BGZF_END), 0))
+        end = handle.read()
+        if end == _BGZF_END:
+            return
+        handle.seek(0)
+        head = handle.read(len(_BGZF_END))
+    if head.startswith(b"##fileformat=VCF") and not end.endswith(b"\n"):
+        raise ValueError(f"{path}: its last line has no end; the file was cut short.")
+    # A gzip member with an extra field named BC. Any other file has no end block to look for.
+    if head.startswith(b"\x1f\x8b\x08\x04") and b"BC" in head:
+        raise ValueError(
+            f"{path}: the BGZF end-of-file block is missing. The file was cut short, or its writer left the block out, and the two look the "
+            "same: compare it with its source, and write a whole one again with bgzip or bcftools, which add the block."
+        )
 
 
 def genotype_file_fingerprint(path: Path) -> tuple[int, str]:

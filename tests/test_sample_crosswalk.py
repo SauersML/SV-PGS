@@ -12,8 +12,7 @@ from all_of_us.sample_crosswalk import (
     source_columns_for_store_samples,
     store_research_ids,
 )
-from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_ids import ResearchId, SampleName, SequencingId
+from sv_pgs.dosage_store import HalfSamples, ResearchId, SampleName, SequencingId
 
 
 def test_join_follows_the_crosswalk_and_never_matches_equal_names() -> None:

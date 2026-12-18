@@ -1,5 +1,9 @@
 # What do directly called SVs add when only a quarter of the people were called, and do they invent effects?
 
+<!-- version -->
+*Made with 6b27f6da (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** They add a little and invent nothing. With a strong signal (heritability .05 on 1,200 variants) r2 with the true genetic value
 rises by .0126 ± .0005, an eighth of what the true genotypes would add (.106); with a signal as in a real trait it rises by .0016 ± .0009, or by
 .0029 ± .0004 where the called people's trait is shifted. Where SVs have no effects the calls cost at most .0016 ± .0005, and at most 1 in 3,000

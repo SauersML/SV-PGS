@@ -20,11 +20,11 @@ from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.finished import Unit
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.prior_search import OuterFit
 from sv_pgs.scale_mixture import MixtureHyperparameters
-from sv_pgs.units import Unit
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
@@ -336,7 +336,7 @@ def test_fit_refuses_a_cohort_that_does_not_line_up(tmp_path: Path, store_root: 
 
 
 def test_a_refused_offset_is_refused_by_the_one_reliability_contract(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    """The request's offsets meet ``imputation_reliability.checked_log_reliability``, the contract every source of a
+    """The request's offsets meet ``annotation_design.checked_log_reliability``, the contract every source of a
     record's reliability meets, so the refusal names the first offending record and how many there are rather than
     repeating the rule in a second place that could drift from it."""
     cohort = _cohort(np.random.default_rng(4))

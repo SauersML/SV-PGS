@@ -16,6 +16,7 @@ import pytest
 from sv_pgs import fit_journal, law_learning, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian
+from sv_pgs.finished import Unit
 from sv_pgs.fit_journal import Gone, Journal, OtherCourse, carried, keeping, kept, named, once, pause, recorded, tell
 from sv_pgs.fit_model import fit
 from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
@@ -24,7 +25,6 @@ from sv_pgs.own_process import OwnProcess
 from sv_pgs.saved_values import Laid, encode
 from sv_pgs.shared_arrays import place_of
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.units import Unit
 from tests.stores import DRAWS, TRAINING, trait_problem, trait_request, trait_store
 from tests.test_binary_streamed import _problem
 

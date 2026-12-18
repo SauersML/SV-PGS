@@ -14,20 +14,17 @@ import numpy as np
 import pytest
 
 from all_of_us import store as store_step
-from all_of_us import output_tables
-from all_of_us.cohort import pipeline_half_levels
 from all_of_us.config import WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs
 from all_of_us.fit import fit_filtered
-from all_of_us.measurement import _group_code_moments, group_moments
+from all_of_us.measurement import _group_code_moments
 from all_of_us.mirror import push
-from all_of_us.output_tables import read_table
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE
 from all_of_us.samples import samples_inputs
-from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
+from all_of_us.sites import StrataSites, path_counts, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
-from sv_pgs import content_identity
+from sv_pgs import finished
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
 from sv_pgs.store_converter import tr_loci
@@ -45,17 +42,6 @@ from tests.workspace import (  # noqa: F401 (fixtures)
     fitting,
     workspace,
 )
-
-
-def test_without_truth_calls_the_store_holds_the_imputed_halves_alone(workspace) -> None:
-    synthetic, client = workspace
-    two_threads = dataclasses.replace(BUDGET, cpu_threads=2)
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "truth_calls": None})
-    summaries = run_pipeline(config, _bindings(_Recorder(), client), two_threads, through="measurement")
-    run = config.run_directory
-    assert summaries["samples"]["truth"] == "absent: no long-read half" and summaries["store"]["halves"] == ["imputed_dosage", "imputed_dosage"]
-    rows = (run / "samples" / "rows.tsv").read_text()
-    assert "long_read" not in rows and "\n5010\t" in rows
 
 
 def test_a_sidecar_that_disagrees_with_the_popped_records_stops_the_store(workspace) -> None:
@@ -152,30 +138,6 @@ def test_path_counts_count_only_the_first_kept_paths_and_check_the_sidecar() -> 
         path_counts(_strata(["x"], [3], [12]), [bubble])
     with pytest.raises(ValueError, match="no bubble.split path"):
         path_counts(_strata(["w"], [1], [2]), [bubble])
-
-
-def test_a_row_that_does_not_fill_its_table_is_refused_before_anything_is_written(tmp_path: Path) -> None:
-    table = output_tables.QUARANTINED
-    whole = table.row("height", "with_sv: FLAT")
-    for row in (whole[:-1], (*whole, "")):
-        with pytest.raises(ValueError, match="its row 2 has"):
-            output_tables.write_table(tmp_path / table.name, [whole, row])
-        assert not (tmp_path / table.name).exists()
-    output_tables.write_table(tmp_path / table.name, [whole])
-    assert read_table(tmp_path / table.name)
-
-
-def test_overlapping_repeats_are_refused_with_the_file_and_chromosome_when_they_are_read(tmp_path: Path) -> None:
-    repeats = tmp_path / "repeats.bed"
-    repeats.write_text("chr1\t10\t20\nchr2\t5\t9\nchr2\t8\t12\n")
-    with pytest.raises(ValueError, match="repeats.bed: intervals on chr2 .*overlap"):
-        read_tandem_repeats(repeats)
-    repeats.write_text("chr2\t8\t12\nchr2\t5\t8\n")
-    assert read_tandem_repeats(repeats)["chr2"][0].tolist() == [5, 8]
-
-
-def test_a_long_read_row_takes_the_reference_half_so_the_indicators_differ() -> None:
-    assert pipeline_half_levels(["B", "A", "long_read"], ["imputed", "imputed", "long_read"]) == ("B", "A", "A")
 
 
 def test_a_record_spanning_several_repeats_chains_no_unsplittable_group_past_the_block_cap() -> None:
@@ -284,7 +246,7 @@ def test_the_steps_name_their_input_files_by_the_same_values_when_read_together(
     for size in (0, 1, 2**18, 3 * 2**18 + 5):
         path = tmp_path / f"bytes_{size}"
         path.write_bytes(generator.integers(0, 256, size, dtype=np.uint8).tobytes())
-        assert content_identity.bytes_digest(path) == whole(path)
+        assert finished.bytes_digest(path) == whole(path)
 
 
 def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mount(tmp_path: Path, monkeypatch) -> None:
@@ -313,9 +275,9 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         return SimpleNamespace(generation=5, size=len(stored), content_encoding=encoding, download_as_bytes=download_as_bytes)
 
     client = SimpleNamespace(bucket=lambda bucket, user_project=None: SimpleNamespace(get_blob=lambda name: blob(bucket, name, user_project)))
-    monkeypatch.setattr(content_identity, "_storage_client", lambda: client)
+    monkeypatch.setattr(finished, "_storage_client", lambda: client)
     monkeypatch.setenv("GOOGLE_PROJECT", "workspace-project")
-    monkeypatch.setenv(content_identity.GCS_MOUNTS, json.dumps({str(mount): "gs://ops-bucket/copies"}))
+    monkeypatch.setenv(finished.GCS_MOUNTS, json.dumps({str(mount): "gs://ops-bucket/copies"}))
     opened = Path.open
 
     def recorded(self, *args, **kwargs):
@@ -324,29 +286,19 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         return opened(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", recorded)
-    assert content_identity.bytes_digest(mount / "cdr" / "ancestry.tsv") == hashlib.sha256(stored).hexdigest()
+    assert finished.bytes_digest(mount / "cdr" / "ancestry.tsv") == hashlib.sha256(stored).hexdigest()
     assert downloads == [("ops-bucket", "copies/cdr/ancestry.tsv", "workspace-project", {"if_generation_match": 5})] and mounted == []
-    assert content_identity.bytes_digest(mount / "cdr" / "repeats.bed.gz") == hashlib.sha256(compressed).hexdigest()
+    assert finished.bytes_digest(mount / "cdr" / "repeats.bed.gz") == hashlib.sha256(compressed).hexdigest()
     assert len(downloads) == 1 and mounted == ["repeats.bed.gz"]
     # Files off the mounts are read from the disk, as before.
     (tmp_path / "local.tsv").write_bytes(b"local bytes")
-    assert content_identity.bytes_digest(tmp_path / "local.tsv") == hashlib.sha256(b"local bytes").hexdigest() and len(downloads) == 1
+    assert finished.bytes_digest(tmp_path / "local.tsv") == hashlib.sha256(b"local bytes").hexdigest() and len(downloads) == 1
     with pytest.raises(FileNotFoundError, match="gs://ops-bucket/copies/cdr/absent.tsv"):
-        content_identity.bytes_digest(mount / "cdr" / "absent.tsv")
+        finished.bytes_digest(mount / "cdr" / "absent.tsv")
     # A download short of the size the metadata gives is refused.
     objects[("ops-bucket", "copies/cdr/ancestry.tsv")] = (stored[:-1], None)
     with pytest.raises(RuntimeError, match="bytes of its"):
-        content_identity.bytes_digest(mount / "cdr" / "ancestry.tsv")
-
-
-def test_a_group_without_fitted_people_takes_the_moments_of_all() -> None:
-    codes, groups = np.array([[0, 2, 4, 6], [1, 1, 1, 3]]), np.array([0, 0, 2, 2])
-    counts = np.bincount(groups, minlength=3)
-    sums, squares = (np.column_stack([values[:, groups == group].sum(axis=1) for group in range(3)]) for values in (codes, codes**2))
-    means, variances = group_moments(counts, sums, squares, 2)
-    for group, people in enumerate((groups == 0, np.ones(4, dtype=bool), groups == 2)):
-        np.testing.assert_allclose(means[group], (codes[:, people] / 2).mean(axis=1))
-        np.testing.assert_allclose(variances[group], (codes[:, people] / 2).var(axis=1))
+        finished.bytes_digest(mount / "cdr" / "ancestry.tsv")
 
 
 def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:

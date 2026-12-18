@@ -9,9 +9,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS, DosageStore
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS
+from sv_pgs.dosage_store import DosageStore, StoreRowReader, finish, row_chunks
 from sv_pgs.memory_broker import HOST, MemoryBroker, memory_scope
-from sv_pgs.store_rows import StoreRowReader, finish, row_chunks
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stores import write_store

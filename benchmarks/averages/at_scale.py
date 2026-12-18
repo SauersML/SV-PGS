@@ -53,12 +53,12 @@ class Watched(PieceChains):
         self.seconds["products"] += time.perf_counter() - began - (self.seconds["draws"] + self.seconds["residuals"] - others)
 
     @staticmethod
-    def drawn(fits: list[Any], *arguments: Any) -> np.ndarray:
+    def drawn(fits: list[Any], *arguments: Any) -> tuple[np.ndarray, ...]:
         """The package's ``_drawn``: one trait is fitted here, so one fit's chains move."""
         (own,), began = fits, time.perf_counter()
-        steps = _drawn(fits, *arguments)
+        found = _drawn(fits, *arguments)
         own.seconds["draws"] += time.perf_counter() - began
-        return steps
+        return found
 
     def _move_by(self, *arguments: Any) -> np.ndarray:
         began, curvature = time.perf_counter(), super()._move_by(*arguments)

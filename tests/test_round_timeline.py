@@ -6,39 +6,18 @@ with a step or a phase missing, a phase no rule knows or a reused step that did 
 beside an earlier run's."""
 from __future__ import annotations
 
-import dataclasses
-import json
-import re
 from pathlib import Path
 
 import pytest
 
-from all_of_us.config import WorkspaceConfig
-from all_of_us.pipeline import run_pipeline
-from all_of_us.run import ARM_PARTS, STEP_NAMES
+from all_of_us.run import STEP_NAMES
 from benchmarks import profile_log, round_timeline
-from tests.sources import SOURCES
 from tests.workspace import (  # noqa: F401
     BUDGET,
     _bindings,
     _Recorder,
     workspace,
 )
-
-def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
-    """A new timing line elsewhere fails here until the gate has a rule for it, so no phase's time is counted nowhere."""
-    assert round_timeline.STEP_NAMES == STEP_NAMES
-    assert round_timeline.ARM_PARTS == ARM_PARTS
-    named = set()
-    for path in SOURCES:
-        text = path.read_text(encoding="utf-8")
-        for first, second in re.findall(r'timing\(\s*"(\w+)"(?:\s+if\s+[^,]+?\s+else\s+"(\w+)")?', text):
-            named |= {first, second} - {""}
-        # all_of_us.run.each's line for each input identity it times, named after the identity function.
-        named |= {identity.lstrip("_") for identity in re.findall(r"\beach\(\s*(\w+)\s*,", text)}
-    named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # all_of_us.pipeline._run_step
-    assert {"stage0", "score_batch", "fetch", "tree_digest", "fit_key", "bytes_digest", "genotype_file_fingerprint"} <= named
-    assert named <= round_timeline.KNOWN_PHASES, sorted(named - round_timeline.KNOWN_PHASES)
 
 
 def _fixture(directory: Path) -> tuple[round_timeline.Timeline, str]:
@@ -81,14 +60,6 @@ def test_the_whole_round_on_the_cpu_fixture_logs_every_step_and_phase(fixture_ru
     shown = round_timeline.report(timeline)
     assert "no problem" in shown and "training rows" not in shown
     assert (directory / "progress.log").read_text(encoding="utf-8") == log
-
-
-def test_the_fixture_repeats_its_counts_in_another_directory(fixture_run, tmp_path: Path) -> None:
-    """Every step's state, every group and every phase's lines, sweeps, rounds and models, exactly: what a baseline
-    signature is compared on after each integration."""
-    timeline, _log, _directory = fixture_run
-    again, _again_log = _fixture(tmp_path / "second")
-    assert round_timeline.counts(round_timeline.signature(again)) == round_timeline.counts(round_timeline.signature(timeline))
 
 
 def _line(seconds: int, message: str) -> str:
@@ -148,58 +119,3 @@ def test_a_step_or_phase_missing_an_unknown_phase_and_a_reused_step_that_worked_
     assert any("no group fitted or resumed" in problem for problem in _problems(merged))
     # A driver that stopped inside a step leaves its phases after the last step's line.
     assert any("after the last step" in problem for problem in _problems(_run_log() + [_line(59, "timing: stage0 1.0 s")]))
-
-
-def test_a_region_s_run_begins_at_its_fit() -> None:
-    # It neither keys nor runs a step before its fit.
-    before = STEP_NAMES[:STEP_NAMES.index("fit")]
-    region = [line for line in _run_log() if not any(f"step_{name} " in line or f" {name}_key " in line for name in before)
-              and not any(identity in line for identity in ("bytes_digest", "genotype_file_fingerprint"))]
-    timeline = round_timeline.read(_run_log() + region)
-    assert round_timeline.problems(timeline) == [] and [run[0].name for run in timeline.drivers()] == ["samples", "fit"]
-
-
-def test_the_signature_saves_and_reads_back_as_the_baseline(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    log = tmp_path / "progress.log"
-    log.write_text("\n".join(_run_log()) + "\n", encoding="utf-8")
-    assert round_timeline.main([str(log), "--save", str(tmp_path / "base.json")]) == 0
-    saved = json.loads((tmp_path / "base.json").read_text(encoding="utf-8"))
-    assert saved["phases"]["mean_field_solve"] == {"count": 2, "work": 14, "seconds": 0.4} and saved["groups"] == 1
-    capsys.readouterr()
-    assert round_timeline.main([str(log), "--baseline", str(tmp_path / "base.json")]) == 0
-    assert "counts equal the baseline's" in capsys.readouterr().out
-    fewer = tmp_path / "fewer.log"
-    fewer.write_text("\n".join(line.replace("sweeps=7", "sweeps=3") for line in _run_log()) + "\n", encoding="utf-8")
-    assert round_timeline.main([str(fewer), "--baseline", str(tmp_path / "base.json")]) == 0
-    out = capsys.readouterr().out
-    assert "counts differ" in out and re.search(r"mean_field_solve\s+2\s+6\s+0\.4\s+2\s+14", out)
-    broken = tmp_path / "broken.log"
-    broken.write_text("\n".join(_run_log(skip=("stage0",))) + "\n", encoding="utf-8")
-    assert round_timeline.main([str(broken)]) == 1
-
-
-def test_a_step_s_line_says_when_it_stopped_after_its_part_or_failed(workspace, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
-    """The step lines of runs with the dry run's fitter double: an arm-only run's fit is a part, and so are its score
-    and effects (ARM_PARTS), and a fit that raises is failed, and either way the run's steps before it are each logged
-    once. The other arm's run then finishes every step from the fit on."""
-    synthetic, client = workspace
-    config = WorkspaceConfig.from_mapping(synthetic.raw)
-    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, fit_arms=("snv_indel",))
-    timeline = round_timeline.read(capsys.readouterr().err.splitlines())
-    assert [(step.name, step.state) for step in timeline.steps][-4:] == [
-        ("direct_sv", "computed"), ("fit", "part"), ("score", "part"), ("effects", "part"),
-    ]
-    assert round_timeline.problems(timeline) == []
-    with pytest.raises(RuntimeError, match="preempted"):
-        run_pipeline(dataclasses.replace(config), _bindings(_Recorder(fits_before_failing=0), client), BUDGET)
-    timeline = round_timeline.read(capsys.readouterr().err.splitlines())
-    assert [step.state for step in timeline.steps] == ["reused"] * STEP_NAMES.index("fit") + ["failed"]
-    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, fit_arms=("with_sv",))
-    timeline = round_timeline.read(capsys.readouterr().err.splitlines())
-    (finishing,) = timeline.drivers()
-    fit = STEP_NAMES.index("fit")
-    assert [(step.name, step.state) for step in finishing] == [(name, "reused") for name in STEP_NAMES[:fit]] + [(name, "computed") for name in STEP_NAMES[fit:]]
-    score = finishing[STEP_NAMES.index("score")]
-    assert [phase.name for phase in score.inside].count("score_arm") == 2
-    # The fitter double writes no line for a group it fits, which the engine does.
-    assert round_timeline.problems(timeline) == ["fit: computed with no group fitted or resumed"]

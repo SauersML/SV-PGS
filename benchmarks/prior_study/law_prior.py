@@ -124,7 +124,7 @@ def table(arguments: argparse.Namespace) -> None:
 def laws(arguments: argparse.Namespace) -> None:
     from benchmarks import simulate
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.store_rows import StoreRowReader
+    from sv_pgs.dosage_store import StoreRowReader
 
     prior, records, people = dict(np.load(arguments.prior)), dict(np.load(arguments.cohort / "cohort" / "records.npz")), np.load(arguments.cohort / "cohort" / "people.npz")
     rows, offset = prior["store_rows"], prior["log_scale"]

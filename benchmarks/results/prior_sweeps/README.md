@@ -1,5 +1,9 @@
 # Does the score get better when Gibbs sweeps follow the fit?
 
+<!-- version -->
+*Made with 930eabbb (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Not everywhere, so they stay out. With 100 sweeps, r2 falls by .009 (standard error .006) on traits with few large effects, and the rule
 allowed .002. It rises by .022 (.004) in strong LD with many causal variants and by .014 (.006) on traits with 20% cases; with 5% cases nothing is certain.
 

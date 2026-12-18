@@ -22,12 +22,17 @@ from typing import NamedTuple
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array, NDArray
-from sv_pgs.config import VariantClass
-from sv_pgs.data import InputError
-from sv_pgs.dosage_store import DosageStore, variant_column_directory, write_column
+from sv_pgs.code_arrays import write_column
+from sv_pgs.config import InputError, VariantClass
+from sv_pgs.dosage_store import DosageStore, variant_column_directory
 from sv_pgs.gene_changes import OTHER_PROTEIN, SAME_PROTEIN, GeneChange, Transcript, Variant, gene_table, transcripts
 from sv_pgs.tables import write_packed
-from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, trimmed_allele_cores, variant_class_and_length
+from sv_pgs.variant_typing import (
+    COMMUNITY_SV_MINIMUM_LENGTH,
+    alt_is_symbolic_or_breakend,
+    trimmed_allele_cores,
+    variant_class_and_length,
+)
 
 
 class Table(NamedTuple):

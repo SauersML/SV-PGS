@@ -34,11 +34,12 @@ from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppre
 from all_of_us.run import ARM_DONE, BATCHES, Run, write_json
 from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
+from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
+from sv_pgs.finished import Unit, facts
 from sv_pgs.model_acceptance import require_scorable
-from sv_pgs.units import Unit, facts
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 LENGTH_DECADE = 10

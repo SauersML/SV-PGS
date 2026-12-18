@@ -12,10 +12,9 @@ import numpy as np
 from scipy import stats
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.artifact import FittedModel, Prediction, load_model, predict, without_failed
+from sv_pgs.artifact import FittedModel, Prediction, load_model, predict, with_fit
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import TraitType
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, effect_report
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, save_fit, work_folder
@@ -108,8 +107,7 @@ def score_people(result: Path, store_path: Path, table: Path, output: Path, budg
 
 
 def _score_people(result: Path, store_path: Path, table: Path, output: Path, beside: Path, budget: ComputeBudget) -> dict[str, str]:
-    model = load_model(result / MODEL)
-    failed, model = model.failed, without_failed(model)
+    (model,), failed = with_fit([load_model(result / MODEL)])
     with DosageStore.open(store_path) as store:
         people = People.read(table, _names(store), store_path)
         covariates = people.as_fitted(model.covariate_names)
@@ -198,22 +196,20 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
             raise InputError(f"{folder} has a model of other people, traits or covariates than this command asks for. Choose another name, or delete it")
         write_table(folder / PEOPLE, ("id", *traits), zip(people.names, *used_as.values()))
         whole.warn_endings()
-        failed, model = whole.failed, without_failed(whole)
+        (model,), failed = with_fit([whole])
         measured: list[tuple[object, ...]] = []
-        types: list[tuple[object, ...]] = []
-        if len(failed) < len(traits):
-            if held.any():
-                tell(f"scoring the {np.count_nonzero(held.any(axis=1)):,} people held out")
-                observed = {trait: request.targets[:, index] for index, trait in enumerate(request.model_names)}
-                rows, measured = _scored(model, store, people, np.flatnonzero(held.any(axis=1)), request.covariates, observed, used_as, budget)
-                write_table(folder / SCORES, SCORE_COLUMNS, [row for row in rows if row[-1] == HELD_OUT])
-                write_table(folder / ACCURACY, ACCURACY_COLUMNS, measured)
-            tell("what each type of variant contributes")
-            types = effect_report(
-                model.model_names, model.scoring, model.hyperparameters, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store,
-                _some(people, request.training.any(axis=1)), None, budget.host_bytes // 2, budget.cpu_threads,
-            )
-            write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
+        if held.any():
+            tell(f"scoring the {np.count_nonzero(held.any(axis=1)):,} people held out")
+            observed = {trait: request.targets[:, index] for index, trait in enumerate(request.model_names)}
+            rows, measured = _scored(model, store, people, np.flatnonzero(held.any(axis=1)), request.covariates, observed, used_as, budget)
+            write_table(folder / SCORES, SCORE_COLUMNS, [row for row in rows if row[-1] == HELD_OUT])
+            write_table(folder / ACCURACY, ACCURACY_COLUMNS, measured)
+        tell("what each type of variant contributes")
+        types = effect_report(
+            model.model_names, model.scoring, model.hyperparameters, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store,
+            _some(people, request.training.any(axis=1)), None, budget.host_bytes // 2, budget.cpu_threads,
+        )
+        write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
     summary = "\n".join([*_said_of_accuracy(measured, model), *_said_of_types(types), *_doubts(model, failed), *_files(folder, bool(measured))]) + "\n"
     aside = folder / f".{SUMMARY}"
     aside.write_text(summary, encoding="utf-8")

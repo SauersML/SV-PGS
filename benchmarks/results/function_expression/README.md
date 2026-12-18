@@ -1,5 +1,9 @@
 # Do the annotations of a structural variant predict which genes it moves?
 
+<!-- version -->
+*Made with 44169056 (2026-12-17).*
+<!-- /version -->
+
 *All but the answer and "What came out" was written before anything was counted or measured for this question.*
 
 **Question.** `sv-pgs annotate` describes a structural variant (SV, 50 bp or more) by the genes, conserved bases and regulatory elements that it changes. In
@@ -72,3 +76,7 @@ found no other feature than exons and nearness enriched among the SVs that move 
 
 Expression in one kind of cell isn't a trait. An SV that acts only in the brain looks harmless here. And effects on expression say nothing about effects that
 go through a changed protein.
+
+## Run it again
+
+[`run.toml`](run.toml) has the commands. The script is no longer on main but at `4416905699a0`.

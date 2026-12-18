@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from sv_pgs import content_identity
-from sv_pgs.content_identity import GCS_MOUNTS, file_digest
+from sv_pgs import finished
+from sv_pgs.finished import GCS_MOUNTS, file_digest
 
 
 class _Bucket:
@@ -26,7 +26,7 @@ def bucket_objects(monkeypatch):
     objects: dict[tuple[str, str], SimpleNamespace] = {}
     asked: list = []
     client = SimpleNamespace(bucket=lambda bucket, user_project=None: _Bucket(objects, bucket, user_project, asked))
-    monkeypatch.setattr(content_identity, "_storage_client", lambda: client)
+    monkeypatch.setattr(finished, "_storage_client", lambda: client)
     monkeypatch.setenv("GOOGLE_PROJECT", "workspace-project")
     monkeypatch.setenv(GCS_MOUNTS, json.dumps({"/mnt/disks/cdr": "gs://cdr-bucket/v8", "/mnt/disks/ops": "gs://ops-bucket"}))
     return objects, asked
@@ -80,21 +80,21 @@ def test_a_restored_file_is_known_by_its_restored_digest_until_it_changes(tmp_pa
         (store / name).parent.mkdir(parents=True, exist_ok=True)
         (store / name).write_bytes(data)
     expected = _serial_tree_digest(store)
-    monkeypatch.setenv(content_identity.RESTORED_DIGESTS, str(tmp_path / "restored-digests"))
-    content_identity.record_restored((path, hashlib.sha256(path.read_bytes()).hexdigest()) for path in store.rglob("*") if path.is_file())
+    monkeypatch.setenv(finished.RESTORED_DIGESTS, str(tmp_path / "restored-digests"))
+    finished.record_restored((path, hashlib.sha256(path.read_bytes()).hexdigest()) for path in store.rglob("*") if path.is_file())
     hashed = []
-    original = content_identity._hashed
+    original = finished._hashed
 
     def counted(path: str, stamp):
         hashed.append(Path(path).relative_to(store).as_posix())
         return original(path, stamp)
 
-    monkeypatch.setattr(content_identity, "_hashed", counted)
-    assert content_identity.tree_digest(store) == expected and hashed == []
+    monkeypatch.setattr(finished, "_hashed", counted)
+    assert finished.tree_digest(store) == expected and hashed == []
     assert file_digest(store / "MANIFEST.json") == hashlib.sha256(b"{}").hexdigest() and hashed == []
     # A rewrite moves the file's stamp (a new inode here, its change time in place), so its restored digest no longer applies.
     (store / "variants" / "chr1" / "position").write_bytes(b"2")
-    assert content_identity.tree_digest(store) == _serial_tree_digest(store) != expected
+    assert finished.tree_digest(store) == _serial_tree_digest(store) != expected
     assert hashed == ["variants/chr1/position"]
 
 
@@ -103,22 +103,22 @@ def test_a_tree_digest_reads_every_byte_whatever_the_files_stamps_say(tmp_path: 
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_bytes(data)
     # Coarse or remote metadata: every stamp the same, before and after a write.
-    monkeypatch.setattr(content_identity, "_stamp", lambda path: (1, 1, 1, 1, 1))
-    before = content_identity.tree_digest(tmp_path)
+    monkeypatch.setattr(finished, "_stamp", lambda path: (1, 1, 1, 1, 1))
+    before = finished.tree_digest(tmp_path)
     assert before == _serial_tree_digest(tmp_path)
     (tmp_path / "annotation").write_bytes(b"2")
-    assert content_identity.tree_digest(tmp_path) == _serial_tree_digest(tmp_path) != before
+    assert finished.tree_digest(tmp_path) == _serial_tree_digest(tmp_path) != before
 
 
 def test_restored_digests_are_kept_only_where_the_launcher_names_their_directory_and_a_disputed_one_is_ignored(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "codes"
     path.write_bytes(b"codes")
-    monkeypatch.delenv(content_identity.RESTORED_DIGESTS, raising=False)
-    content_identity.record_restored([(path, "0" * 64)])
+    monkeypatch.delenv(finished.RESTORED_DIGESTS, raising=False)
+    finished.record_restored([(path, "0" * 64)])
     assert file_digest(path) == hashlib.sha256(b"codes").hexdigest() and not list(tmp_path.glob("*.json"))
-    monkeypatch.setenv(content_identity.RESTORED_DIGESTS, str(tmp_path / "restored-digests"))
-    content_identity.record_restored([(path, hashlib.sha256(b"codes").hexdigest())])
-    content_identity.record_restored([(path, "1" * 64)])
+    monkeypatch.setenv(finished.RESTORED_DIGESTS, str(tmp_path / "restored-digests"))
+    finished.record_restored([(path, hashlib.sha256(b"codes").hexdigest())])
+    finished.record_restored([(path, "1" * 64)])
     # Two records that disagree on one file certify neither: the file is read.
     assert file_digest(path) == hashlib.sha256(b"codes").hexdigest()
     assert len(list((tmp_path / "restored-digests").glob("*.json"))) == 2 and not list((tmp_path / "restored-digests").glob(".*"))

@@ -35,7 +35,7 @@ from all_of_us.run import Run
 from all_of_us.score import Scores, read_scores
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.config import TraitType
-from sv_pgs.content_identity import bytes_digest
+from sv_pgs.finished import bytes_digest
 
 
 LOGGER = logging.getLogger(__name__)

@@ -26,18 +26,17 @@ import numpy as np
 import zstandard
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
-from sv_pgs.config import VariantClass
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, ZSTD_LEVEL
+from sv_pgs.config import InputError, VariantClass
 from sv_pgs.copy_number import copy_number_codes_per_unit, modal_copy_numbers
-from sv_pgs.data import InputError
 from sv_pgs.dosage_store import (
-    CODES_PER_DOSAGE, DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MAXIMUM_DOSAGE_MILLI, VARIANT_CLASSES, ZSTD_LEVEL, DosageStore, HalfSamples, VariantTable, encode_dosage_milli,
+    CODES_PER_DOSAGE, MAXIMUM_DOSAGE_MILLI, VARIANT_CLASSES, DosageStore, HalfSamples, VariantTable, encode_dosage_milli,
     sites_md5, write_half_codes, write_half_samples, write_manifest, write_variant_columns,
 )
-from sv_pgs.feature_identity import IDENTITY_FILE, chromosome_identity
+from sv_pgs.finished import IDENTITY_FILE, Unit, chromosome_identity, digest, remove_tree
 from sv_pgs.progress import kept_in, spelled, tell
 from sv_pgs.store_converter import REPORTED_R2_FIELDS, declared_header_fields, unbreakable_group_first
 from sv_pgs.tables import read_table, write_packed
-from sv_pgs.units import Unit, digest, remove_tree
 from sv_pgs.variant_typing import structural_variant_class_from_token, variant_class_and_length
 
 SITES_FILE = "sites.vcf.gz"

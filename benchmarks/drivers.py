@@ -389,8 +389,8 @@ def told_law(law: object) -> dict[str, list] | None:
 
 
 def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "learned") -> list[dict[str, object]]:
-    """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. Its seconds are those of
-    all traits together. The posterior goes to the file ``keep``, the log beside it. ``law``: one of ``LAWS``."""
+    """The package's fit of all traits together, for each trait; ``hidden``: every SV has one value in everybody. A trait without a fit has
+    an r2 of 0. Its seconds are those of all traits together. The posterior goes to the file ``keep``, the log beside it. ``law``: one of ``LAWS``."""
     from sv_pgs import fit_model
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
@@ -423,13 +423,19 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
             predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
         save_model(root / "model", model)
         verdicts = [profile_log.verdict(root / "model", trait) for trait in range(count)]
-    terms, means = model.certificate, predicted.genetic.means
+    terms, column = model.certificate, {name: place for place, name in enumerate(predicted.model_names)}
+
+    def score(trait: int) -> dict[str, float]:
+        if f"trait{trait}" in predicted.failed:
+            return {"r2": 0.0, "slope": np.nan}
+        means, expected = (values[:, column[f"trait{trait}"]] for values in (predicted.genetic.means, predicted.predictive_mean))
+        return judged(study, trait, means) | (risks(study, trait, means, expected) if binary else {})
+
     if keep is not None:
         laws = [learned_with(learned, np.asarray(scoring.coefficients))[1] or {} for scoring in model.scoring]
         keep_posterior(keep, study, model.scoring, [law | {"noise": np.array(noise)} for law, noise in zip(laws, model.noise_variance, strict=True)])
     return [{
-        **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
-        **verdicts[trait], "seconds": seconds, "peak_gb": peak,
+        **score(trait), **verdicts[trait], "seconds": seconds, "peak_gb": peak,
         "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
         "found_nothing": "yes" if found_nothing(terms)[trait] else "no", "settled": "yes" if terms["prior_settled"][trait] else "no",
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),

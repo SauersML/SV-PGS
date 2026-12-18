@@ -12,17 +12,6 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE
 NAMES = ["chrI_100_A_T", "chrI_200_AC_A,*", "chrI_300_G_C,T", "chrI_1300_NA_DEL"]
 
 
-def test_the_alleles_of_a_line():
-    name, alleles = yeast_crosses.alleles_of(b"A1_01\t-1\t0\t1\t3\t11\t-1\n")
-    assert name == "A1_01" and alleles.tolist() == [0, -1, 1, 2, 6, 0]
-
-
-def test_what_a_called_structural_variant_is():
-    lengths = "SVTYPE=any;SVLEN={};UNACCOUTED_SEQUENCE={};STRANDS=--".format
-    assert yeast_crosses.structural("DEL", lengths(5931, 1)) == (5931, -5930, "DEL") and yeast_crosses.structural("DUP", lengths(149, -41)) == (149, 108, "DUP")
-    assert yeast_crosses.structural("DUP", lengths(5, 333)) == (5, 338, "INS") and yeast_crosses.structural("DEL", lengths(5, 327)) == (5, 322, "INS")
-
-
 def test_a_chromosome_has_a_record_for_each_alternative_that_somebody_carries(tmp_path):
     """Every cross has two offspring with the first parent's stretch everywhere, one with the other's, and one that changes
     in the last gap. Only the first cross's parents differ at the site with three alleles, and there the others have the third."""

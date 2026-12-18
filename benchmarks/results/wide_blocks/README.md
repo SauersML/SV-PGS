@@ -1,5 +1,9 @@
 # Can all yes/no traits of a cohort share one Gram matrix, and how wide can a block be?
 
+<!-- version -->
+*Made with e7f6aada (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Yes, with the weights and the prior held. Blocks of 1,024 records with one unweighted correlation for all eight traits took 65 passes and ended at the
 same solution as panels of 32 with each trait's own Gram, which took 66. Four rounds in a block halve the passes; the r2 in new people stays the
 same (+.00003, standard error .003, over four orders of the records). Four blocks from far apart can step before the residual moves once for all of them: that costs at most a

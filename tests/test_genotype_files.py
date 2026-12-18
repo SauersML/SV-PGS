@@ -10,8 +10,7 @@ import pytest
 
 from sv_pgs import genotype_files
 from sv_pgs.artifact import sites_digest
-from sv_pgs.config import VariantClass
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore
 from sv_pgs.genotype_files import SITES_FILE, import_genotypes
 

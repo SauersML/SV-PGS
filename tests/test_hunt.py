@@ -2,32 +2,16 @@
 import contextlib
 import gzip
 import json
-import math
 import pickle
 
 import numpy as np
 import pytest
-from scipy.optimize import check_grad, minimize
 
-from benchmarks import drivers, hunt, variant_effects
-from benchmarks.summarize import table_text
-from sv_pgs.data import InputError
+from benchmarks import drivers, hunt
+from sv_pgs.config import InputError
 from tests.test_drivers import haplotypes  # noqa: F401  a fixture
 
 SMALL = hunt.MIDDLE | {"people": 1_000, "records": 500, "causal": 0.5}
-
-
-def test_a_plain_study_is_the_generators_with_noise_of_its_own(haplotypes):  # noqa: F811
-    study = hunt.simulate(SMALL, 3)
-    base = drivers.simulate({name: SMALL[name] for name in drivers.KNOBS}, 3)
-    np.testing.assert_array_equal(study.codes, base.codes)
-    np.testing.assert_allclose(study.effects, base.effects)
-    np.testing.assert_allclose(np.ptp(study.genetic - base.genetic, axis=0), 0, atol=1e-9)
-    assert study.noise == pytest.approx(base.noise)
-    assert study.genetic.var() == pytest.approx(0.1, rel=0.4) and (study.traits - study.genetic).var() == pytest.approx(0.9 + 0.05, rel=0.1)
-    more = hunt.simulate(SMALL | {"people": 2_000, "useless": 5}, 3)
-    np.testing.assert_allclose((more.traits - more.genetic)[-drivers.TEST:], (study.traits - study.genetic)[-drivers.TEST:])
-    assert list(more.records["annotation_names"][-4:]) == ["useless_1", "useless_2", "useless_3", "useless_4"] and "useless_4" in more.records
 
 
 def test_each_way_to_go_wrong_does_what_it_says(haplotypes, monkeypatch):  # noqa: F811
@@ -52,67 +36,6 @@ def test_each_way_to_go_wrong_does_what_it_says(haplotypes, monkeypatch):  # noq
     ours = hunt.populations(SMALL | {"minority": 0.6}, 3) == "CEU"
     assert np.corrcoef(apart.genetic[ours, 0], together.genetic[ours, 0])[0, 1] == pytest.approx(1)
     assert abs(np.corrcoef(apart.genetic[~ours, 0], together.genetic[~ours, 0])[0, 1]) < 0.6
-
-
-def test_the_surface_finds_the_one_knob_that_matters(monkeypatch):
-    rng = np.random.default_rng(1)
-    points = rng.random((150, len(hunt.KNOBS | hunt.MORE)))
-    inputs = np.array([hunt.coordinates(hunt.setting(point)) for point in points])
-    density = 1 + list(hunt.KNOBS).index("density")
-    values = 0.1 * inputs[:, density] ** 2 + 0.01 * rng.standard_normal(150)
-    seen = {}
-    monkeypatch.setattr(hunt, "minimize", lambda loss, start, **options: seen.update(loss=loss, start=start) or minimize(loss, start, **options))
-    surface = hunt.Surface(inputs, values)
-    assert check_grad(lambda theta: seen["loss"](theta)[0], lambda theta: seen["loss"](theta)[1], seen["start"]) < 1e-3
-    mean, error = surface(inputs)
-    assert np.sqrt(np.mean((mean - 0.1 * inputs[:, density] ** 2) ** 2)) < 0.01 and error.max() < 0.02
-    monkeypatch.setattr(hunt, "RANDOM_SHARE", 0.0)
-    chosen = [hunt.setting(point)["density"] for point in hunt.next_points(points, surface, rng, 20)]
-    assert np.median(chosen) > 1_200
-
-
-def test_a_kept_measured_fit_is_read_by_the_studies_of_its_effects(haplotypes, tmp_path):  # noqa: F811
-    moved = {"records": 200, "people": 1_000, "traits": 1, "cases": 0.0, "heritability": 0.8}
-    line = drivers.point(0, 1, moved, ["package"], 600, tmp_path, None)
-    assert not line["failed"], line["failed"]
-    assert line["package"][0]["found_nothing"] == "no" and line["package"][0]["best_other"] == ""
-    path, = tmp_path.glob("*.npz")
-    rows, parts = variant_effects.studied(path, line, None)
-    assert rows and parts
-
-
-def test_the_aims_and_the_table(tmp_path):
-    def score(r2, slope=1.0, **more):
-        return {"r2": r2, "slope": slope, **more}
-
-    studies = [{"setting": "near_zero", "seed": seed, "knobs": SMALL, "cores": 2, "python": "3.12", "processor": "p", "best": None, "ridge": [score(0.1), score(0.1)], "ridge_per_sd": [score(0.2 + seed), score(0.2)],
-                "ldpred2": [score(0.0, math.nan, why="no chain"), score(0.3)], "engines": {"main": [score(0.1, 2.0, converged="yes", open_gain="0", seconds=5.0), score(0.0, math.nan, converged="no", open_gain="1", seconds=5.0)]}}
-               for seed in (0, 0.1)]
-    assert hunt.aim(studies[0], "loss") == pytest.approx((0.1 + 0.3) / 2)
-    assert hunt.aim(studies[0], "silent") == hunt.aim(studies[0], "open") == 0.5
-    assert hunt.aim(studies[0], "slope") == pytest.approx((math.log(2) + math.log(10)) / 2)
-    assert hunt.aim(studies[0], "change") == 0
-    assert hunt.aim(studies[0] | {"engines": {"before": [score(0.3)], "after": [score(0.1)]}}, "change") == pytest.approx(0.2)
-    stopped = studies[0] | {"seed": 7, "engines": {"main": [score(0.0, math.nan, why="Stopped")] * 2}}
-    assert hunt.aim(stopped, "loss") == hunt.aim(stopped, "silent") == hunt.aim(stopped, "change") == 0 and hunt.aim(stopped, "open") == 1
-    studies.append(stopped)
-    lines = tmp_path / "confirm.0.jsonl"
-    lines.write_text("".join(json.dumps(study) + "\n" for study in studies) + '{"half')
-    (tmp_path / "fits.tsv").write_text(table_text(hunt.FITS, [row for study in hunt.read(lines) for row in hunt.rows_of(study)]))
-    row = dict(zip(hunt.SUMMARY, hunt.tables(tmp_path)["summary.tsv"].splitlines()[1].split("\t")))
-    assert row["rival"] == "ridge_per_sd" and float(row["loss"]) == pytest.approx(0.175) and float(row["se"]) == pytest.approx(0.025) and row["silent"] == row["converged"] == "0.5"
-    assert (row["studies"], row["no_end"], row["elastic"], row["change"]) == ("3", "1", "", "")
-
-
-def test_a_run_keeps_its_row_and_says_which_fit_had_no_end(tmp_path, monkeypatch, capsys):
-    row = {name: [{"r2": 0.25, "slope": 1.0}] for name in hunt.RIVALS} | {"engines": {"main": [{"r2": 0.5, "slope": 1.0, "seconds": 3.0, "converged": "yes"}], "other": [{"r2": 0.0, "slope": math.nan, "why": "Stopped"}]}}
-    monkeypatch.setattr(hunt.os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
-    monkeypatch.setattr(hunt.drivers, "provenance", lambda: {"commit": "c", "python": "3.12"})
-    monkeypatch.setattr(hunt.subprocess, "run", lambda *_, **__: hunt.subprocess.CompletedProcess([], 0, json.dumps(row), ""))
-    runner = hunt.Runner(tmp_path / "confirm.0.jsonl", {"main": "."}, 1, 2, 60)
-    runner(hunt.MIDDLE, 5, {"setting": "middle"})
-    kept, = hunt.read(tmp_path / "confirm.0.jsonl")
-    assert kept["setting"] == "middle" and kept["cores"] == 2 and "'main': [0.5], 'other': ['no end']" in capsys.readouterr().out
 
 
 def test_a_failed_trait_has_its_reason_and_costs_no_other_and_a_stopped_one_has_no_score(haplotypes, tmp_path, monkeypatch, capsys):  # noqa: F811

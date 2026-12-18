@@ -1,5 +1,9 @@
 # Does a fit predict better when it returns the visited state with the best V?
 
+<!-- version -->
+*Made with ee4955a6 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Hardly any difference was found. r2 was the same in 21 of 22 traits and .0001 lower in the last, the only one where the two versions seem to have returned different states.
 The rule was dropped for a simpler one that main has had since.
 

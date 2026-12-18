@@ -1,5 +1,9 @@
 # In strong LD the fit prefers a wrong prior. What cures it?
 
+<!-- version -->
+*Made with 4a2078f9 (2026-12-17), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Question.** SV-PGS learns its prior by maximizing a bound on the log evidence. The bound treats linked records as independent. Does it still have its
 highest value near the right prior? And if not, which change of the fit brings the lost accuracy back?
 

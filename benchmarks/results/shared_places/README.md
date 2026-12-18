@@ -1,5 +1,9 @@
 # Can diseases learn from each other where in the genome effects lie?
 
+<!-- version -->
+*Made with fe86a9f5 (2026-12-16), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *The question, the design, the guesses and the rule were written down before the first fit (277c9015).*
 
 **Question.** A score for a disease with few cases hardly knows where to look. If a hundred diseases are measured on the same people,

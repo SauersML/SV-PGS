@@ -16,8 +16,7 @@ from typing import TextIO
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array
-from sv_pgs.config import TraitType
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError, TraitType
 from sv_pgs.progress import tell
 
 MISSING = frozenset({"", "na", "nan", "n/a", "null", "."})

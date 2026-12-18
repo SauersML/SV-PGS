@@ -1,5 +1,9 @@
 # Do weights at each place of the genome, with 16 orders instead of 64, make whole fits better?
 
+<!-- version -->
+*Made with 21cb42d0 (2026-12-17), the newest of 5 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** On one simulated trait of 100,000 people and 100,000 records yes: r2 .4380 with 16 orders beside .4271 with 64 orders and one weight for each solution, one run each.
 On 240 small problems it makes no difference, -.0002 (standard error .0002), so the smaller number of orders costs nothing there. In regions with very many linked records, two of six
 fits lost .004 and .008 until each place was weighed beside the average elsewhere; since then none of the six loses more than .0022.

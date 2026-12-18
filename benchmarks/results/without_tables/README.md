@@ -1,5 +1,9 @@
 # Does a fit need tables of the correlation between records?
 
+<!-- version -->
+*Made with a7bd5467 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *Everything from "How it will be judged" on, and the first four paragraphs, was written before any fit was read.*
 
 **Question.** Before a quantitative trait is fitted, the package computes the correlations between neighbouring records and stores them. A band cut from

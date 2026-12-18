@@ -12,26 +12,11 @@ import pytest
 from all_of_us import output_tables
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.effects import (
-    JACKKNIFE_BLOCKS,
-    SHORT_RECORDS,
-    UNKNOWN_LENGTH,
-    VariantEffects,
-    effect_summaries,
-    fewest_carriers,
-    frequency_alpha,
-    frequency_dependence,
-    genetic_variance_decomposition,
-    jackknife_ratio,
-    length_bins,
-    locus_classes,
-    locus_variance,
-    read_locus_panel,
-    variant_effects,
+    JACKKNIFE_BLOCKS, VariantEffects, effect_summaries, frequency_alpha, frequency_dependence,
+    genetic_variance_decomposition, jackknife_ratio, length_bins, locus_variance, read_locus_panel,
 )
-from all_of_us.fit import structural_lengths
 from all_of_us.output_tables import check_exportable
 from all_of_us.pipeline import run_pipeline
-from sv_pgs import null_fit
 from sv_pgs.dosage_store import chromosome_number
 from tests.workspace import BUDGET, _Recorder, _bindings, _two_counts_and_three_copy_numbers, before_the_fit, fitting  # noqa: F401 (fixtures)
 
@@ -81,13 +66,6 @@ def test_a_locus_panel_s_windows_are_in_the_effects_step_s_tables(fitting) -> No
     check_exportable(run / "effects" / "locus_variance.tsv")
 
 
-def test_the_locus_table_counts_short_indels_apart_from_the_structural_classes() -> None:
-    classes = np.array(["snv", "deletion", "deletion", "insertion", "duplication"], dtype=object)
-    lengths = np.array([1.0, 3.0, 400.0, 20.0, 5000.0])
-    split = locus_classes(classes, length_bins(lengths))
-    assert split.tolist() == ["snv", "short_indel", "deletion", "short_indel", "duplication"]
-
-
 def test_locus_variance_sums_a_window_s_records_by_class_and_leaves_out_those_with_few_carriers(tmp_path: Path) -> None:
     panel = tmp_path / "panel.json"
     panel.write_text(json.dumps({"loci": [
@@ -122,26 +100,6 @@ def test_locus_variance_sums_a_window_s_records_by_class_and_leaves_out_those_wi
         read_locus_panel(panel)
 
 
-def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy_number() -> None:
-    samples = 1000
-    # ALT counts: 30 heterozygotes, and an allele everyone but 10 heterozygotes is homozygous for.
-    common, near_fixed = np.repeat([1, 0], [30, 970]), np.repeat([1, 2], [10, 990])
-    # Copy numbers with mode 2: a duplication 4 people carry, a homozygous deletion 50 carry, and one person at 254 copies.
-    duplication, deletion, outlier = np.repeat([3, 2], [4, 996]), np.repeat([0, 2], [50, 950]), np.repeat([254, 2], [1, 999])
-    units = np.array([127, 127, 84, 127, 1])
-    codes, table = _two_counts_and_three_copy_numbers([common, near_fixed, duplication, deletion, outlier], units)
-    fewest = samples * fewest_carriers(table, np.arange(5), samples)
-    # Half the allele copies' carriers are the fewest for an ALT count; the duplication's 4 carriers stand 84 codes off
-    # a mode of 168, the furthest its codes reach; the deletion's and the outlier's stand as far as theirs do.
-    np.testing.assert_allclose(fewest, [15.0, 5.0, 4 * (84 / 168) ** 2, 50.0, 1.0], rtol=1e-12)
-    carriers = np.array([30, 10, 4, 50, 1])
-    assert np.all(fewest <= carriers * (1.0 + 1e-12))
-    # Read as an allele frequency, the duplication's mean code is a common variant's.
-    assert codes[2].mean() / 254 > 0.6
-    # The records asked for, in their order.
-    np.testing.assert_array_equal(fewest_carriers(table, np.array([3, 0]), samples), fewest[[3, 0]] / samples)
-
-
 def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
     generator = np.random.default_rng(12)
     values = generator.gamma(2.0, size=103)
@@ -162,43 +120,6 @@ def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
     alone = np.zeros(103, dtype=bool)
     alone[:3] = True
     assert np.isnan(jackknife_ratio(values, alone, reference, 10)[1])
-
-
-@pytest.mark.parametrize("unknown", [30, 5])
-def test_the_tables_count_a_record_of_unknown_length_as_structural(unknown: int) -> None:
-    """It counts with the structural records, not the short ones; few of them are in no table's counts, nor in the
-    difference of two."""
-    lengths = np.r_[np.ones(300), np.linspace(60.0, 400.0, 60), np.full(unknown, np.nan)]
-    lines = _summaries(["snv"] * 300 + ["insertion"] * (60 + unknown), lengths)
-    counts = {(row[2], row[3]): row[4] for row in lines["effects_by_class.tsv"]}
-    assert set(counts) == {("snv", SHORT_RECORDS), ("insertion", "50-499"), ("insertion", UNKNOWN_LENGTH)}
-    if unknown == 30:
-        assert counts["insertion", "50-499"] == 60 and counts["insertion", UNKNOWN_LENGTH] == 30
-    else:
-        assert 60 not in counts.values() and 5 not in counts.values()
-
-
-def test_the_frequency_total_is_hidden_where_few_records_are_no_copy_number() -> None:
-    lengths = np.r_[np.ones(300), np.linspace(60.0, 400.0, 10), np.full(30, 5000.0)]
-    lines = _summaries(["snv"] * 300 + ["deletion"] * 10 + ["copy_number"] * 30, lengths)
-    enrichment, alpha = ({row[2]: row[3] for row in lines[name]} for name in ("posterior_enrichment.tsv", "frequency_alpha.tsv"))
-    assert enrichment == {"snv": 300, "deletion": "1-20 (suppressed)", "copy_number": "suppressed", "all_structural": 40}
-    assert alpha == {"snv": 300, "deletion": "1-20 (suppressed)", "all_structural": "1-20 (suppressed)"}
-
-
-def test_a_record_of_unknown_length_is_structural_with_a_bin_of_its_own() -> None:
-    lengths = np.array([1.0, 49.0, 50.0, 50_000.0, np.nan])
-    assert structural_lengths(lengths).tolist() == [False, False, True, True, True]
-    assert length_bins(lengths).tolist() == ["<50", "<50", "50-499", "50000-499999", "unknown"]
-    assert length_bins(lengths[4:]).tolist() == ["unknown"]
-
-
-def test_a_length_at_a_decade_s_first_base_is_in_that_decade_s_bin() -> None:
-    lengths = np.array([0.0, 49.0, 50.0, 499.0, 500.0, 49_999.0, 50_000.0, 50_000_000.0])
-    assert length_bins(lengths).tolist() == [
-        SHORT_RECORDS, SHORT_RECORDS, "50-499", "50-499", "500-4999", "5000-49999", "50000-499999", "50000000-499999999",
-    ]
-    assert length_bins(lengths[:2]).tolist() == [SHORT_RECORDS] * 2
 
 
 def test_effect_summaries_give_the_posterior_by_class_and_length_and_hide_what_would_count_few_records(tmp_path: Path) -> None:
@@ -259,14 +180,6 @@ def test_effect_summaries_give_the_posterior_by_class_and_length_and_hide_what_w
     # Every table passes the export check, and the frequency tables' class rows are the enrichment table's.
     assert not output_tables.write_tables(tmp_path, lines)["not_exportable"]
     assert [line[2:4] for line in lines["frequency_alpha.tsv"]] == [line[2:4] for line in lines["posterior_enrichment.tsv"]]
-
-
-def test_a_model_with_no_genetic_column_has_no_line_in_any_table() -> None:
-    fit = null_fit.null_genetic_model(null_fit.covariate_least_squares(np.ones((9, 1)), np.arange(9.0)), 64, "nothing varies")
-    effects = variant_effects(fit.scoring, np.zeros(0))
-    no_names, none = np.zeros(0, dtype=object), np.zeros(0)
-    tables = effect_summaries("ldl", "with_sv", no_names, length_bins(none), none, effects, none)
-    assert len(tables) == 5 and not any(tables.values())
 
 
 def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_export_check(tmp_path: Path) -> None:

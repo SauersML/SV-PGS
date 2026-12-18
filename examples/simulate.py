@@ -5,9 +5,10 @@ docs/formats.md explains every field.
 
 import numpy as np
 
+from sv_pgs.code_arrays import code_sums
 from sv_pgs.config import VariantClass
 from sv_pgs.copy_number import allele_count_decode
-from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, code_sums, encode_dosage_milli, write_dosage_store
+from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, encode_dosage_milli, write_dosage_store
 
 people, records = 2000, 500
 rng = np.random.default_rng(1)

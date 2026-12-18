@@ -1,5 +1,9 @@
 # What will a run over many people and many yes/no diseases give, and what can go wrong on the way?
 
+<!-- version -->
+*This page doesn't say with which version of the package its numbers were made.*
+<!-- /version -->
+
 **Answer.** The six steps before the fit run through, also with 100 diseases. A measured trait can hold them up for a long time. The fits have not
 run yet: the page says what we expect of them, written before the first one.
 
