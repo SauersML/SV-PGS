@@ -5,12 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from llvmlite import ir
-from numba.core import types
 from numba.core.typing import signature
 from numba.extending import intrinsic
 
 from sv_pgs.compiled import compiled
+from sv_pgs.eight_lanes import BITS, NUMBER, NUMBERS, WORDS, constant, larger, size_of, square_root
 
 _LOWEST = np.float32(np.ceil(np.log(np.finfo(np.float32).tiny)))
 """Below this an exponential counts as this one's, for beside a law's largest weight, near 1, it is nothing."""
@@ -42,11 +41,9 @@ _BIAS, _MANTISSA = 127, 23
 # 0x3F3504F3: the bits of 1 / sqrt(2), rounded down.
 _ROOT_HALF = 0x3F3504F3
 
-_NUMBER, _BITS = ir.FloatType(), ir.IntType(32)  # 32 bits, as many as a number of single precision
-
-
-def _bits(number: int) -> Any:
-    return ir.Constant(_BITS, number)
+def _kinds_of(value: Any) -> tuple[Any, Any]:
+    """The LLVM kinds of a ``value``, one number or eight, and of its bits."""
+    return (NUMBER, BITS) if value.type == NUMBER else (NUMBERS, WORDS)
 
 
 @intrinsic
@@ -54,10 +51,11 @@ def _power(_context, rounded):
     """2 to the whole number that ``_ROUNDS`` was added to."""
 
     def code(_context, builder, _kinds, values):
-        whole = builder.add(builder.bitcast(values[0], _BITS), _bits(_BIAS))
-        return builder.bitcast(builder.shl(whole, _bits(_MANTISSA)), _NUMBER)
+        number, bits = _kinds_of(values[0])
+        whole = builder.add(builder.bitcast(values[0], bits), constant(bits, _BIAS))
+        return builder.bitcast(builder.shl(whole, constant(bits, _MANTISSA)), number)
 
-    return signature(types.float32, types.float32), code
+    return signature(rounded, rounded), code
 
 
 @intrinsic
@@ -65,10 +63,11 @@ def _halvings(_context, value):
     """The whole number n for which a positive ``value`` is 2^n times one from 1 / sqrt(2) to sqrt(2)."""
 
     def code(_context, builder, _kinds, values):
-        above = builder.sub(builder.bitcast(values[0], _BITS), _bits(_ROOT_HALF))
-        return builder.sitofp(builder.ashr(above, _bits(_MANTISSA)), _NUMBER)
+        number, bits = _kinds_of(values[0])
+        above = builder.sub(builder.bitcast(values[0], bits), constant(bits, _ROOT_HALF))
+        return builder.sitofp(builder.ashr(above, constant(bits, _MANTISSA)), number)
 
-    return signature(types.float32, types.float32), code
+    return signature(value, value), code
 
 
 @intrinsic
@@ -76,18 +75,19 @@ def _halved(_context, value):
     """The ``value`` over 2^n, n its ``_halvings``."""
 
     def code(_context, builder, _kinds, values):
-        bits = builder.bitcast(values[0], _BITS)
-        exponent = builder.shl(builder.ashr(builder.sub(bits, _bits(_ROOT_HALF)), _bits(_MANTISSA)), _bits(_MANTISSA))
-        return builder.bitcast(builder.sub(bits, exponent), _NUMBER)
+        number, bits = _kinds_of(values[0])
+        own, mantissa = builder.bitcast(values[0], bits), constant(bits, _MANTISSA)
+        exponent = builder.shl(builder.ashr(builder.sub(own, constant(bits, _ROOT_HALF)), mantissa), mantissa)
+        return builder.bitcast(builder.sub(own, exponent), number)
 
-    return signature(types.float32, types.float32), code
+    return signature(value, value), code
 
 
 @compiled(nogil=True, fastmath={"contract"})
 def exponential(value):
     """e^value for a value of at most 0."""
     second, third, fourth, fifth, sixth, seventh = _SERIES
-    one, value = np.float32(1.0), _LOWEST if value < _LOWEST else value
+    one, value = np.float32(1.0), larger(value, _LOWEST)
     rounded = value * _PER_LN2 + _ROUNDS
     whole = rounded - _ROUNDS
     x = (value - whole * _LN2_HIGH) - whole * _LN2_LOW
@@ -98,7 +98,7 @@ def exponential(value):
 def growth(value):
     """e^value - 1 for a value of at most ``WIDEST``, also where that is far below 1."""
     second, third, fourth, fifth, sixth, seventh = _SERIES
-    one, value = np.float32(1.0), -WIDEST if value < -WIDEST else value
+    one, value = np.float32(1.0), larger(value, -WIDEST)
     rounded = value * _PER_LN2 + _ROUNDS
     whole = rounded - _ROUNDS
     x = (value - whole * _LN2_HIGH) - whole * _LN2_LOW
@@ -117,3 +117,16 @@ def logarithm(value):
     x = (rest - one) + lost * rest
     series = (((((((a * x + b) * x + c) * x + d) * x + e) * x + f) * x + g) * x + h) * x + k
     return (x + (x * x * (x * series) - half * x * x)) + halvings * _LN2_LOW + halvings * _LN2_HIGH
+
+
+# The sine up to a quarter turn: the terms of its series up to x^11 leave 6e-8 there.
+_SINE = tuple(np.float32(sign / factorial) for sign, factorial in ((1, 1), (-1, 6), (1, 120), (-1, 5040), (1, 362880), (-1, 39916800)))
+
+
+@compiled(nogil=True, error_model="numpy")
+def normal(first, second):
+    """Normal random numbers in eight lanes from two uniform ones each (Box and Muller), the second one's angle counted from the nearest quarter turn."""
+    a, b, c, d, e, f = _SINE
+    x = np.float32(2.0 * np.pi) * (np.float32(0.25) - size_of(second - np.float32(0.5)))
+    square = x * x
+    return square_root(np.float32(-2.0) * logarithm(np.float32(0.0) - first)) * (x * (a + square * (b + square * (c + square * (d + square * (e + square * f))))))
