@@ -10,6 +10,8 @@ a distance from the trait's other records: in the log odds of an effect, and in 
   around 0, each with a standard deviation that is learned too: one of ``WIDTHS``, as likely before. So a trait keeps what is its own.
 - ``odd_15``, ``odd_60``: the same, but a trait may also be odd. Its distance is then normal around 0 with standard deviation 1, whatever the
   others do. The share of odd traits is learned, and any share is as likely before.
+- ``beside_apart``, ``beside_alike``, only for yes/no traits: fifteen and a measured trait of the same people, whose class differs from its
+  other records or doesn't. A measured trait knows its class far better: this says whether it should be asked.
 - ``given``: the true distance is known, and nothing else. No sharing can bring more.
 - ``best``: the whole true prior is known.
 
@@ -40,7 +42,7 @@ from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.ceiling import ALL_GIVEN, CAUSAL, conditional_terms, linked, posterior_mean, sweep_once
 from benchmarks.prior_study.medium_svs import START_STRENGTH
 from benchmarks.prior_study.own_class import FAR, KINDS, OWN, STEPS, WIDTHS, learned_mean
-from benchmarks.prior_study.shared_class_tables import COLUMNS, GROUPS, ODD, TRAITS, WAYS
+from benchmarks.prior_study.shared_class_tables import BESIDE, BLOCK, COLUMNS, GROUPS, ODD, TRAITS, WAYS
 from benchmarks.prior_study.tagging import SV, all_counts, products
 from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
 from benchmarks.summarize import table_text
@@ -145,9 +147,9 @@ def _drawn_width(squares, count) -> float:
 
 
 @numba.njit(cache=True, nogil=True)
-def shared_mean(gram, scores, noise, level, group, distance, free, mixed, starts, partners, burn, sweeps, seed):
+def shared_mean(gram, scores, noises, level, group, distance, free, mixed, starts, partners, burn, sweeps, seed):
     """[traits, records] every effect's posterior mean, [traits, 2, 2] the mean of ``of_a_trait``'s numbers, and each trait's chance to be odd,
-    which is 0 unless ``mixed``. ``distance`` [traits, 2] is where the class begins in each trait, and where it stays unless ``free``."""
+    which is 0 unless ``mixed``. A trait has its own noise and ``level`` [traits, records]. ``distance`` [traits, 2] is where the class begins in each trait, and where it stays unless ``free``."""
     np.random.seed(seed)
     traits, records = scores.shape
     beta, field, mean, present = np.zeros((traits, records)), scores.copy(), np.zeros((traits, records)), np.zeros(records)
@@ -162,39 +164,43 @@ def shared_mean(gram, scores, noise, level, group, distance, free, mixed, starts
     here, there = np.empty(room), np.empty(room)
     for sweep in range(-1, burn + sweeps):
         for t in range(traits if sweep >= 0 else 0):
-            sweep_once(field[t], gram, noise, offset[t], conditional[t], beta[t], starts, partners, here, there, mean[t], present, sweep >= burn)
+            sweep_once(field[t], gram, noises[t], offset[t], conditional[t], beta[t], starts, partners, here, there, mean[t], present, sweep >= burn)
             sums[t] = 0.0
             for j in range(records):
-                if level[j] > 0.0:
+                if level[t, j] > 0.0:
                     sums[t, group[j], 0] += 1.0
                     if beta[t, j] != 0.0:
                         sums[t, group[j], 1] += 1.0
-                        sums[t, group[j], 2] += beta[t, j] ** 2 / level[j]
+                        sums[t, group[j], 2] += beta[t, j] ** 2 / level[t, j]
         if sweep >= 0:
             learn(place, sums, middle, wide, odd, mixed)
         for t in range(traits):
             both = np.array([[place[t, 0, 0], place[t, 0, 1]], [place[t, 0, 0] + place[t, 1, 0], place[t, 0, 1] + place[t, 1, 1]]])
             share, times = np.minimum(1.0 / (1.0 + np.exp(-both[:, 0])), 1.0 - 1e-12), np.exp(both[:, 1])
             for j in range(records):
-                causal[j], variance[j] = share[group[j]], times[group[j]] * level[j]
-            conditional_terms(gram, noise, causal, variance, conditional[t], offset[t])
+                causal[j], variance[j] = share[group[j]], times[group[j]] * level[t, j]
+            conditional_terms(gram, noises[t], causal, variance, conditional[t], offset[t])
         if sweep >= burn:
             learned += place
             chance += odd
     return mean / sweeps, learned / sweeps, chance / sweeps
 
 
-def drawn(world: str, size: int, cohort: int, structural: np.ndarray, spread: np.ndarray, frequency: np.ndarray, heritability: float) -> dict[str, np.ndarray]:
-    """A cohort's traits: ``causal``, ``variance`` and ``effects`` are [traits, records]. All have the same class, and a trait has the same chances in every setting."""
+def kinds_of(world: str) -> list[str]:
+    return [WORLDS[world][t % len(WORLDS[world])] for t in range(TRAITS)]
+
+
+def drawn(kinds: list[str], size: int, cohort: int, structural: np.ndarray, spread: np.ndarray, frequency: np.ndarray, heritability: float, first: int = 0) -> dict[str, np.ndarray]:
+    """A cohort's traits from number ``first``: ``causal``, ``variance`` and ``effects`` are [traits, records]. All have the same class, and a trait has the same chances in every setting."""
     members = np.zeros(frequency.size, dtype=np.int64)
     members[np.random.default_rng([STUDY_SEED, 7_200, cohort]).permutation(np.flatnonzero(structural & (spread > 0)))[:size]] = 1
-    fall, kinds = np.exp(ALPHA * np.log(2.0 * frequency * (1.0 - frequency))), WORLDS[world]
-    causal, variance, effects, distance = (np.empty((TRAITS, width)) for width in (frequency.size, frequency.size, frequency.size, 2))
-    for t in range(TRAITS):
-        share, ratio = KINDS[kinds[t % len(kinds)]]
+    fall = np.exp(ALPHA * np.log(2.0 * frequency * (1.0 - frequency)))
+    causal, variance, effects, distance = (np.empty((len(kinds), width)) for width in (frequency.size, frequency.size, frequency.size, 2))
+    for t, kind in enumerate(kinds):
+        share, ratio = KINDS[kind]
         causal[t], variance[t] = np.where(members == 1, share, CAUSAL), fall * np.where(members == 1, ratio, 1.0)
         variance[t] *= heritability / np.sum(causal[t] * variance[t] * spread)
-        rng = np.random.default_rng([STUDY_SEED, 7_201, cohort, t])
+        rng = np.random.default_rng([STUDY_SEED, 7_201, cohort, first + t])
         effects[t] = np.where(rng.random(frequency.size) < causal[t], rng.standard_normal(frequency.size) * np.sqrt(variance[t]), 0.0)
         distance[t] = np.log(share / (1.0 - share)) - np.log(CAUSAL / (1.0 - CAUSAL)), np.log(ratio)
     return {"group": members, "causal": causal, "variance": variance, "effects": effects, "distance": distance}
@@ -218,9 +224,9 @@ class Setting(NamedTuple):
         return norm.pdf(norm.isf(self.cases)) * self.noise if self.cases else 1.0
 
 
-def seen(setting: Setting, genetic: np.ndarray) -> np.ndarray:
-    """[traits, people] the traits with their noise, or who is a case."""
-    rest = np.array([np.random.default_rng([STUDY_SEED, 7_202, setting.cohort, t]).standard_normal(genetic.shape[1]) for t in range(TRAITS)])
+def seen(setting: Setting, genetic: np.ndarray, first: int = 0) -> np.ndarray:
+    """[traits, people] the traits from number ``first`` with their noise, or who is a case."""
+    rest = np.array([np.random.default_rng([STUDY_SEED, 7_202, setting.cohort, first + t]).standard_normal(genetic.shape[1]) for t in range(len(genetic))])
     whole = genetic + np.sqrt(1.0 - setting.heritability) * rest
     return (whole > np.quantile(whole, 1.0 - setting.cases, axis=1, keepdims=True)).astype(np.float64) if setting.cases else whole
 
@@ -244,34 +250,44 @@ def main() -> None:
     covariates, burn = cohort.covariates[cohort.test], args.sweeps // 5
     cells = [Setting(heritability, number, size, world, args.cases) for heritability in args.heritabilities for number in args.cohorts for size in args.sizes for world in args.worlds]
     spread = trained.var(axis=1)
-    drawings = [drawn(cell.world, cell.size, cell.cohort, structural, spread, frequency, cell.heritability) for cell in cells]
-    effects = np.concatenate([drawing["effects"] for drawing in drawings]).astype(np.float32)
-    genetic = (effects @ trained.astype(np.float32)).reshape(len(cells), TRAITS, -1)
-    # A case is worth 1 / (K (1 - K)): then a record's score is what a unit of log odds explains, with ``noise`` left.
-    gram, scores = products(trained, np.concatenate([seen(cell, own) * (cell.noise if cell.cases else 1.0) for cell, own in zip(cells, genetic)]), cohort.covariates[cohort.training])
+    # For yes/no traits a measured one of each kind for every fifteen. They come after the others and are never judged.
+    joining = [kind for kind in BESIDE.values() for _block in range(TRAITS // BLOCK)] if args.cases else []
+    width, facts = TRAITS + len(joining), (structural, spread, frequency)
+    drawings = [drawn(kinds_of(cell.world), cell.size, cell.cohort, *facts, cell.heritability) for cell in cells]
+    effects, outcomes, genotypes = np.concatenate([drawing["effects"] for drawing in drawings]).astype(np.float32), [], trained.astype(np.float32)
+    for at, cell in enumerate(cells):
+        # A case is worth 1 / (K (1 - K)): then a record's score is what a unit of log odds explains, with ``noise`` left.
+        outcomes.append(seen(cell, effects[TRAITS * at : TRAITS * (at + 1)] @ genotypes) * (cell.noise if cell.cases else 1.0))
+        if joining:
+            outcomes.append(seen(cell._replace(cases=None), drawn(joining, cell.size, cell.cohort, *facts, cell.heritability, TRAITS)["effects"].astype(np.float32) @ genotypes, TRAITS))
+    gram, scores = products(trained, np.concatenate(outcomes), cohort.covariates[cohort.training])
+    del genotypes, outcomes
     single, places = gram.astype(np.float32), linked(gram)
     fall = np.where(np.diag(gram) > 0, np.exp(ALPHA * np.log(2.0 * frequency * (1.0 - frequency))), 0.0)
     print(f"{args.people} people, {len(gram)} records, {len(effects)} traits: products done", flush=True)
 
     def chains(at: int, way: str, first: int, count: int) -> tuple[list[np.ndarray], np.ndarray]:
         """The two chains' scores in the held-out people, and of each trait the distance learned and its chance to be odd. The second begins far from the other records."""
-        noise, drawing, members = cells[at].noise, drawings[at], slice(first, first + count)
-        level = fall * START_STRENGTH * noise / np.mean((fall * np.diag(gram))[fall > 0])
-        score, shown, distances = np.ascontiguousarray(scores[:, TRAITS * at + first : TRAITS * at + first + count].T), [], []
+        drawing, members, noises = drawings[at], np.arange(first, first + count), np.full(count, cells[at].noise)
+        if way in BESIDE:
+            members = np.append(members, TRAITS + list(BESIDE).index(way) * (TRAITS // BLOCK) + first // BLOCK)
+            noises = np.append(noises, cells[at]._replace(cases=None).noise)
+        level = noises[:, None] * fall * START_STRENGTH / np.mean((fall * np.diag(gram))[fall > 0])
+        score, shown, distances = np.ascontiguousarray(scores[:, width * at + members].T), [], []
         for far in (False, True):
             seed, given = 100_000 * cells[at].cohort + 1_000 * first + 10 * cells[at].size + far, way in ("together", "given")
             if way == "best":
-                mean = posterior_mean(single, score[0], noise, drawing["causal"][first], drawing["variance"][first] * cells[at].unit ** 2, *places, burn, args.sweeps, seed, ALL_GIVEN)[0][None]
+                mean = posterior_mean(single, score[0], noises[0], drawing["causal"][first], drawing["variance"][first] * cells[at].unit ** 2, *places, burn, args.sweeps, seed, ALL_GIVEN)[0][None]
             elif way == "own":
-                mean, learned, _shared = learned_mean(single, score[0], noise, level, drawing["group"], OWN, *places, burn, args.sweeps, seed, FAR if far else CAUSAL)
+                mean, learned, _shared = learned_mean(single, score[0], noises[0], level[0], drawing["group"], OWN, *places, burn, args.sweeps, seed, FAR if far else CAUSAL)
                 mean = mean[None]
             else:
-                start = drawing["distance"][members] if way == "given" else np.zeros((count, 2))
+                start = drawing["distance"][members] if way == "given" else np.zeros((members.size, 2))
                 if far and not given:
                     start[:, 0] = np.log(FAR / (1.0 - FAR)) - np.log(CAUSAL / (1.0 - CAUSAL))
-                mean, learned, odd = shared_mean(single, score, noise, level, drawing["group"], start, not given, way in ODD, *places, burn, args.sweeps, seed)
-                distances.append(np.column_stack([learned[:, 1], odd]))
-            shown.append(mean.astype(np.float32) @ held)
+                mean, learned, odd = shared_mean(single, score, noises, level, drawing["group"], start, not given, way in ODD, *places, burn, args.sweeps, seed)
+                distances.append(np.column_stack([learned[:, 1], odd])[:count])
+            shown.append(mean[:count].astype(np.float32) @ held)
         return shown, np.mean(distances, axis=0) if distances else np.full((count, 3), np.nan)
 
     def judged(at: int, way: str, first: int, count: int) -> tuple[int, str, int, list[dict], float]:
@@ -283,7 +299,8 @@ def main() -> None:
             rows.append({way: r2[0], f"{way}_far_less_near": r2[2] - r2[1], f"{way}_odds": distances[t, 0], f"{way}_size": distances[t, 1], f"{way}_chance": distances[t, 2]})
         return at, way, first, rows, time.perf_counter() - started
 
-    tasks = [(at, way, first, count) for at in range(len(cells)) for way, count in sorted(({way: 1 for way in WAYS} | GROUPS).items(), key=lambda item: -item[1]) for first in range(0, TRAITS, count)]
+    sizes = {way: 1 for way in WAYS} | GROUPS | ({way: BLOCK for way in BESIDE} if joining else {})
+    tasks = [(at, way, first, count) for at in range(len(cells)) for way, count in sorted(sizes.items(), key=lambda item: -item[1]) for first in range(0, TRAITS, count)]
     left, seconds, table = Counter(task[0] for task in tasks), Counter(), [[{} for _t in range(TRAITS)] for _cell in cells]
     with threadpool_limits(1), ThreadPoolExecutor(args.workers) as pool, open(args.out, "a") as out:
         for done in as_completed([pool.submit(judged, *task) for task in tasks]):
@@ -293,10 +310,10 @@ def main() -> None:
             seconds[cells[at].heritability, way] += took
             left[at] -= 1
             if left[at] == 0:  # a setting is written whole or not at all
-                cell, kinds = cells[at], WORLDS[cells[at].world]
+                cell, kinds = cells[at], kinds_of(cells[at].world)
                 inside, whole = effects[TRAITS * at : TRAITS * (at + 1)] * (drawings[at]["group"] == 1), slice(TRAITS * at, TRAITS * (at + 1))
                 part = np.var(inside @ held, axis=1) / np.maximum(np.var(effects[whole] @ held, axis=1), 1e-300)
-                known = [{**cell._asdict(), "people": args.people, "trait": t, "kind": kinds[t % len(kinds)],
+                known = [{**cell._asdict(), "people": args.people, "trait": t, "kind": kinds[t],
                           "with_effect": int(np.count_nonzero(inside[t])), "class_part": float(part[t])} for t in range(TRAITS)]
                 text = table_text(COLUMNS, [{**one, **{name: float(value) for name, value in row.items()}} for one, row in zip(known, table[at])])
                 print(text if out.tell() == 0 else text.split("\n", 1)[1], file=out, end="", flush=True)

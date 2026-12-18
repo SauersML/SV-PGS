@@ -73,6 +73,9 @@ the null model sees them: the likelihood to second order around no effects. All 
 - **What is expected.** At 1% cases a person tells .072 of what a measured liability would. So 99,999 people at .005 know what 7,200 know of a measured trait, a little less than
   the 10,000 above. With 176 SVs in `same`, `given` gains .08 (.04 to .11), and `of_1`, `of_5`, `of_15`, `of_60` get .1, .5, .8 (.5 to 1) and .93 of it. In `half` the traits that differ
   get .4 (.2 to .65) with `of_15`. Harm as for measured traits.
+- **Should a measured trait of the same people join them?** It knows its class about as well as one at .05 above does. `beside_apart` is fifteen diseases and a measured trait whose class
+  differs, `beside_alike` the same with one whose class doesn't. It should join if in `same` with 176 SVs the first gains more over `of_15` than the second loses, and if in `none`
+  the first is nowhere more than .002 below `together`. I expect .88 of `given`'s gain with the first and .7 with the second, so a close call, and -.001 in `none`.
 
 ## What it can't show
 
