@@ -64,7 +64,9 @@ def _command(monkeypatch: pytest.MonkeyPatch, *arguments: str) -> int:
 def test_a_result_that_comes_out_the_same_ends_well(results: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
     assert _command(monkeypatch, "gain", "--work", str(tmp_path / "work")) == 0
     assert (tmp_path / "work" / "gain" / "seen.txt").read_text() == "0 10\n0 11\n1 10\n1 11\n"
-    assert not list((tmp_path / "repository").glob("*"))
+    repository = tmp_path / "repository"
+    assert [path.name for path in repository.iterdir()] == [".git"]
+    assert len(subprocess.run(["git", "worktree", "list"], cwd=repository, check=True, capture_output=True, text=True).stdout.splitlines()) == 1
     assert "same: 2 of 2 rows are there again" in capfd.readouterr().out
 
 
