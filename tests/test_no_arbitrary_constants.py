@@ -200,7 +200,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('single_precision.py', '_logarithms'): ('definitional', frozenset({23}), 'the mantissa bits of a single-precision number (IEEE 754)'),
     ('law_learning.py', '_TOLD'): ('definitional', frozenset({6}), 'how many of the rounds are told in the log; no result reads it'),
     ('settled.py', 'LOSS'): ('definitional', frozenset({0.002}), 'what settled means: the r2 that may be lost where one of two starts, or of two halves of the reads, is right and the other is used'),
-    ('settled.py', 'ERRORS'): ('definitional', frozenset({3.0}), 'what settled means: chance alone puts two starts this many standard errors apart in about one trait of 700, for a normal error'),
+    ('settled.py', 'ERRORS'): ('definitional', frozenset({3.0}), "what settled means: chance alone takes one comparison in 130 this many standard errors far, by Student's law with nine degrees of freedom, and that costs a trait as many rounds again, no accuracy"),
     ('settled.py', 'NATS'): ('definitional', frozenset({3.0}), 'what settled means: a trait tells two laws apart from odds of twenty to one on, log 20 = 3.0'),
     ('settled.py', 'CHAINS'): ('derived', frozenset({4}), 'products between the errors of two starts with C chains have (C - 1)^2 degrees of freedom: nine tell their mean square within half of itself, four or one do not'),
     ('settled.py', '_error'): ('math', frozenset({4.0}), "the variance of |d + e|^2 for a normal e of covariance S is 2 tr S^2 + 4 d'Sd"),
