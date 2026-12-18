@@ -51,7 +51,7 @@ def test_traits_whose_class_is_held_at_no_distance_have_one_prior_each():
     scores = (effects @ design.T + np.sqrt(0.8) * rng.standard_normal((2, 400))) @ design
     gram, group, level = design.T @ design, np.repeat([0, 1], [24, 6]), np.full(30, 0.02)
     single, places = gram.astype(np.float32), linked(gram)
-    ours = np.array([shared_mean(single, scores, 0.8, level, group, np.zeros((2, 2)), False, False, *places, 500, 5_000, seed)[0] for seed in range(16)])
+    ours = np.array([shared_mean(single, scores, np.full(2, 0.8), np.tile(level, (2, 1)), group, np.zeros((2, 2)), False, False, *places, 500, 5_000, seed)[0] for seed in range(16)])
     alone = np.array([[learned_mean(single, score, 0.8, level, group, TOGETHER, *places, 500, 5_000, seed, CAUSAL)[0] for score in scores] for seed in range(100, 116)])
     error = np.sqrt((ours.var(axis=0, ddof=1) + alone.var(axis=0, ddof=1)) / 16)
     assert error.max() < 0.004

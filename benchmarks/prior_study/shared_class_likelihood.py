@@ -18,7 +18,7 @@ import numpy as np
 from benchmarks.judge import accuracy_beyond
 from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
-from benchmarks.prior_study.shared_class import WORLDS, Setting, drawn, seen
+from benchmarks.prior_study.shared_class import TRAITS, WORLDS, Setting, drawn, kinds_of, seen
 from benchmarks.prior_study.tagging import SV, all_counts, products
 from benchmarks.summarize import table_text
 from benchmarks.yes_no_judge import Ceiling
@@ -49,14 +49,14 @@ def main() -> None:
     parser.add_argument("--number", type=int, default=0, help="of the draw")
     parser.add_argument("--size", type=int, default=176)
     parser.add_argument("--world", choices=WORLDS, default="same")
-    parser.add_argument("--traits", type=int, default=12)
+    parser.add_argument("--traits", type=int, default=12, help=f"so many of the {TRAITS}")
     parser.add_argument("--chains", type=int, default=8)
     parser.add_argument("--sweeps", type=int, default=1_000)
     args = parser.parse_args()
     cohort, setting = Cohort.open(args.cohort, "truth", args.people), Setting(args.heritability, args.number, args.size, args.world, args.cases)
     counts, frequency = all_counts(cohort), cohort.table["frequency"]
     trained, held, outside = np.ascontiguousarray(counts[:, cohort.training]), counts[:, cohort.test].astype(np.float32), cohort.covariates[cohort.test]
-    drawing = drawn(args.world, args.size, args.number, cohort.variants["cls"] == SV, trained.var(axis=1), frequency, args.heritability)
+    drawing = drawn(kinds_of(args.world), args.size, args.number, cohort.variants["cls"] == SV, trained.var(axis=1), frequency, args.heritability)
     dosages, effects = trained.astype(np.float32), drawing["effects"].astype(np.float32)
     values = seen(setting, effects @ dosages)
     gram, scores = products(trained, values * setting.noise, cohort.covariates[cohort.training])
