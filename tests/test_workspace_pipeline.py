@@ -602,7 +602,7 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     shown = [row for row in accuracy if row["cell"] == "all" and row["metric"] == "pgs_partial_r2" and row["value"]]
     assert shown and all({row["method"] for row in shown if row["trait"] == trait} == methods for trait in {row["trait"] for row in shown})
     assert summaries["report"]["files"] == [
-        "accuracy.tsv", "comparison.tsv", "quarantined.tsv", "uncertified.tsv", "meta_analysis.tsv", "trait_covariance.tsv", "heterogeneity.tsv",
+        "accuracy.tsv", "comparison.tsv", "quarantined.tsv", "uncertified.tsv", "across_traits.tsv", "trait_covariance.tsv", "heterogeneity.tsv",
     ]
     for name in summaries["report"]["files"]:
         check_exportable(run / "report" / name)

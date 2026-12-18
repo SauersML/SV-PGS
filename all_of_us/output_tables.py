@@ -66,7 +66,7 @@ COMPARISON = Table(
     values=f"{_INTERVAL} z p_value relative_estimate relative_ci_low relative_ci_high inference", notes="certified",
 )
 """The paired difference of two methods on the same people, positive where the ``candidate`` predicts better. A partial r^2's is also given
-over the baseline's, with no ends where the baseline's own may be 0 (``held_out_comparison.relative_gain``). ``certified`` is yes where
+over the baseline's, blank where the baseline's own may be 0 (``held_out_comparison.relative_gain``). ``certified`` is yes where
 every fit of both arms is, and else no (UNCERTIFIED says which). A fit that never tried one of its penalty weights is not: its record
 beside the saved model counts them (``never_tried``)."""
 QUARANTINED = Table("quarantined.tsv", "trait quarantined_fits")
@@ -75,17 +75,21 @@ UNCERTIFIED = Table("uncertified.tsv", "trait uncertified_fits")
 """Each reported trait with a fit that missed certification, with its arms and their fatal codes."""
 PANEL = Table("panel.tsv", "trait", PEOPLE, labels="metric", values="estimate standard_error z p_one_sided p_hommel", notes="weight", cell=("fold", ""))
 """Each trait's pre-registered test on the panel's primary fold, then the panel's weighted z."""
-META_ANALYSIS = Table(
-    "meta_analysis.tsv",
-    f"candidate baseline cell level model traits {_INTERVAL} z p_value heterogeneity_q heterogeneity_p i_squared tau_squared positive_traits",
+ALL_TRAITS = "all traits"
+"""The row of ACROSS_TRAITS, and of HETEROGENEITY, that takes the traits together."""
+ACROSS_TRAITS = Table(
+    "across_traits.tsv",
+    f"candidate baseline cell level trait relative_gain relative_ci_low relative_ci_high {_INTERVAL} z p_value baseline_r2 share_of_sum", notes="led_by",
 )
-"""Each pair's differences in partial r^2 combined over the traits whose single test fold gives them a p-value
-(``held_out_comparison.meta_analysis``), fixed and random effects, under the traits' covariance."""
+"""How much better the ``candidate`` predicts than the ``baseline`` over all traits whose single test fold tests their difference, then in each of
+them. The main number is the first row's ``relative_gain``: the candidate's summed partial r^2 over the baseline's, less 1. ``estimate`` is the gain in
+r^2 itself, there the plain mean of the traits' gains. Every r^2 is less its excess on average, and a yes/no trait's is on the scale of its
+liability at the share of cases among these people (``held_out_comparison.summand``). ``share_of_sum`` is a trait's weight in the main number, and
+``led_by`` names those that have more than half of it."""
 TRAIT_COVARIANCE = Table("trait_covariance.tsv", "candidate baseline cell level trait other_trait covariance")
-"""The covariance of every two traits' differences behind each meta-analysis, so a meta-analysis across
-runs keeps each run's own correlations."""
+"""The covariance of every two traits' gains in ACROSS_TRAITS, for a mean over the traits of several runs."""
 HETEROGENEITY = Table("heterogeneity.tsv", "trait candidate baseline cell levels estimates q degrees p_value")
-"""Whether a pair's difference differs between a grouping's levels, per trait and ``combined``: Cochran's Q under the levels'
+"""Whether a pair's difference differs between a grouping's levels, per trait and for the mean gain of ALL_TRAITS: Cochran's Q under the levels'
 covariance, over the levels whose difference is shown with a p-value."""
 EFFECTS_BY_CLASS = Table(
     "effects_by_class.tsv", "trait arm variant_class length_bin", "variants", "positive_mean negative_mean",
@@ -109,7 +113,7 @@ LOCUS_VARIANCE = Table(
 under 21 expected carriers are only counted, in ``rare_left_out`` (``locus_variance``)."""
 TABLES = {
     table.name: table for table in (
-        ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY,
+        ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY,
         EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, GENETIC_VARIANCE,
         LOCUS_VARIANCE,
     )

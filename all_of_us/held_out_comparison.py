@@ -13,7 +13,7 @@ Clusters (family ids, coded 0..C-1) make the variances hold for relatives; a fam
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 import numpy as np
@@ -185,17 +185,27 @@ def partial_r2_interval(partial_r2: Measured) -> tuple[float, float]:
 
 
 def relative_gain(candidate: Measured, baseline: Measured) -> tuple[float, float, float]:
-    """The candidate's estimate over the baseline's, less 1, and the ends of its interval: the ratios that the two estimates'
-    errors don't rule out (Fieller 1954). They have no ends, NaN here, where the baseline's own estimate may be 0."""
+    """The candidate's estimate over the baseline's, less 1, and the ends of its interval: the ratios that the two estimates' errors don't rule
+    out (Fieller 1954). NaN where the baseline's own estimate may be 0: then they rule out none."""
     squared = HALF_WIDTH**2
     (candidate_variance, shared), (_shared, baseline_variance) = covariance((candidate, baseline))
     first, second = candidate.estimate, baseline.estimate
     # (first - ratio second)^2 <= squared Var(first - ratio second), a quadratic in the ratio.
     leading, middle, last = second**2 - squared * baseline_variance, first * second - squared * shared, first**2 - squared * candidate_variance
-    if not leading > 0.0:
-        return (first / second - 1.0 if second > 0.0 else math.nan), math.nan, math.nan
+    if not (leading > 0.0 and second > 0.0):
+        return math.nan, math.nan, math.nan
     root = math.sqrt(max(middle**2 - leading * last, 0.0))
     return first / second - 1.0, (middle - root) / leading - 1.0, (middle + root) / leading - 1.0
+
+
+def summand(partial_r2: Measured, cases: float | None) -> Measured:
+    """A trait's partial R^2 as a sum over traits takes it. It is less the variance of its correlation, by which a square is too large on
+    average: over many traits these excesses would add up. That of a yes/no trait with this share of ``cases`` is on the scale of its liability
+    (Lee et al. 2012, Genet Epidemiol 36:214), so that a disease doesn't count for little only because it is rare: times P (1 - P) / phi(t)^2 for the
+    normal density phi at the threshold t that a share P of the people is above."""
+    scale = 1.0 if cases is None else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases)) ** 2
+    excess = sum(weight * float(root @ root) for weight, root in partial_r2.squares)
+    return weighted_sum((replace(partial_r2, estimate=partial_r2.estimate - excess),), (scale,))
 
 
 def residualized(values: NDArray, covariates: NDArray) -> NDArray:

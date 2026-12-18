@@ -15,7 +15,7 @@ from all_of_us import report
 from all_of_us.config import ARMS
 from all_of_us.held_out_comparison import (
     Measured, auc, auc_components, covariance, cross_fitted_stack, logistic_recalibration_coefficients, mean_of, meta_analysis,
-    partial_r2_interval, partial_r2s, relative_gain, weighted_sum,
+    partial_r2_interval, partial_r2s, relative_gain, summand, weighted_sum,
 )
 from all_of_us.output_tables import read_table
 from all_of_us.probability_calibration import FrozenCalibration, proper_scores
@@ -245,6 +245,24 @@ def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int
         assert len(ratios) > 900 and np.mean(ratios) == pytest.approx(0.95, abs=0.03)
     # A baseline that may predict nothing bounds no ratio.
     assert strength > 0.0 or len(ratios) < 50
+
+
+def test_a_sum_over_traits_takes_an_r2_without_its_excess_and_a_diseases_on_the_scale_of_its_liability() -> None:
+    rng = np.random.default_rng(13)
+    found = [partial_r2s(outcome, scores[:1], covariates, families)[0] for outcome, scores, covariates, families in (_two_scores(rng, 500, 6, 0.0) for _ in range(1000))]
+    # Without signal an r^2 is about 1/n on average, and what a sum takes is 0.
+    taken = np.array([summand(one, None).estimate for one in found])
+    assert np.mean([one.estimate for one in found]) > 0.0018 and abs(np.mean(taken)) < 3.0 * np.std(taken) / np.sqrt(1000)
+    # A score explains 5 % of the liability to a disease that 2 % of the people have, and far less of who has it.
+    outcome, scores, covariates, families = _two_scores(rng, 400_000, 2, 0.05)
+    liability = outcome - covariates[:, 1]
+    case = (liability > np.quantile(liability, 0.98)).astype(np.float64)
+    (observed,) = partial_r2s(case, scores[:1], covariates, families)
+    disease = summand(observed, float(case.mean()))
+    assert observed.estimate < 0.008 and disease.estimate == pytest.approx(0.05, abs=4.0 * disease.standard_error)
+    # The scale is one factor, for the estimate and its error alike; for half the people it is 1/4 over the squared normal density at 0, pi / 2.
+    assert disease.z_score == pytest.approx(observed.z_score, rel=0.01)
+    assert summand(observed, 0.5).estimate / summand(observed, None).estimate == pytest.approx(np.pi / 2.0, rel=1e-12)
 
 
 @pytest.mark.parametrize("strength", [0.0, 0.1])
