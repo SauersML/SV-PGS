@@ -1,6 +1,6 @@
 """How much of what a learned law loses in prediction comes from what it says of structural variants (SVs)?
 
-    python -m benchmarks.averages.sv_in_law COHORT STORE LAWS TRAIT... [--starts few wide] [--kept 8]
+    python -m benchmarks.averages.sv_in_law COHORT STORE LAWS TRAIT... [--starts few wide] [--kept 8] [--ends] [--out FOLDER]
 
 COHORT is a folder of ``law_test`` and STORE its genotypes; LAWS has what ``learn_on_genotypes`` learned on them, TRAIT.START.npz. Every law is held, and the same people, the same genotypes and as many
 reads of the same chains give the effects' means under it:
@@ -14,7 +14,8 @@ reads of the same chains give the effects' means under it:
 
 For each the r2 with the genetic value of the people outside the fit, beyond the covariates; "r2 of SVs" and "r2 of others" is each part of the score with its part of the genetic value. The effects aren't
 kept with the traits, so they are drawn again here, and the genetic value has to come out the same. Two more scores need no law: "true's SVs" is the learned score with the SVs' effects from the true
-law, and "true's others" the learned score with everything else from there. "no SVs" is a score without the SVs' own effects."""
+law, and "true's others" the learned score with everything else from there. "no SVs" is a score without the SVs' own effects. "slope" is that of the genetic value on the score, both on the log odds in a
+yes/no trait: 1 for a posterior mean, to first order there."""
 from __future__ import annotations
 
 import argparse
@@ -30,7 +31,7 @@ from benchmarks import law_test
 from benchmarks.averages import learn_law
 from benchmarks.averages.learn_on_genotypes import Engine, columns_of, on_genotypes, opened, true_law
 from benchmarks.averages.same_people import less, r2_of
-from benchmarks.judge import beyond, score_beyond
+from benchmarks.judge import accuracy, beyond, score_beyond
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law, law_learning
@@ -93,6 +94,8 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--starts", nargs="+", default=["few", "wide"])
     parser.add_argument("--kept", type=int, default=8)
     parser.add_argument("--seed", type=int, default=11)
+    parser.add_argument("--ends", action="store_true", help="only the two ends, the learned law and the true one")
+    parser.add_argument("--out", type=Path, help="an existing folder that gets TRAIT.npz: the scores under every law and the genetic value")
     given = parser.parse_args(arguments)
     for name in given.traits:
         with opened(given.cohort, given.store, name) as problem:
@@ -130,7 +133,7 @@ def main(arguments: list[str] | None = None) -> None:
 
                 def said(label: str, start: str, parts: np.ndarray, beside: np.ndarray | None = None, seconds: float = 0.0) -> None:
                     whole, own = parts.sum(axis=0), truth.sum(axis=0)
-                    row = {"law": label, "start": start, "r2": round(r2_of(whole, own), 5)}
+                    row = {"law": label, "start": start, "r2": round(r2_of(whole, own), 5), "slope": round(accuracy(own * slope / engine.unit, whole.mean(axis=0))[1], 3)}
                     row |= {f"r2 of {what}": round(r2_of(score, value), 5) for what, score, value in zip(("SVs", "others"), parts, truth, strict=True) if score.any()}
                     if beside is not None:
                         row["less learned"], row["error"] = less(whole, beside.sum(axis=0), own)
@@ -144,7 +147,7 @@ def main(arguments: list[str] | None = None) -> None:
                     print("NUMBERS", name, start, json.dumps({"names": design.names, "learned": np.round(numbers, 2).tolist(), "right": np.round(right, 2).tolist()}), flush=True)
                     laws = laws_of(numbers, right, columns, base, exact, design.names, structural, FORM_SHARE[name.rsplit("_", 1)[0]])
                     for label, law in laws.items():
-                        if label in own:
+                        if label in own or given.ends and label not in ("learned", "true"):
                             continue
                         began = time.perf_counter()
                         found = scores_of(law)
@@ -153,6 +156,8 @@ def main(arguments: list[str] | None = None) -> None:
                         else:
                             own[start, label] = found
                         said(label, "" if label.startswith("true") else start, found, own[start, "learned"], time.perf_counter() - began)
+                if given.out is not None:
+                    np.savez(given.out / f"{name}.npz", truth=truth, **{label if isinstance(label, str) else " ".join(label): one for label, one in own.items()})
                 for start in given.starts:
                     learned, best, none = own[start, "learned"], own["true"], np.zeros_like(own["true"])
                     for label, one in (("true's SVs", np.stack([best[0], learned[1]])), ("true's others", np.stack([learned[0], best[1]])), ("no SVs", np.stack([none[0], learned[1]]))):
