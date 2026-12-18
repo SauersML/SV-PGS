@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import numpy as np
 import pytest
@@ -12,7 +14,7 @@ from sv_pgs import shared_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import Unit
-from sv_pgs.shared_codes import TrainingCodes
+from sv_pgs.shared_codes import GROUP, Held, TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cuda_budget
 from tests.stores import TRAINING, genotypes_written, trait_request, trait_store, training_statistics, write_store
@@ -88,6 +90,25 @@ def test_the_size_is_judged_once(store: DosageStore, tmp_path: Path, monkeypatch
     assert shared_codes.held_bytes(store, rows, people, unit) == judged
     with pytest.raises(pytest.fail.Exception):
         shared_codes.held_bytes(store, rows, people, Unit(unit.place, {"of": "others"}))
+
+
+def test_a_judged_size_is_hardly_ever_too_low_and_never_much_too_high(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where groups of records differ as they do between regions of a genome. Where all are alike, or are looked at, it is the size itself."""
+    rng, columns = np.random.default_rng(5), np.arange(10)
+    monkeypatch.setattr(shared_codes, "SharedCodes", lambda _records, _people: SimpleNamespace())
+
+    def judged(sizes: np.ndarray) -> float:
+        """Over the truth. ``sizes``: the bytes of a record's codes in each group."""
+        monkeypatch.setattr(shared_codes, "_fill", lambda codes, _store, records, _columns: setattr(codes, "held", Held(int(sizes[records // GROUP].sum()), 3 * records.size)))
+        records = np.arange(sizes.size * GROUP)
+        found = shared_codes.held_bytes(cast(DosageStore, None), records, columns)
+        assert found.places == 3 * records.size + records.nbytes + columns.nbytes
+        return found.codes / (GROUP * sizes.sum())
+
+    assert judged(np.full(2_000, 5_000)) == 1.0 == judged(rng.integers(2_000, 9_000, 60))
+    over = np.array([judged(rng.gamma(20.0, 250.0, 2_000).astype(np.int64)) for _genome in range(300)])
+    # One in a hundred is expected; seven or more of 300 would come up in 3 of 100 such tests.
+    assert np.count_nonzero(over < 1.0) < 7 and over.max() < 1.25 and 1.03 < over.mean() < 1.12
 
 
 def test_a_fit_goes_on_without_a_copy(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -31,6 +31,7 @@ from typing import Any, NamedTuple
 import numba
 import numpy as np
 from numpy.typing import NDArray
+from scipy.stats import t as student_t
 
 from sv_pgs._typing import I64Array
 from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, _pread_exact
@@ -819,9 +820,16 @@ def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I6
         reading.release()
 
 
+# Chosen by hand: 8 parts, enough to see how far they lie apart, each with groups from everywhere; and .01, for one fit in a hundred finds more than it was told of, which what the count of a
+# fit's memory has to spare still covers. Nobody needs either once the store says how large each group becomes.
+_PARTS, _TOO_LOW = 8, 0.01
+"""Into how many parts the sample goes that judges the genotypes' size, and how often all of them may take more than that."""
+
+
 def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None, *, keep: bool = False) -> Held:
     """What the codes of all ``candidates`` take once they are held, judged by some of their groups, evenly spread, as many as a chunk has records,
-    or all where there are no more. ``candidates`` and ``columns`` themselves stay as well. Told to ``keep`` the answer it writes it beside the ``unit``
+    or all where there are no more. Some judge too little as often as too much, and a fit that began by such a number could run out of memory: how far parts of them lie from
+    one another says what has to be added. ``candidates`` and ``columns`` themselves stay as well. Told to ``keep`` the answer it writes it beside the ``unit``
     for the codes, and a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
     if unit is not None:
         judged = Unit(unit.place.with_name("size_of_genotypes"), unit.facts)
@@ -832,11 +840,18 @@ def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit
             return Held(**record["values"])
     groups = -(-candidates.shape[0] // GROUP)
     chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
-    sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in chosen])
-    codes = SharedCodes(sample.shape[0], columns.shape[0])
-    _fill(codes, store, sample, columns)
-    codes_bytes, places = (part * candidates.shape[0] // sample.shape[0] for part in codes.held)
-    found = Held(codes_bytes, places + candidates.nbytes + columns.nbytes)
+
+    def of_a_record(part: I64Array) -> tuple[float, float]:
+        sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in part])
+        codes = SharedCodes(sample.shape[0], columns.shape[0])
+        _fill(codes, store, sample, columns)
+        return codes.held.codes / sample.shape[0], codes.held.places / sample.shape[0]
+
+    parts = np.array([of_a_record(chosen[part::_PARTS]) for part in range(_PARTS)] if chosen.size < groups else [of_a_record(chosen)])
+    codes_bytes, places = parts.mean(axis=0) * candidates.shape[0]
+    if len(parts) > 1:
+        codes_bytes += student_t.isf(_TOO_LOW, _PARTS - 1) * parts.sum(axis=1).std(ddof=1) / np.sqrt(_PARTS) * candidates.shape[0]
+    found = Held(round(codes_bytes), round(places) + candidates.nbytes + columns.nbytes)
     if unit is not None and keep:
         with judged.make(**found._asdict()):
             pass  # all of it is in the record
