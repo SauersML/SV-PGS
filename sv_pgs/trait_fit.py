@@ -228,6 +228,10 @@ def _draw_covariates(source: Any, wanted: list[tuple[SampledDraws, TieGroups, F6
     return BlockWork(block=block, shared={"weighted": joined(source.array_module, weighted)}, answers=lambda: [part.sum(axis=0) for part in parts])
 
 
+_HASHED = 1 << 20
+"""The bytes that ``state_digest`` takes at once where rows are shorter. They take about a millisecond, a call one or two thousandths of that; and Python runs on in other threads meanwhile."""
+
+
 def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
     """SHA-256 over the returned state's arrays, in order (each one's dtype, shape and bytes), as 32 uint8: what the
     certificate is bound to, so a reader can check that the diagnostics it holds are the ones of the model it scores."""
@@ -235,9 +239,11 @@ def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
     for part in parts:
         array = np.atleast_1d(np.asarray(part))
         digest.update(f"{np.dtype(np.float64).str}{array.shape}".encode())
-        # A row at a time: the solutions' laws are as long as the records, and there can be many.
-        for row in array if array.ndim > 1 else (array,):
-            digest.update(np.ascontiguousarray(row, dtype=np.float64))
+        # Never all of it a second time: some have a row as long as the records, others as many rows as there are records.
+        rows = array if array.ndim > 1 else array[None]
+        step = max(1, _HASHED // (_FLOAT_BYTES * max(1, rows[0].size))) if len(rows) else 1
+        for start in range(0, len(rows), step):
+            digest.update(np.ascontiguousarray(rows[start : start + step], dtype=np.float64))
     return np.frombuffer(digest.digest(), dtype=np.uint8).copy()
 
 
