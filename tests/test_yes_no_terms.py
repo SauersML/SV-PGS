@@ -18,7 +18,7 @@ from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces, shares_of
 from sv_pgs.shared_crosses import WHOLE, steps_of
-from sv_pgs.visits import SUMS, Law, Laws, laid, shared_by_chains
+from sv_pgs.visits import SUMS, Law, Laws, laid, log_chances, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
 from tests.test_piece_chains import in_one_read, read
 from tests.test_piece_sweeps import Source
@@ -183,7 +183,7 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
     terms = np.stack([cases, 1.0 / root, chance]).astype(np.float32)
     weights, variances = np.array([0.9, 0.06, 0.03, 0.01]), np.array([1e-7, 1e-3, 0.1, 4.0])
     law = Law(np.log(weights)[None], np.log(variances)[None], np.zeros(members))
-    laws = Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
+    laws = Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), log_chances(np.ones((1, members))))
     products, squares = np.repeat((cases * root)[:, None], sizes.size, axis=1).astype(np.float32), np.tile(square, (sizes.size, 1))
     (tasks, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
     assert tasks.tolist() == [list(range(LANES))]
@@ -251,7 +251,7 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
     members, root, owner = square.size, np.sqrt(square), np.repeat(np.arange(3), 2)
     terms = np.stack([cases, 1.0 / root, chance]).astype(np.float32)
     law = Law(np.log([[0.9, 0.06, 0.04]]), np.log([[1e-7, 0.1, 4.0]]), np.zeros(members), rates=np.array([[0.0, 1.0, 1.0]]), stretches=np.array([[1.0, 1.0, 1.0]]))
-    laws = Laws(*laid([law] * 3, 1), np.zeros((3, members), dtype=np.int64), np.zeros((3, members)), np.ones((3, members)))
+    laws = Laws(*laid([law] * 3, 1), np.zeros((3, members), dtype=np.int64), np.zeros((3, members)), log_chances(np.ones((3, members))))
     products, squares = np.repeat((cases * root)[:, None], owner.size, axis=1).astype(np.float32), np.tile(square, (owner.size, 1))
     near = np.zeros((owner.size, members), dtype=np.float32)
     far = near.copy()
@@ -320,6 +320,38 @@ def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> 
     assert [0, 1, 2, 3] in lots and [4, 5, 6, 7] in lots
     np.testing.assert_array_equal(again[0], states)
     np.testing.assert_array_equal(again[1], averages)
+
+
+def test_records_tell_all_with_the_same_likelihood_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As the starts of a law have it: after it is written anew for both, each has the bits that it has beside a trait with another likelihood, and the records were asked once."""
+    problem, begun = two_diseases(3)
+    asked = []
+
+    def counted(*given: object) -> object:
+        asked.append(given)
+        return terms_of(*given)
+
+    monkeypatch.setattr(piece_chains, "terms_of", counted)
+    own, others = (begun([0, 1], Source()) for _case in range(2))
+    reference, other = own._about[0], own._about[1]
+    for trait in (0, 1):
+        own.write_about(trait, reference)
+    others.write_about(1, other)
+    for chains, times in ((own, 1), (others, 2)):
+        asked.clear()
+        for _turn in range(2):
+            read(chains, problem, np.ones(6))
+        assert len(asked) == times
+    np.testing.assert_array_equal(own.states()[:3], others.states()[:3])
+    np.testing.assert_array_equal(own._own[0], own._own[1])
+    np.testing.assert_array_equal(own._squares[0], own._squares[1])
+    # Written anew for one of them, it is that one's alone.
+    own.write_about(1, other)
+    asked.clear()
+    read(own, problem, np.ones(6))
+    assert len(asked) == 1
+    np.testing.assert_array_equal(own._own[0], others._own[0])
+    np.testing.assert_array_equal(own._own[1], others._own[1])
 
 
 def test_yes_no_fits_drawn_as_one_set_have_the_bits_that_each_has_alone() -> None:
@@ -554,13 +586,13 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
 
     chains, fresh = begun(first), begun(now)
     read(chains, problem, np.ones(count))
-    old = chains._by_trait[0].tables.table(0)
+    old = chains.weighed[0].tables.table(0)
     assert abs(old[0, 1]) > 0.95 * old[0, 0]
     chains.write_about(0, now)
     for _turn in range(20):
         read(chains, problem, np.ones(count))
     read(fresh, problem, np.ones(count))
-    (own,), (wanted,) = chains._by_trait, fresh._by_trait
+    (own,), (wanted,) = chains.weighed, fresh.weighed
     now_there = wanted.tables.table(0)
     np.testing.assert_array_equal(own.tables.table(0), now_there)
     np.testing.assert_array_equal(own.links[0][1], wanted.links[0][1])
@@ -676,7 +708,7 @@ def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
         for _turn in range(40 + reads):
             read(ran, problem, np.ones(count))
             found.append(ran.states() / (scales / CODES_PER_DOSAGE))
-        assert ran._by_trait[0].links[0][0].tolist() == [0, 1]
+        assert ran.weighed[0].links[0][0].tolist() == [0, 1]
         return np.array(found[40:])
 
     every, none = np.arange(count), np.zeros(count, dtype=np.int64)

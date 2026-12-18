@@ -58,6 +58,10 @@ MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w
 TIME = re.compile(r"\b(?:\d[\d,.]*(?: to | or |-))?\d[\d,.]* (?:seconds|minutes|hours|days|core hours)\b|\b(?:an|one|two|three|four|five|half an) (?:hours?|minutes?|days?)\b")
 SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", re.DOTALL)
 """Code: between two fences, or indented after an empty line."""
+OTHER_TOOLS = re.compile(r"(?:logistic_)?ridge|(?:gblup|ldpred2|megaprs|sbayesrc|lasso|elastic|bayesr|gmrm|gvamp|mtag)")
+"""How the names of methods begin that aren't SV-PGS. The commit of their rows is that of the script, and says nothing about the package."""
+TABLE_ROW = re.compile(r"^\| `([0-9a-f]{8,40})`", re.MULTILINE)
+"""A row of a table on a page that begins with a commit: a version that the page has numbers of, though not each fit."""
 CHECKOUT = re.compile(r"git checkout ([0-9a-f]{8,40})\b(?! --)")
 """Where a page's scripts stand. With ``-- sv_pgs`` behind it the line brings that version's package, and then it is one that made a number."""
 COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]{8,40}\b")
@@ -193,6 +197,16 @@ def of_rows_elsewhere(name: str, page: str) -> set[str]:
     return {word[:8] for word in COMMIT.findall(re.sub(r"git show [0-9a-f]{8,40}:|experiment/[\w/]+", "", page))}
 
 
+def versions_fitted(rows: Iterable[Mapping[str, str]], page: str) -> set[str]:
+    """The versions of SV-PGS in a folder's rows and in the tables of its page; those of other tools' rows only where there are no others. Without rows none."""
+    by_tool: dict[bool, set[str]] = {False: set(), True: set()}
+    for row in rows:
+        by_tool[bool(OTHER_TOOLS.match(row.get("method") or ""))] |= {
+            word[:8] for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
+    own = by_tool[False] | ({commit[:8] for commit in TABLE_ROW.findall(page)} if any(by_tool.values()) else set())
+    return own or by_tool[True]
+
+
 def versions_named(page: str) -> set[str]:
     """The versions of a page without a table of fits: all commits it names, without those it only checks out for their scripts, unless it names no others."""
     return {word[:8] for word in COMMIT.findall(CHECKOUT.sub("", page)) or COMMIT.findall(page)}
@@ -204,7 +218,7 @@ def read_result(folder: Path, history: History) -> Result:
     rows = list(rows_of(folder))
     recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
     scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)
-    fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
+    fitted = versions_fitted(rows, page)
     known = {commit: history.full(commit) for commit in (fitted | of_rows_elsewhere(folder.name, page) if fitted else versions_named(page))}
     age = {commit: number for number, commit in enumerate(history.day)}
     commits = sorted(known, key=lambda commit: (age.get(known[commit] or "", len(age)), commit))

@@ -25,16 +25,18 @@ class Ended:
 
     model: FittedModel
     index: int
+    row_of: I64Array | None = None
+    """The number that each row of the saved model's store has in this fit, None where it is the same (``gene_records``)."""
 
     @classmethod
-    def of(cls, model: FittedModel, name: str) -> Ended | None:
+    def of(cls, model: FittedModel, name: str, row_of: I64Array | None = None) -> Ended | None:
         """The trait of this ``name``, None where there is nothing to go on from."""
         if name not in model.model_names:
             return None
         index = model.model_names.index(name)
         law, scoring = model.hyperparameters[index], model.scoring[index]
         learned = scoring.trait_type == TraitType.QUANTITATIVE and isinstance(law, SavedLaw) and law.starts.size > 0
-        return cls(model, index) if learned and model.certificate["prior_settled"][index] and scoring.draw_count >= CHAINS else None
+        return cls(model, index, row_of) if learned and model.certificate["prior_settled"][index] and scoring.draw_count >= CHAINS else None
 
     def law_over(self, columns: LawColumns) -> SavedLaw | None:
         """The same law in numbers for these ``columns``, whose means, spreads and level are those of other people; None where they are other columns."""
@@ -44,8 +46,9 @@ class Ended:
     def stood(self, rows: I64Array, scales: F64Array) -> Stood:
         """Where the chains ended, for the records in these store ``rows`` with these standard deviations in codes. One that didn't vary among the first fit's people begins without an effect."""
         scoring = self.model.scoring[self.index]
-        at = np.minimum(np.searchsorted(rows, scoring.store_rows), rows.size - 1)
-        there = np.flatnonzero(rows[at] == scoring.store_rows)
+        own = scoring.store_rows if self.row_of is None else self.row_of[scoring.store_rows]
+        at = np.minimum(np.searchsorted(rows, own), rows.size - 1)
+        there = np.flatnonzero(rows[at] == own)
         effects: F32Array = np.zeros((CHAINS, rows.size), dtype=np.float32)
         # The last draws are the chains' last states, one of each (``posterior_chains``). An effect is per standard deviation, which other people change.
         effects[:, at[there]] = np.asarray(scoring.posterior_draws.effects[:, -CHAINS:])[there].T * (scales[at[there]] / scoring.signed_scales[there])

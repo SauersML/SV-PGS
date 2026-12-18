@@ -16,8 +16,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from benchmarks.prior_study.related_diseases import HERITABILITY, Study
-from benchmarks.prior_study.shared_places import ACTIVE, Region
+from benchmarks.prior_study.related_diseases import ACTIVE, HERITABILITY, Region, Study
 
 
 def tagged(region: Region) -> np.ndarray:

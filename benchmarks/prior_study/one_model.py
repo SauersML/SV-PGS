@@ -163,8 +163,22 @@ def swept(gram, said, across, chance, kinds, variance, factors, effect, field, e
 
 
 @compiled(nogil=True, error_model="numpy")
-def resized(effect, field, said, across, numbers, middle, precision):
-    """Every trait's new effects by a factor of their own, together with their expected variance: the law's density of them stays, so only the data and the variance's prior weigh it."""
+def multiplied(gram, effect, field):
+    """``field`` = ``gram`` x ``effect``."""
+    size = gram.shape[1]
+    field[:] = 0.0
+    for j in range(effect.shape[0]):
+        for u in range(effect.shape[1]):
+            if effect[j, u] != 0.0:
+                for i in range(size):
+                    field[j - j % size + i, u] += gram[j // size, j % size, i] * effect[j, u]
+
+
+@compiled(nogil=True, error_model="numpy")
+def resized(gram, effect, field, said, across, numbers, middle, precision):
+    """Every trait's new effects by a factor of their own, together with their expected variance: the law's density of them stays, so only the data and the variance's prior weigh it.
+
+    ``field`` is made anew and not multiplied: what rounding left of effects that are gone would grow with the effects of a trait that was next to nothing, until the two no longer belong together."""
     effects, traits = effect.shape[1], numbers.shape[0]
     met, overlap, factor = np.zeros(effects), np.zeros((effects, effects)), np.ones(effects)
     for j in range(effect.shape[0]):
@@ -188,7 +202,7 @@ def resized(effect, field, said, across, numbers, middle, precision):
                 factor[:] = there
                 numbers[t, 1] += 2.0 * step
     effect *= factor
-    field *= factor
+    multiplied(gram, effect, field)
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -297,12 +311,7 @@ def related(gram, score, reach, precision, weight, whole, effect, field, varianc
             for a in range(t, traits):
                 shareable[j, a] += down[a] * gone[j]
                 left[j, a] -= reach[a] * (ways[0, a] * its_image[0, j] + ways[1, a] * its_image[1, j])
-    for j in range(records):
-        block, first = j // size, j - j % size
-        for u in range(effect.shape[1]):
-            field[j, u] = 0.0
-            for i in range(size):
-                field[j, u] += gram[block, j - first, i] * effect[first + i, u]
+    multiplied(gram, effect, field)
     return count, total, squares
 
 
@@ -572,7 +581,7 @@ class Chain:
 
     def draw_sizes(self) -> None:
         middle, precision = self.prior()
-        resized(self.effect, self.field, *self.said(), self.numbers, middle, precision)
+        resized(self.data.gram, self.effect, self.field, *self.said(), self.numbers, middle, precision)
 
     def draw_relations(self) -> None:
         data, traits = self.data, len(self.weight)
@@ -692,6 +701,9 @@ ARMS = {
 other people."""
 
 
+EVERY = ("ridge", *ARMS, "told")
+
+
 def scored(data: Data, truth: Truth, means: np.ndarray, draws: np.ndarray | None, seed: int) -> pd.DataFrame:
     """From the effects' ``means`` [records, traits] and ``draws`` of them [draws, records, traits]."""
     blocks, traits = len(data.gram), means.shape[1]
@@ -768,11 +780,11 @@ class Told(Chain):
         return self.draw_effects()
 
 
-def _one(task: tuple[str, int, int, int]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    name, seed, records, sweeps = task
+def _one(task: tuple[str, int, int, int, list[str]]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    name, seed, records, sweeps, chosen = task
     data, truth = simulated(records, seed, **SCENARIOS[name])
     found = []
-    for arm in ("ridge", *ARMS, "told"):
+    for arm in chosen:
         began = time.perf_counter()
         rows, factors = fitted(data, truth, arm, sweeps, 1000 * seed + 7)
         found.append([own.assign(scenario=name, seed=seed, arm=arm, strength=np.round(data.reach**2 * HERITABILITY * np.square(data.gram).sum() / records**2, 3)[own["trait"]] if len(own) else [],
@@ -783,18 +795,19 @@ def _one(task: tuple[str, int, int, int]) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 def table(rows: pd.DataFrame, factors: pd.DataFrame) -> str:
     """Means over the data sets, and the one model less each other arm with the standard error of the pairs, for the traits of each strength."""
-    text, count = [], rows["seed"].nunique()
+    text, count, arms = [], rows["seed"].nunique(), [arm for arm in EVERY if arm in set(rows["arm"])]
     for name in SCENARIOS:
         its = rows[rows["scenario"] == name]
         if its.empty:
             continue
-        text += [f"\n### {name}, {its['seed'].nunique()} data sets\n", "| people x h2 a piece | " + " | ".join(("ridge", *ARMS, "told")) + " |", "|---|" + "---|" * (len(ARMS) + 2)]
+        text += [f"\n### {name}, {its['seed'].nunique()} data sets\n", "| people x h2 a piece | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
         by = its.groupby(["strength", "seed", "arm"])[["r2", "slope", "inside", "apart", "varies"]].mean().unstack("arm")
         for strength, own in sorted(by.groupby(level="strength"), reverse=True):
-            text.append(f"| {strength:g} | " + " | ".join(f"{own['r2'][arm].mean():.4f}" for arm in ("ridge", *ARMS, "told")) + " |")
-        text += ["\n| one model less | " + " | ".join(("ridge", *ARMS, "told")) + " |", "|---|" + "---|" * (len(ARMS) + 2)]
-        for strength, own in sorted(by.groupby(level="strength"), reverse=True):
-            differences = {arm: own["r2"]["one model"] - own["r2"][arm] for arm in ("ridge", *ARMS, "told")}
+            text.append(f"| {strength:g} | " + " | ".join(f"{own['r2'][arm].mean():.4f}" for arm in arms) + " |")
+        if "one model" in arms:
+            text += ["\n| one model less | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+        for strength, own in sorted(by.groupby(level="strength"), reverse=True) if "one model" in arms else []:
+            differences = {arm: own["r2"]["one model"] - own["r2"][arm] for arm in arms}
             text.append(f"| {strength:g} | " + " | ".join(f"{one.mean():+.4f} ({one.std(ddof=1) / np.sqrt(one.count()):.4f})" if count > 1 else f"{one.mean():+.4f}" for one in differences.values()) + " |")
         overall = by.groupby(level="strength").mean()
         for what in ("slope", "inside", "apart", "varies"):
@@ -817,10 +830,11 @@ def main() -> None:
     parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--sweeps", type=int, default=1000)
     parser.add_argument("--scenarios", nargs="+", choices=tuple(SCENARIOS), default=list(SCENARIOS))
+    parser.add_argument("--arms", nargs="+", choices=EVERY, default=list(EVERY))
     given = parser.parse_args()
     beside = given.out.with_suffix(".columns.tsv")
     if given.step == "run":
-        tasks = [(name, seed, given.records, given.sweeps) for seed in range(given.first, given.first + given.seeds) for name in given.scenarios]
+        tasks = [(name, seed, given.records, given.sweeps, given.arms) for seed in range(given.first, given.first + given.seeds) for name in given.scenarios]
         done: list[tuple[pd.DataFrame, pd.DataFrame]] = []
         with ProcessPoolExecutor(len(os.sched_getaffinity(0))) as pool:
             for found in pool.map(_one, tasks):

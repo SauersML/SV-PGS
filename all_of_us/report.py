@@ -41,7 +41,7 @@ from all_of_us.held_out_comparison import (
     weighted_sum,
     with_interval,
 )
-from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, values_shown, write_tables
+from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, VARIANTS, number_text, shown_counts, values_shown, write_tables
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.small_counts import is_small
 from all_of_us.run import Run
@@ -221,6 +221,8 @@ def _panel_rows(run: Run, cohort: Cohort, readings: Sequence[_Reading], quaranti
     tests: dict[str, Measured] = {}
     heads: list[tuple[str, str, str, str, bool]] = []
     for trait, (name, reading) in enumerate(zip(cohort.trait_names, readings)):
+        if name not in weights:
+            continue
         rows = np.flatnonzero(np.isfinite(reading.targets) & (cohort.folds == panel.primary_fold))
         count, cases = evaluated_counts([rows], reading.targets, reading.binary)
         hidden = partition_hidden(evaluation_cells(cohort, trait, run.config.fold_count), reading.targets, reading.binary)
@@ -242,7 +244,7 @@ def _panel_rows(run: Run, cohort: Cohort, readings: Sequence[_Reading], quaranti
         found = tests.get(name) if shown else None
         values = () if found is None else (found.estimate, found.standard_error, found.z_score, stats.norm.sf(found.z_score), adjusted[name])
         table.append(PANEL.row(name, *head, *values, notes=(number_text(weights[name]),)))
-    summary: dict[str, Any] = {"primary_fold": panel.primary_fold, "left_out": [name for name in cohort.trait_names if name not in tests]}
+    summary: dict[str, Any] = {"primary_fold": panel.primary_fold, "left_out": [name for name in weights if name not in tests]}
     weight = np.array([weights[name] for name in tests])
     if weight.sum() > 0:
         between = covariance(list(tests.values()))
@@ -404,7 +406,9 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         for rows, more in zip((accuracy, comparison), made):
             rows += more
     tested, few_apart = run_tests(run, read)
+    variants = run.summary("fit")["variants"]
     tables = {
+        VARIANTS.name: [(kind, variants[kind]["in_the_store"], variants[kind]["in_the_fit"], *floors) for kind, floors in zip(("small", "structural"), run.config.fit_floors(), strict=True)],
         ACCURACY.name: accuracy,
         COMPARISON.name: comparison,
         QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],
@@ -413,7 +417,9 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
     }
     panel_summary: dict[str, Any] | str = "no pre-registered panel in the run config"
     if run.config.panel is not None:
-        tables[PANEL.name], panel_summary = _panel_rows(run, cohort, read.readings, quarantined)
+        panel_summary = "not tested: the run lacks a disease or trait of the panel, whose test is planned for all of them"
+        if run.config.panel.weights:
+            tables[PANEL.name], panel_summary = _panel_rows(run, cohort, read.readings, quarantined)
     return {
         **write_tables(directory, tables),
         "quarantined": sorted(quarantined),

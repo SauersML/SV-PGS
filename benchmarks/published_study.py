@@ -38,13 +38,13 @@ from benchmarks.averages.same_people import r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, Problem, codes_of
+from benchmarks.published_weights import said, weights_of
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law, law_learning
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.fit_model import DRAW_COUNT, FitRequest, fit
 from sv_pgs.model_acceptance import found_nothing
-from sv_pgs.published_scores import said, weights_of
 
 WHOLE, DENSE, KNOWN, ACROSS = 0.5, 0.05, 0.44, 0.9
 RECORDS = 100_000 * 3_000 / 35

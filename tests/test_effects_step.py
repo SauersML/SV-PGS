@@ -145,7 +145,7 @@ def _report(types: np.ndarray) -> list[tuple]:
     for group, members in groups.items():
         count = int(np.isin(types, list(members)).sum())
         said = {"genetic_variance": 0.5} if group == ALL else {"share": count / types.size, "share_per_variant": 1.0, "effective_variants": 3.0 * count}
-        lines += [("ldl/all", "experimental", group, count, quantity, value, "nan", "0.5", "a note") for quantity, value in said.items() if count]
+        lines += [("ldl/all", "experimental", group, count, quantity, value, *["nan"] * 3, "0.5", "a note") for quantity, value in said.items() if count]
     return lines
 
 
@@ -199,7 +199,7 @@ def test_a_hidden_type_shows_no_value_and_a_hidden_total_no_share(tmp_path: Path
     for row in rows:
         hidden = isinstance(row["variants"], str)
         assert (row["estimate"] == "") == hidden and (row["chance_it_matters"] == "") == hidden
-        assert row["left_of_prior"] == "" and row["status"] == "experimental" and row["note"] == "a note"
+        assert row["assumed_low"] == row["assumed_high"] == row["left_of_prior"] == "" and row["status"] == "experimental" and row["note"] == "a note"
     assert not output_tables.write_tables(tmp_path, tables)["not_exportable"]
 
     # 9 structural records: beside the other arm's total this one's would tell them, and so would a share.

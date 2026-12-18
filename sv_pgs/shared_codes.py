@@ -485,19 +485,21 @@ def on_memory(folder: Path, mounts: Path = Path("/proc/self/mountinfo")) -> bool
 
 
 class Growing:
-    """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
+    """An array that grows at its end. Nobody is given a view of it meanwhile: one that somebody still holds, such as the frames of an exception that
+    the compiler caught, would keep it from growing. Linux moves its pages without a second copy."""
 
     def __init__(self, dtype: Any) -> None:
-        self.dtype, self._array = np.dtype(dtype), np.empty(0, dtype=dtype)
+        self.dtype, self._size = np.dtype(dtype), 0
         self._memory: mmap.mmap | None = None
 
     @property
     def array(self) -> NDArray[Any]:
-        return self._array
+        """All of it, for those who read it once it is whole."""
+        return np.empty(0, self.dtype) if self._memory is None else np.frombuffer(self._memory, self.dtype, self._size)
 
     @property
     def size(self) -> int:
-        return self._array.size
+        return self._size
 
     @property
     def nbytes(self) -> int:
@@ -507,22 +509,25 @@ class Growing:
         """The bytes of memory that nobody can take away again, of ``count`` entries."""
         return count * self.dtype.itemsize
 
-    def room(self, count: int) -> NDArray[Any]:
-        """Where its next ``count`` entries are to be written. It has them once ``has`` was told so."""
-        held, size = self._array, self._array.size + count
+    def grow(self, count: int) -> None:
+        """It has ``count`` entries more, all zero."""
         if not count:
-            return held[size:]
-        if self._memory is not None and sys.platform == "linux":
-            self._array = held = np.empty(0, dtype=self.dtype)  # a view of the old size would forbid the new one
-            self._memory.resize(size * self.dtype.itemsize)
+            return
+        before, held, after = self.nbytes, self._memory, (self._size + count) * self.dtype.itemsize
+        if held is not None and sys.platform == "linux":
+            held.resize(after)
         else:
-            self._memory = mmap.mmap(-1, size * self.dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-        self._array = np.frombuffer(self._memory, dtype=self.dtype, count=size)
-        self._array[: held.size] = held
-        return self._array[size - count :]
+            self._memory = mmap.mmap(-1, after, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+            if held is not None:
+                self._memory[:before] = held
+        self._size += count
 
     def has(self, entries: NDArray[Any]) -> None:
-        """``entries``, which ``room`` gave, are written."""
+        """It has ``entries`` too, at its end."""
+        before = self.nbytes
+        self.grow(entries.size)
+        if self._memory is not None:
+            self._memory[before:] = entries
 
 
 def _head(dtype: np.dtype[Any], size: int) -> bytes:
@@ -538,6 +543,7 @@ class Filed(Growing):
 
     def __init__(self, dtype: Any, disk: Disk, name: str) -> None:
         super().__init__(dtype)
+        self._array = np.empty(0, self.dtype)
         # Neither emptied nor needed to be there; with the rights that any new file has.
         self._file = open(disk.folder / f"{name}.npy", "r+b", buffering=0, opener=lambda path, flags: os.open(path, flags | os.O_CREAT, 0o666))
         self._disk, self._begin = disk, len(_head(self.dtype, 0))
@@ -550,15 +556,8 @@ class Filed(Growing):
             self._array = np.frombuffer(self._memory, dtype=self.dtype, count=self._size, offset=self._begin)
         return self._array
 
-    @property
-    def size(self) -> int:
-        return self._size
-
     def takes(self, count: int) -> int:
         return super().takes(count) if self._disk.is_memory else 0
-
-    def room(self, count: int) -> NDArray[Any]:
-        return np.empty(count, dtype=self.dtype)
 
     def has(self, entries: NDArray[Any]) -> None:
         self._disk.write(self._file.fileno(), self._begin + self.nbytes, entries)
@@ -655,8 +654,8 @@ class SharedCodes:
         self._person, self._code, self._plain = codes("_person", np.uint16), codes("_code", np.int8), codes("_plain", np.int8)
         self._first, self._few = Growing(np.int64), Growing(np.int64)
         self._spot, self._edges, self._slot = Growing(np.int64), Growing(np.int64), Growing(np.int64)
-        self._first.room(1)
-        self._few.room(1)
+        self._first.has(np.zeros(1, np.int64))
+        self._few.has(np.zeros(1, np.int64))
         self._runs, self._begin, self._counts = np.zeros(groups + 1, np.int64), np.empty((groups, blocks + 1), np.int64), np.zeros((groups, blocks, GROUP), np.uint16)
         self._in_run, self._seat, self._line = np.empty(self.records, np.bool_), np.full(self.records, -1), np.full(self.records, -1)
         self._base, self.fractions = np.empty(self.records, np.int64), np.empty(self.records, np.int64)
@@ -703,9 +702,9 @@ class SharedCodes:
 
     @contextmanager
     def _more(self, *wanted: tuple[Growing, int]) -> Iterator[list[NDArray[Any]]]:
-        """Room for so many entries more of each of these arrays, which have them once they are written there."""
+        """A buffer for so many entries more of each of these arrays, which have them once they are written there."""
         self._reserve(self._by_record + sum(part.takes(part.size) for part in self._growing) + sum(part.takes(int(count)) for part, count in wanted))
-        ends = [part.room(int(count)) for part, count in wanted]
+        ends = [np.empty(int(count), part.dtype) for part, count in wanted]
         yield ends
         for (part, _count), end in zip(wanted, ends):
             part.has(end)
@@ -840,14 +839,19 @@ class HeldRecords(NamedTuple):
     packed: Any
 
 
+_CHUNKS = 4
+"""Of the store, for each thread in one piece. Measured: with 2, 4 and 8 packing took .76, .70 and .62 of the time with 1, and with 4 9.5 of 16 processors were busy, not 7.8. 8 hold twice the memory of 4."""
+
+
 def read_together(store: DosageStore, records: int) -> int:
-    """How many of ``records`` are read at a time: whole groups, with a chunk of the store or more for each of its threads."""
-    return min(records, -(-int(store.reader_threads) * DEFAULT_INNER_CHUNK_ROWS // GROUP) * GROUP)
+    """How many of ``records`` are read at a time: whole groups, with ``_CHUNKS`` of the store or more for each of its threads."""
+    return min(records, -(-int(store.reader_threads) * _CHUNKS * DEFAULT_INNER_CHUNK_ROWS // GROUP) * GROUP)
 
 
 def reading_bytes(store: DosageStore, records: int) -> int:
-    """What the store's codes take while so many ``records`` are packed: those that are read at a time, and the next ones."""
-    return 2 * read_together(store, records) * store.n_samples
+    """What the store's codes take while so many ``records`` are packed: those that are read at a time, the next ones, and what packing writes beside them, at most .76 bytes a code where it was
+    measured."""
+    return 3 * read_together(store, records) * store.n_samples
 
 
 def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I64Array) -> None:
@@ -869,15 +873,15 @@ def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I6
         reading.release()
 
 
-# Chosen by hand: 8 parts, enough to see how far they lie apart, each with groups from everywhere; and .01, for one fit in a hundred finds more than it was told of, which what the count of a
-# fit's memory has to spare still covers. Nobody needs either once the store says how large each group becomes.
-_PARTS, _TOO_LOW = 8, 0.01
-"""Into how many parts the sample goes that judges the genotypes' size, and how often all of them may take more than that."""
+# Chosen by hand: 128 groups, for with 64 one of 18 samples of three stores came out more than a tenth too high; 8 parts, enough to see how far they lie apart, each with groups from everywhere; and .01, for one fit in a hundred finds more than it was told of, which what the count of a
+# fit's memory has to spare still covers. Nobody needs any of them once the store says how large each group becomes.
+_SAMPLE, _PARTS, _TOO_LOW = 128, 8, 0.01
+"""The groups of records that judge the genotypes' size, into how many parts they go, and how often all of them may take more than that."""
 
 
 def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None, *, keep: bool = False) -> Held:
-    """What the codes of all ``candidates`` take once they are held, judged by some of their groups, evenly spread, as many as a chunk has records,
-    or all where there are no more. Some judge too little as often as too much, and a fit that began by such a number could run out of memory: how far parts of them lie from
+    """What the codes of all ``candidates`` take once they are held, judged by ``_SAMPLE`` of their groups, evenly spread,
+    or by all where there are no more. Some judge too little as often as too much, and a fit that began by such a number could run out of memory: how far parts of them lie from
     one another says what has to be added. ``candidates`` and ``columns`` themselves stay as well. Told to ``keep`` the answer it writes it beside the ``unit``
     for the codes, and a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
     if unit is not None:
@@ -888,7 +892,7 @@ def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit
         if (record := judged.record()) is not None:
             return Held(**record["values"])
     groups = -(-candidates.shape[0] // GROUP)
-    chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
+    chosen = np.unique(np.linspace(0, groups - 1, min(groups, _SAMPLE)).astype(np.int64))
 
     def of_a_record(part: I64Array) -> tuple[float, float]:
         sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in part])
@@ -1003,7 +1007,7 @@ class TrainingCodes(SharedCodes):
             reads: list[Future[None]] = []
             for name, part in parts.items():
                 if isinstance(part, Growing):
-                    part.room(saved[name].size - part.size)
+                    part.grow(saved[name].size - part.size)
                 whole, path, first = memoryview(_bytes_of(part)), place / f"{name}.npy", saved[name].offset
                 reads += [pool.submit(_read, path, first + start, whole[start : start + _AT_ONCE]) for start in range(0, len(whole), _AT_ONCE)]
             finish(reads)

@@ -12,9 +12,7 @@ could overflow it.
 
 The lines are cut into slices of ``WIDE`` columns, so that a slice of a block's lines and the sums of it stay in a core's second-level cache. A run lies in one
 slice, and only the slices from its own on are made: the rest of S S' is their mirror image. So the records in lists alone come first. A rare one's few
-people give its products with all the others, and the runs, which take every person, have only one another left.
-
-The records on the two sides of a product may also be different ones (``products_between``): then one side has the lines, the other adds them up, and all slices are made."""
+people give its products with all the others, and the runs, which take every person, have only one another left."""
 
 from __future__ import annotations
 
@@ -466,19 +464,6 @@ def _taken(rows: SharedRows, codes: NDArray[np.int64], shares: NDArray[np.int32]
     lost = (np.sign(codes) * (full - (full + offsets) // DIGIT * DIGIT)).astype(np.float64)
     # Whole numbers again, whatever the standardized products round.
     return np.rint(rows.back(lost) * rows.scales[:, None] + np.outer(rows.means, lost.sum(axis=0))) / DIGIT, lost.sum(axis=0) / DIGIT
-
-
-def products_between(rows: SharedRows, others: SharedRows, shares: NDArray[np.int32] | None = None) -> NDArray[Any]:
-    """S W R' for the signed codes S of ``rows`` and R of ``others`` [rows, others], in whole numbers, where each person counts by their share as in ``crosses``. The others' lines have the shares."""
-    shares = np.full(rows.samples, WHOLE, np.int32) if shares is None else shares
-    full = all_or_nothing(shares)
-    found = np.empty((rows.place.size, others.place.size), cross_type(rows.samples) if full else np.int64)
-    _multiplied(rows, _side(rows), others, _side(others), shares, found.reshape(-1))
-    if full:
-        return found
-    codes, commonest = np.unique(others.packed.arrays.base[others.place], return_inverse=True)
-    found += np.rint(_taken(rows, codes.astype(np.int64), shares)[0][:, commonest]).astype(np.int64)
-    return found
 
 
 def crosses(rows: SharedRows, shares: NDArray[np.int32] | None = None) -> Crosses:

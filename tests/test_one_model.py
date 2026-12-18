@@ -105,3 +105,12 @@ def test_a_step_leaves_the_posterior_as_it_is(step: str, relations: bool) -> Non
     worst = np.argsort(np.abs(apart))[-5:]
     print("largest differences in standard errors", apart[worst].round(2), "themselves", mean[worst].round(4), "at", worst, "of", apart.size, "moved", int((error > 1e-9).sum()))
     assert np.abs(apart).max() < 4.5
+
+
+def test_what_rounding_left_does_not_grow_with_the_effects() -> None:
+    chain = Chain(_data(np.random.default_rng(6)), np.arange(TRAITS), False, 3, wide=WIDE)
+    chain.effect[0] = 1e-18
+    chain.field[:] = 1e-17  # as after effects near 1 that are gone
+    for _time in range(5):
+        chain.draw_sizes()
+    np.testing.assert_allclose(chain.field, np.einsum("bij,bju->biu", chain.data.gram, chain.effect.reshape(BLOCKS, SIZE, -1)).reshape(chain.field.shape), rtol=1e-12)

@@ -20,6 +20,7 @@ from all_of_us.score import Scores
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from tests.directory_remote import DirectoryRemote
+from tests.step_summaries import step_summary
 
 PEOPLE, FOLDS = 3000, 3
 TRAITS = {"atrial_fibrillation": TraitType.BINARY, "total_bilirubin": TraitType.QUANTITATIVE, "ldl_cholesterol": TraitType.QUANTITATIVE}
@@ -63,7 +64,7 @@ class _Bucket:
             "disease_likelihood": "bernoulli", "fit_memory_gb": {"host": 3.0, "card": 0.5}, "cross_fit": cross_fit, "calibration_fraction": 0.0,
             "left_out_people": None if left_out is None else str(left_out),
         }
-        for step in ("cohort", "score", "report"):
+        for step in ("cohort", "fit", "score", "report"):
             (place / step).mkdir(parents=True)
         (folder / CONFIG).write_text(json.dumps(raw))
         arrays, names = {}, {}
@@ -73,9 +74,9 @@ class _Bucket:
         np.savez(place / "cohort/cohort.npz", **arrays)
         (place / "cohort/cohort.json").write_text(json.dumps(names))
         np.savez(place / "score/predictions.npz", arms=np.array(ARMS), model_names=np.array(cohort.model_names), **scores)
-        summaries = {"cohort": {}, "score": {"quarantined": {}, "uncertified": {trait: ["with_sv: not converged"] for trait in uncertified if trait in traits}}}
-        for step in ("cohort", "score"):
-            self.finish(name, step, summaries[step])
+        self.finish(name, "cohort", {})
+        for step in ("fit", "score"):
+            self.finish(name, step, step_summary(step, {trait: ["with_sv: not converged"] for trait in uncertified if trait in traits}))
         if through == "report":
             config = dataclasses.replace(WorkspaceConfig.from_mapping(raw), run_directory=place)
             report_step(Run(config, workspace_bindings(), detect_compute_budget(), {}), place / "report")

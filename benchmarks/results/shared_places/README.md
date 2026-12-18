@@ -35,7 +35,7 @@ covariate, and it keeps 1 / (1 - r^2) of the information.
   place have an effect on average, SVs three times as often and with twice the variance.
 - **Diseases:** 100, ten each with 50, 200, 500 and 2,000 cases, the others with 1,000 to 30,000. Heritability on the liability scale 0.008 over the ten copies, as
   much as a sixtieth of a genome has of 0.5, and five times that.
-- **What is shared:** six scenarios, described in `benchmarks/prior_study/shared_places.py`: nothing; nothing, but related diseases occur
+- **What is shared:** six scenarios, described at the top of the script (see [Again](#again)): nothing; nothing, but related diseases occur
   together very often; a tenth of the places with half of the effects; with nine tenths of them; places of ten groups of diseases; the same
   records and not only the same places.
 - **Scores:** exact posterior means under the law the effects were drawn from. The scores differ only in what they are told about the
@@ -105,6 +105,9 @@ If 1 fails, the page says so and nothing is built.
 
 ## Again
 
+The script has its answer and is no longer on main:
+
+    git checkout 8d12be57d53655d2c8a021522ee71f80ef19cabf
     python -m benchmarks.prior_study.shared_places --cohort COHORT --seeds 0 1 2 3 4 5 6 7 8 9 --out fits.tsv
 
 COHORT is the folder `wide/chr22` that `benchmarks.prior_study.cohort` makes. fe86a9f5 made the second way and everything at .008 that both rounds have; f3bba224 made the first way, whose rows are

@@ -173,6 +173,20 @@ def same_gene_all() -> dict[str, Gain]:
     return same_gene("all variants")
 
 
+def limits(sv: str, small: str, of: str) -> dict[str, Gain]:
+    """``limits.tsv``: what limits on frequency take from the variants that break a gene, each with an effect of its own."""
+    return {row["trait"]: (float(row["lost"]), float(row["lost se"])) for row in rows_of("limits.tsv")
+            if (row["SVs from"], row["small variants from"], row["effect"], row["of"]) == (sv, small, "each by itself", of)}
+
+
+def sv_limits() -> dict[str, Gain]:
+    return limits("0.0001", "0", "SVs")
+
+
+def all_limits() -> dict[str, Gain]:
+    return limits("0.0001", "0.01", "all variants")
+
+
 def same_gene_at_most() -> dict[str, Gain]:
     """If everything that SVs hold lay in rare ones that break a gene."""
     return same_gene(whole=SHARE)
@@ -241,6 +255,16 @@ def called_in_some(called: float = 0.23, tagged: float = 0.75) -> dict[str, Gain
     return found
 
 
+FOUND_NEAR = 0.4826 * 0.7425**2
+"""The same 3,202 people in two public lists of SVs, one from short reads alone and one that tells them from assembled genomes: the part of what the SVs of the first are worth that a single record of the second fits by kind, place and
+size, times the square of their mean correlation. The other way round it is .2613 and .7307. No record is the same in both."""
+
+
+def called_by_another() -> dict[str, Gain]:
+    """Finding a model's SVs by kind, place and size in the files of people who were called in another way, if small variants told nothing of them."""
+    return {kind: (SHARE * OF_SVS * REACHED[kind] * FOUND_NEAR, 0.0) for kind in KINDS}
+
+
 def one_person_s_doubt() -> dict[str, Gain]:
     """A fit that weighs a person by how sure their genotype is. Someone's doubt adds at most b^2 Var(G) to the noise, which is strength / people of it, so the information grows by no more than that."""
     return {kind: (SHARE * (held(medium(kind) * (1.0 + medium(kind) / PEOPLE)) - held(medium(kind))), 0.0) for kind in KINDS}
@@ -258,7 +282,7 @@ def x_chromosome() -> dict[str, Gain]:
 
 
 CALCULATED: dict[str, Callable[[], dict[str, Gain]]] = {
-    function.__name__: function for function in (same_gene, same_gene_all, same_gene_at_most, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
+    function.__name__: function for function in (same_gene, same_gene_all, same_gene_at_most, sv_limits, all_limits, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, called_by_another, one_person_s_doubt, changed_neighbour, x_chromosome)
 }
 MAIN = "yes", "in part", "no", "nothing to do"
 

@@ -58,7 +58,6 @@ from sv_pgs.fit_memory import (
 )
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.learned_fit import GivenLaw, fit_from_samples
-from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, card_bytes, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
 from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
@@ -66,8 +65,11 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.covariates import CovariateBasis, covariate_basis, shared_covariates
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
+from sv_pgs.full_data_fit import (
+    MODE_ORDERS, EmpiricalBayesFit, card_bytes, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, solve_bytes, stage0_lattice,
+)
 from sv_pgs.piece_sweeps import PIECE
-from sv_pgs.progress import GB, log, spelled, timing, tell
+from sv_pgs.progress import GB, about, log, spelled, timing, tell
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )
@@ -78,6 +80,8 @@ from sv_pgs.store_block_source import (
 )
 from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, reading_bytes
 from sv_pgs.trait_data import DualGaussian
+from sv_pgs.trait_fit import FitCertificate, scoring_models
+from sv_pgs.variant_typing import REPLACED_BASE
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -104,8 +108,8 @@ _STAGE0_KEY = 1 + len(("fit", "scoring"))
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
 """Sidecar columns that are a measurement's reliability (``store_log_reliability``), never annotations."""
 
-IDENTIFIER_COLUMNS = ("tr_locus",)
-"""Sidecar columns that name a record's locus (the workspace pipeline's TR locus id): a label, never a quantity, so
+IDENTIFIER_COLUMNS = ("tr_locus", REPLACED_BASE)
+"""Sidecar columns that name a record's locus (the workspace pipeline's TR locus id) or its bases: a label, never a quantity, so
 never a smooth's argument."""
 
 
@@ -629,6 +633,7 @@ def _fit_group(
     kept: Sequence[Unit] = (),
     now: BoolArray | None = None,
     in_memory: bool = True,
+    names: Sequence[str] | None = None,
     mode_orders: int | None = None,
     laws: Sequence[GivenLaw | None] | None = None,
     begun: Sequence[Ended | None] | None = None,
@@ -946,7 +951,8 @@ def _fit_group(
             gc.collect()
             # What a fit has saved is for these columns of its covariates and no others.
             made_for = facts({"basis": adjusted[model].own}) | ({"arithmetic": _arithmetic()} if binary else {})
-            with keeping(journal, {**kept[model].facts, **made_for}) if kept else contextlib.nullcontext():
+            named = contextlib.nullcontext() if names is None else about(names[model])
+            with named, keeping(journal, {**kept[model].facts, **made_for}) if kept else contextlib.nullcontext():
                 return fitted(column, seat)
 
         try:
@@ -1044,10 +1050,12 @@ def fit_models(
     first: Sequence[int] | None = None,
     laws: Sequence[GivenLaw | None] | None = None,
     begun: Sequence[Ended | None] | None = None,
+    names: Sequence[str] | None = None,
 ) -> FittedModels | None:
     """Every model of ``fit_model.fit``, a group at a time (``_fit_group``, which says what the options do). With ``first``, only those
     models are fitted now, and it returns None unless every other one was there already. ``laws``: for each model the law of its effects, or None where it is learned; only a measured trait's can be
-    given, and an ``identity`` has to name it. ``begun``: for each model how an earlier fit of it on some of these people ended, or None; an ``identity`` has to name that fit, too.
+    given, and an ``identity`` has to name it. ``begun``: for each model how an earlier fit of it on some of these people ended, or None; an ``identity`` has to name that fit, too. ``names``: what the
+    log calls each model.
 
     Each finished model is a unit (``sv_pgs.finished``) of its own, models/<model>/ in the folder ``restart`` (by default one in
     ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
@@ -1136,6 +1144,7 @@ def fit_models(
                         kept,
                         now[group],
                         trait_types[lead] not in needed or needed[trait_types[lead]].size.on_memory,
+                        None if names is None else [names[int(model)] for model in group],
                         **({} if mode_orders is None else {"mode_orders": mode_orders}),
                         **({} if laws is None else {"laws": [laws[int(model)] for model in group]}),
                         **({} if begun is None else {"begun": [begun[int(model)] for model in group]}),

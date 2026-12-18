@@ -78,7 +78,7 @@ def _save_groups(directory: Path, halves: Sequence[HalfSamples], crosswalk: Samp
     research_ids = [_half_research_ids(half, crosswalk) for half in halves]
     unlabelled = {research_id for ids in research_ids for research_id in ids if research_id not in ancestry}
     if unlabelled:
-        raise ValueError(f"{reportable_count(len(unlabelled))} store samples have no predicted ancestry.")
+        raise ValueError(f"{reportable_count(len(unlabelled))} store samples have no predicted ancestry. Add them to the run config's ancestry table (research_id, ancestry_pred).")
     legend = sorted({ancestry[research_id] for ids in research_ids for research_id in ids})
     for index, ids in enumerate(research_ids):
         np.save(directory / f"groups_half{index}.npy", np.array([legend.index(ancestry[research_id]) for research_id in ids], dtype=np.int64))

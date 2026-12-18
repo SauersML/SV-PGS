@@ -1,6 +1,6 @@
 """What can the traits of one cohort tell each other about a class of variants? Exact learning, so that nothing else is in the comparison.
 
-``TRAITS`` traits of the same people have effects drawn independently, in one of three ``WORLDS``. A trait has its own share of records with
+``TRAITS`` traits of the same people have effects drawn independently, in one of four ``WORLDS``. A trait has its own share of records with
 an effect. Its class, some of the region's structural variants, has a distance from its other records: in the log odds of an effect, and in
 the log variance of one. The ways to learn it:
 
@@ -10,8 +10,6 @@ the log variance of one. The ways to learn it:
   around 0, each with a standard deviation that is learned too: one of ``WIDTHS``, as likely before. So a trait keeps what is its own.
 - ``odd_15``: the same, but a trait may also be odd. Its distance is then normal around 0 with standard deviation 1, whatever the others do.
   The share of odd traits is learned, and any share is as likely before.
-- ``all_15``, ``all_60``: the traits also share how many of their other records have an effect, in the same form: a middle and a spread. Both
-  together are what ``benchmarks.averages.join_laws`` shares. How large a trait's effects are always stays its own.
 - ``given``: the distance is known, and nothing else. The trait still has to learn its other two numbers.
 - ``best``: the whole true prior is known. No way can bring more.
 
@@ -42,10 +40,12 @@ from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
 from benchmarks.summarize import table_text
 from sv_pgs.effect_law import PRIOR_SPREAD
 
-WORLDS = {"same": ("apart",), "half": ("apart", "alike"), "none": ("alike",)}
+WORLDS = {"same": ("apart",), "wider": ("wider",), "half": ("apart", "alike"), "none": ("alike",)}
 """What the class is in the traits in turn: it differs in every trait, in every second one, or in none."""
-DISTANCE = {"apart": np.log([11.0, 10.0]), "alike": np.zeros(2)}
-"""``apart``: where 1% of the other records have an effect, a tenth of the class has one, with ten times the variance."""
+DISTANCE = np.log([11.0, 10.0])
+"""Of a class that differs, in the middle of the traits: where 1% of the other records have an effect, a tenth of the class has one, with ten times the variance."""
+BETWEEN = {"apart": np.array([0.4, 0.3]), "wider": np.array([0.8, 0.6]), "alike": None}
+"""The traits' standard deviation around it, in the log odds and in the log variance: together .5 and 1 in the log of the class's enrichment. Assumed: for structural variants nobody has measured it."""
 SHARES = 0.0018, 0.056
 """Between these lies the share of a trait's other records with an effect, evenly in its logarithm. The log odds then have a standard deviation of .99,
 as between 44 real traits once the estimates' own errors are taken out (Zeng et al. 2021, Nat Commun 12:1164, supplementary tables 1 and 2)."""
@@ -193,7 +193,8 @@ def _drawn_width(squares, count) -> float:
 @numba.njit(cache=True, nogil=True)
 def rescale(beta, field, score, gram, noise, group, place, middle, spread, odd, alone) -> None:
     """Moves a trait's log variance and its effects with it, all of them or the class's ``alone``. Given the effects the log variance can hardly
-    move, but the data of a weak trait say little about it: this step only asks them. ``field`` is the score less what the effects explain."""
+    move, but the data of a weak trait say little about it: this step only asks them. ``field`` is the score less what the effects explain, and
+    changes by what each effect adds: scaling the difference of the two as a whole would scale its rounding error too, which nothing ever takes back."""
     step = np.random.standard_normal() * np.exp(np.random.uniform(-2.0, 1.5))
     more, acting, pull, square = np.exp(0.5 * step) - 1.0, np.flatnonzero(beta), 0.0, 0.0
     if alone:
@@ -213,13 +214,8 @@ def rescale(beta, field, score, gram, noise, group, place, middle, spread, odd, 
     if np.log(np.random.random()) >= change + (more * pull - 0.5 * more * more * square) / noise:
         return
     place[row, 1] = now + step
-    if alone:
-        for j in acting:
-            _change(field, gram[j], more * beta[j])
-    else:
-        for k in range(field.size):
-            field[k] = score[k] - (1.0 + more) * (score[k] - field[k])
     for j in acting:
+        _change(field, gram[j], more * beta[j])
         beta[j] *= 1.0 + more
 
 
@@ -238,7 +234,7 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
     for sweep in range(-1, burn + sweeps):
         for t in range(traits if sweep >= 0 else 0):
             sweep_once(field[t], gram, noise, offset[t], conditional[t], beta[t], starts, partners, here, there, mean[t], present, sweep >= burn)
-            for _again in range(3):
+            for _again in range(2):
                 rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, spread, odd[t], False)
                 if np.isfinite(wide):
                     rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, spread, odd[t], True)
@@ -260,6 +256,13 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
         if sweep >= burn:
             learned += place
             chance += odd
+    for t in range(traits):
+        rest = scores[t].copy()
+        for j in np.flatnonzero(beta[t]):
+            _change(rest, gram[j], beta[t, j])
+        for j in range(records):
+            if not abs(rest[j] - field[t, j]) <= 1e-3 * np.sqrt(noise * gram[j, j]) + 1e-9:
+                raise FloatingPointError("the field no longer belongs to the effects")
     return mean / sweeps, learned / sweeps, chance / sweeps
 
 
@@ -269,7 +272,9 @@ def drawn(world: str, size: int, cohort: int, structural: np.ndarray, spread: np
     members[np.random.default_rng([STUDY_SEED, 7_200, cohort]).permutation(np.flatnonzero(structural & (spread > 0)))[:size]] = 1
     fall, kinds = np.exp(ALPHA * np.log(2.0 * frequency * (1.0 - frequency))), WORLDS[world]
     causal, variance, effects = (np.empty((TRAITS, frequency.size)) for _array in range(3))
-    distance, odds = np.array([DISTANCE[kinds[t % len(kinds)]] for t in range(TRAITS)]), np.empty(TRAITS)
+    around, odds = np.random.default_rng([STUDY_SEED, 7_203, cohort]).standard_normal((TRAITS, 2)), np.empty(TRAITS)
+    between = [BETWEEN[kinds[t % len(kinds)]] for t in range(TRAITS)]
+    distance = np.array([np.zeros(2) if one is None else DISTANCE + one * by for one, by in zip(between, around)])
     for t in range(TRAITS):
         rng = np.random.default_rng([STUDY_SEED, 7_201, cohort, t])
         share = np.exp(rng.uniform(*np.log(SHARES)))
@@ -293,7 +298,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--heritabilities", type=float, nargs="+", required=True)
     parser.add_argument("--cohorts", type=int, nargs="+", required=True, help="numbers of the draws of a class and its traits")
-    parser.add_argument("--worlds", nargs="+", choices=WORLDS, default=list(WORLDS))
+    parser.add_argument("--worlds", nargs="+", choices=WORLDS, default=["same", "half", "none"])
     parser.add_argument("--sizes", type=int, nargs="+", default=[11, 44, 176])
     parser.add_argument("--people", type=int, default=10_000)
     parser.add_argument("--sweeps", type=int, default=1_500)
@@ -326,7 +331,7 @@ def main() -> None:
                 if way in ("together", "given"):
                     start[:, 1] = drawing["distance"][members] if way == "given" else 0.0
                 wide = {"together": HELD, "given": HELD, "own": ANY}.get(way, 1.0)
-                mean, learned, odd = shared_mean(single, score, noise, level, drawing["group"], start, wide, way.startswith("all"), way in GROUPS, way.startswith("odd"), *places, burn, args.sweeps, seed)
+                mean, learned, odd = shared_mean(single, score, noise, level, drawing["group"], start, wide, False, way in GROUPS, way.startswith("odd"), *places, burn, args.sweeps, seed)
                 found.append(np.column_stack([learned.reshape(count, 4), odd]))
             shown.append(mean.astype(np.float32) @ held)
         return shown, np.mean(found, axis=0) if found else np.full((count, 5), np.nan)
@@ -353,7 +358,7 @@ def main() -> None:
                 cell, drawing, whole = cells[at], drawings[at], effects[TRAITS * at : TRAITS * (at + 1)]
                 inside, kinds = whole * (drawing["group"] == 1), WORLDS[cell.world]
                 part = np.var(inside @ held, axis=1) / np.maximum(np.var(whole @ held, axis=1), 1e-300)
-                known = [{**cell._asdict(), "people": args.people, "trait": t, "kind": kinds[t % len(kinds)], "true_odds": float(drawing["odds"][t]),
+                known = [{**cell._asdict(), "people": args.people, "trait": t, "kind": kinds[t % len(kinds)], "true_odds": float(drawing["odds"][t]), "true_distance_odds": float(drawing["distance"][t, 0]), "true_distance_size": float(drawing["distance"][t, 1]),
                           "with_effect": int(np.count_nonzero(inside[t])), "class_part": float(part[t])} for t in range(TRAITS)]
                 text = table_text(COLUMNS, [{**one, **{name: float(value) for name, value in row.items()}} for one, row in zip(known, table[at])])
                 print(text if out.tell() == 0 else text.split("\n", 1)[1], file=out, end="", flush=True)

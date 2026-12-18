@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from all_of_us.query_cost import QUERY_CAP_USD
 from launcher.workspace import budget_guard as guard, cloud, submit
 from tests.fake_gcloud import install, put, stored
 
@@ -32,6 +33,7 @@ def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
     versions = re.search(r"^STEP_VERSIONS = \{.*?^\}\n", source, re.M | re.S)[0]
     for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7"):
         put(tmp_path, f"gs://workspace/svpgs/{run}/source/all_of_us/run.py", versions)
+        put(tmp_path, f"gs://workspace/svpgs/{run}/run_config.json", json.dumps({"disease_likelihood": "bernoulli"}))
     put(tmp_path, LEDGER, json.dumps(ledger))
     # The launcher calls python3: the one that runs the test, not a system's old one.
     environment = dict(os.environ, PATH=os.pathsep.join([str(tmp_path), os.path.dirname(sys.executable), os.environ["PATH"]]), FAKE_CLOUD=str(tmp_path))
@@ -154,6 +156,83 @@ def test_the_ledger_starts_no_job_of_a_round_past_the_round_s_own_cap(tmp_path):
     assert _submit(environment, RUN_ID="other", SPEND_ROUND="r8").returncode == 0
     _end(tmp_path, "svpgs-one-pilot", "SUCCEEDED", (0, 2, 0))
     assert _submit(environment, RUN_ID="two").returncode == 0
+
+
+def test_a_small_run_with_a_cap_of_its_own_needs_no_room_in_the_study_s_and_stops_at_its_own(tmp_path):
+    """The study's cap leaves nothing: only jobs with OWN_CAP start, each run's in its own ledger, and never past what a person typed."""
+    environment = _fake_cloud(tmp_path, cap_usd=100)
+    own = f"gs://workspace/svpgs/study/{guard.LEDGER}"
+    _refused(environment, "more than is left")
+    _refused(environment, "cap --run study opens one", OWN_CAP="1")
+    assert _guard(environment, "cap", "--run", "study").returncode != 0 and not stored(tmp_path, own).exists()
+    over = _guard(environment, "cap", "--run", "study", answers=["51"])
+    assert over.returncode != 0 and "at most $50" in over.stderr and not stored(tmp_path, own).exists()
+    opened = _guard(environment, "cap", "--run", "study", answers=[f"{10 * HOURLY:.2f}"])
+    assert opened.returncode == 0 and "left of study's own" in opened.stdout and "storage and queries come on top" in opened.stdout, opened.stderr
+    assert _submit(environment, OWN_CAP="1").returncode == 0
+    ledger = json.loads(stored(tmp_path, own).read_text())
+    assert ledger["jobs"]["svpgs-study-pilot"]["most_usd"] == pytest.approx(9 * HOURLY) and _ledger(tmp_path)["jobs"] == {}
+    # It has ended after two hours: 8 of the 10 hours' money are left, less than the 9 that a second job could take.
+    _end(tmp_path, "svpgs-study-pilot", "SUCCEEDED", (0, 2, 0))
+    _refused(environment, "more than is left", OWN_CAP="1", BUDGET_SLOT="second")
+    assert _submit(environment, OWN_CAP="1", BUDGET_SLOT="second", MAX_RUN_HOURS="7").returncode == 0
+    # Another run's jobs aren't this ledger's, and this run's own cap isn't another's.
+    _refused(environment, "cap --run other opens one", OWN_CAP="1", RUN_ID="other")
+    _refused(environment, "more than is left", RUN_ID="other")
+    # The study's ledger counts the small run's jobs as any other.
+    assert _guard(environment, "cap", answers=["3000"]).returncode == 0
+    assert {name: "cost_usd" in entry for name, entry in _ledger(tmp_path)["jobs"].items()} == {"svpgs-study-pilot": True, "svpgs-study-second": False}
+    assert _submit(environment, RUN_ID="other").returncode == 0 and "svpgs-other-pilot" not in json.loads(stored(tmp_path, own).read_text())["jobs"]
+    # A copy of the study's ledger in the run's place is not the run's.
+    put(tmp_path, own, stored(tmp_path, LEDGER).read_text())
+    _refused(environment, "it is the ledger of the study", OWN_CAP="1", BUDGET_SLOT="third")
+
+
+def test_no_job_starts_that_would_make_a_measured_trait_from_raw_measurements(tmp_path):
+    """They aren't released yet. A table of one's own is, and so are the steps that don't read them, and values that are finished."""
+    config, record = "gs://workspace/svpgs/study/run_config.json", "gs://workspace/svpgs/study/run/phenotypes/_COMPLETE.json"
+    environment = {**_fake_cloud(tmp_path), "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    own = {"name": "my_ldl", "table": "/mnt/disks/ops/svpgs/tables/my_ldl.tsv"}
+
+    def with_traits(*traits):
+        put(tmp_path, config, json.dumps({"chromosomes": ["chr19"], "diseases": [], "traits": traits, "disease_likelihood": "bernoulli"}))
+
+    put(tmp_path, "gs://workspace/svpgs/tables/my_ldl.tsv", "")
+
+    with_traits("ldl_cholesterol", own)
+    for job, through in (("store", "direct_sv"), ("fit", "export")):
+        _refused(environment, "ldl_cholesterol: values from raw measurements aren't released yet", job=job, THROUGH=through)
+    assert _submit(environment, job="store", BUDGET_SLOT="store-1", THROUGH="store").returncode == 0
+    _end(tmp_path, "svpgs-study-store-1", "SUCCEEDED", (0, 1, 0))
+    with_traits(own)
+    assert _submit(environment, job="store", BUDGET_SLOT="own", THROUGH="direct_sv").returncode == 0
+    _end(tmp_path, "svpgs-study-own", "SUCCEEDED", (0, 1, 0))
+    with_traits("ldl_cholesterol")
+    versions = cloud.step_versions(stored(tmp_path, "gs://workspace/svpgs/study/source/all_of_us/run.py").read_text())
+    put(tmp_path, record, json.dumps({"key": "k", "versions": {"phenotypes of traits": versions["phenotypes of traits"]}}))
+    assert _submit(environment, job="store", BUDGET_SLOT="kept", THROUGH="direct_sv").returncode == 0
+
+
+def test_a_job_that_asks_the_database_says_the_most_its_queries_cost(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "direct_sv", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    for run in ("study", "other"):
+        put(tmp_path, f"gs://workspace/svpgs/{run}/run_config.json", json.dumps({"diseases": ["gout"], "traits": [], "disease_likelihood": "bernoulli"}))
+    said = _submit(environment, job="store")
+    assert said.returncode == 0 and "at most $10 (QUERY_CAP_USD)" in said.stdout, said.stderr
+    assert float(submit.JOB["QUERY_CAP_USD"][1]) == QUERY_CAP_USD
+    other = _submit(environment, job="store", RUN_ID="other", QUERY_CAP_USD="2.5")
+    assert "at most $2.5 (QUERY_CAP_USD)" in other.stdout, other.stderr
+    assert "\nQUERY_CAP_USD=2.5\n" in stored(tmp_path, "gs://workspace/svpgs/other/launcher/pilot/run_step.sh").read_text()
+
+
+def test_a_run_of_tables_of_ones_own_is_told_of_no_queries_and_no_diseases(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "export", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    config = {"chromosomes": ["chr19"], "diseases": [], "traits": [{"name": "my_ldl", "table": "/mnt/disks/ops/svpgs/tables/my_ldl.tsv"}], "disease_likelihood": "bernoulli"}
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps(config))
+    put(tmp_path, "gs://workspace/svpgs/tables/my_ldl.tsv", "")
+    said = _submit(environment)
+    assert said.returncode == 0 and "It asks the database nothing" in said.stdout, said.stderr
+    assert "QUERY_CAP_USD" not in said.stdout and "disease_likelihood" not in said.stdout
 
 
 def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_types_the_cost(tmp_path):

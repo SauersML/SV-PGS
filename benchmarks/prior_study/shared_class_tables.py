@@ -13,16 +13,16 @@ from statistics import fmean
 from benchmarks.summarize import mean_error, pooled_ratio, read_table, table_text
 
 TRAITS, BLOCK = 60, 15
-GROUPS = {"of_1": 1, "of_5": 5, "of_15": 15, "of_60": 60, "odd_15": 15, "all_15": 15, "all_60": 60}
+GROUPS = {"of_1": 1, "of_5": 5, "of_15": 15, "of_60": 60, "odd_15": 15}
 WAYS = ("best", "given", "together", "own")
 METHODS = (*WAYS, *GROUPS)
 SETTING = ("people", "heritability", "size", "world")
 TOLD = ("others_odds", "others_size", "odds", "size")
 """The numbers a trait learns: its other records' log odds and log variance, and the class's distance in both."""
-COLUMNS = (*SETTING, "cohort", "trait", "kind", "true_odds", "with_effect", "class_part", *METHODS, *(f"{name}_far_less_near" for name in METHODS),
-           *(f"{name}_{part}" for name in ("of_1", "all_15") for part in TOLD), "odd_15_chance")
+COLUMNS = (*SETTING, "cohort", "trait", "kind", "true_odds", "true_distance_odds", "true_distance_size", "with_effect", "class_part", *METHODS, *(f"{name}_far_less_near" for name in METHODS),
+           *(f"{name}_{part}" for name in ("of_1", "of_15") for part in TOLD), "odd_15_chance")
 PAIRS = (*((name, "together") for name in METHODS if name != "together"), *((name, "of_1") for name in GROUPS if name != "of_1"),
-         ("odd_15", "of_15"), ("all_15", "of_15"), ("all_60", "of_60"), ("best", "given"))
+         ("odd_15", "of_15"), ("best", "given"))
 SUMMARY = (*SETTING, "kind", "what", "traits", "blocks", "mean", "se", "of_given", "of_given_se", "of_best", "of_best_se", "far_less_near")
 """``of_given`` is the difference over that of ``given`` and ``together``, where the class differs, and ``of_best`` over that of ``best`` and
 ``together``. ``far_less_near`` is how much more the first way's second chain has than its first, which begins with the class like the others."""

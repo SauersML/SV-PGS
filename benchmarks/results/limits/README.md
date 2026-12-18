@@ -1,19 +1,19 @@
 # How far is each part of a fit from what the hardware can do?
 
 <!-- version -->
-*Made with 8508695d (2026-12-18), the newest of 7 versions here.*
+*Made with 8508695d (2026-12-18), the newest of 8 versions here.*
 <!-- /version -->
 
 **Answer.** About ten times. A whole fit of a measured trait of 100,000 people with a million records takes 337 seconds where 16 processors of the same machine need about 35 to move its bytes and do its
 arithmetic, by an estimate that is good to a factor of two. The largest parts above the limit are the genotypes times the residuals and the steps (114 seconds, 19 times), what one thread does alone between the
-loops and around them (79 seconds), and the tables of the records' products (37 seconds, 10 times). The draws of the effects and the reading take 3 times their limits. On a graphics card the
+loops and around them (79 seconds), and the tables of the records' products (37 seconds, 10 times). The draws of the effects and the reading take 3 times their limits. With 5 million records a fit takes 2,471 seconds, 14 times the limit. On a graphics card the
 products are within 3 times their limit; the draws are 37 times above it for 100 traits and 310 times for one.
 
 A part's limit is the longer of two times: its bytes over the bandwidth of where they come from, and its instructions over what the machine can do in a second. The ratio is the measured time over the limit.
 The goal for each part of a read is a ratio of 3.
 
 **What is measured and what is counted.** The seconds are measured, on busy machines and with the commit in `whole_fits.tsv` and `limits.tsv` behind each. The bytes and instructions are counted from the code and the size
-of the genotypes in memory, by hand: 6.31 GB for a million records of 100,000 people, 60 % of the records with a minor allele below 1 %. No counter of the processor has confirmed them yet. The limits of whole fits use the
+of the genotypes in memory, by hand: 6.31 GB for a million records of 100,000 people, 60 % of the records with a minor allele below 1 %. The processor has counted one part so far, the genotypes times the residuals and the steps (below): 1.1e10 row additions for a million records, where 8e9 are taken here. The limits of whole fits use the
 memory's bandwidth and the arithmetic that the same job measured on its machine, beside the other programs there; those of the other tables use `machines.tsv`.
 
 **A row addition** is the unit of the products: one person's (or one shared row's) numbers for all chains, added to another row. For a million records it is taken as 4e9; the memory that the genotypes take says it lies between
@@ -22,26 +22,26 @@ between neighbours. The limit of the genotypes from the disk is their unpacking,
 
 ## A whole fit of a measured trait, part by part
 
-Two versions in turns on one EPYC 9534, at a load of 60 to 67 on its 128 cores, 16 processors each. Both fits settled at the first try. r2 with the genetic part is .3267 and .3263 for a million records and .5127 and .5113 for
-100,000, one fit each. A million records need 10.2 and 9.8 GB:
+16 processors of an EPYC 9534 with 128 cores. 2d45d552 and 8508695d ran in turns at a load of 60 to 67, and so did a4d992b6 and 6cd1f14a, at 79 to 92. All fits settled at the first try. r2 with the genetic part is .3267, .3263, .3267 and .3261 for
+a million records, and .5127 and .5113 for 100,000 with the first two. A million records need 9.8 to 10.2 GB. 6cd1f14a had three fits, of 179, 184 and 194 seconds, and the middle one is here; the others had one each:
 
 <!-- fits measured 1000000 -->
-| Part | 2d45d552, s | 8508695d, s | Processors busy, of 16 | Limit, s | Ratio |
-|---|---|---|---|---|---|
-| Reading and packing the genotypes | 52 | 25 | 7.7 | 8.6 | 2.9 |
-| Sums with covariates and trait | 19 | 14 | 12.1 | 0.52 | 26 |
-| Learning: tables of the records' products | 25 | 25 | 13.1 | 2.6 | 9.7 |
-| Learning: draws | 33 | 23 | 7.2 | 5.2 | 4.3 |
-| Learning: genotypes times residuals and steps | 26 | 49 | 12.0 | 1.9 | 26 |
-| Learning: other loops | 5 | 9 | 6.3 | 0.43 | 20 |
-| Learning: between the loops | 41 | 31 | 1.0 |  |  |
-| Sampling: tables of the records' products | 0 | 12 | 13.0 | 1.1 | 11 |
-| Sampling: draws | 177 | 23 | 11.8 | 10 | 2.3 |
-| Sampling: genotypes times residuals and steps | 87 | 66 | 11.9 | 3.7 | 18 |
-| Sampling: other loops | 8 | 14 | 4.6 | 0.84 | 16 |
-| Sampling: between the loops | 48 | 22 | 1.0 |  |  |
-| The rest: start, digest, files, the model | 28 | 26 |  |  |  |
-| **Together** | **549** | **337** |  | **35** | **9.7** |
+| Part | 2d45d552, s | 8508695d, s | a4d992b6, s | 6cd1f14a, s | Processors busy, of 16 | Limit, s | Ratio |
+|---|---|---|---|---|---|---|---|
+| Reading and packing the genotypes | 52 | 25 | 19 | 21 | 5.9 | 8 | 2.7 |
+| Sums with covariates and trait | 19 | 14 | 10 | 10 | 12.5 | 0.48 | 21 |
+| Learning: tables of the records' products | 25 | 25 | 21 | 21 | 13.2 | 2.4 | 8.6 |
+| Learning: draws | 33 | 23 | 19 | 19 | 7.6 | 4.8 | 3.9 |
+| Learning: genotypes times residuals and steps | 26 | 49 | 33 | 33 | 14.1 | 2.1 | 16 |
+| Learning: other loops | 5 | 9 | 3 | 3 | 6.8 | 0.55 | 6.1 |
+| Learning: between the loops | 41 | 31 | 20 | 12 | 1.0 |  |  |
+| Sampling: tables of the records' products | 0 | 12 | 10 | 10 | 12.7 | 1 | 9.5 |
+| Sampling: draws | 177 | 23 | 24 | 10 | 9.1 | 3.7 | 2.7 |
+| Sampling: genotypes times residuals and steps | 87 | 66 | 39 | 18 | 13.7 | 1.4 | 14 |
+| Sampling: other loops | 8 | 14 | 4 | 2 | 7.4 | 0.42 | 4.4 |
+| Sampling: between the loops | 48 | 22 | 15 | 5 | 1.1 |  |  |
+| The rest: start, digest, files, the model | 28 | 26 | 17 | 20 |  |  |  |
+| **Together** | **549** | **337** | **234** | **184** |  | **25** | **7.4** |
 <!-- /fits measured 1000000 -->
 
 100,000 records:
@@ -65,13 +65,80 @@ Two versions in turns on one EPYC 9534, at a load of 60 to 67 on its 128 cores, 
 | **Together** | **84** | **59** |  | **3.4** | **17** |
 <!-- /fits measured 100000 -->
 
-- **Processors busy** are the processor seconds of the fit during a part over the part's seconds, for the newer version. The draws of a chain have one thread, and the learning has 8 chains, so more than 8 can't be busy there. Between the
+- **Processors busy** are the processor seconds of the fit during a part over the part's seconds, for the newest version. The draws of a chain have one thread, and the learning has 8 chains, so more than 8 can't be busy there. Between the
   loops one thread works alone.
-- **About 8 seconds in each "between the loops"** at a million records are the measuring itself.
+- **About 8 seconds in each "between the loops"** at a million records are the measuring itself in 2d45d552 and 8508695d; for the later two that share wasn't measured.
 - **Other programs make every part slower,** though they take no processors: while the fit learned and sampled, its threads waited 13 seconds in all for one. 2d45d552 takes 481 seconds at a load of 43 to 76,
   549 at 60 to 67 and 593 at 82 to 97. So a time counts only with the processor and the load beside it, and a gain only from two versions in turns on one machine.
-- **The learning reads more in the newer version:** 65 rounds on the whole genome in place of 16, each through an eighth of it. The sampling has 16 chains over two layouts of the pieces in place of 32 over one.
+- **6cd1f14a samples with four reads in place of ten.** That is most of its gain over a4d992b6. Its r2 is .0006 lower, in one trait with the same random numbers, which doesn't tell whether four reads predict worse.
+- **The learning reads more since 8508695d:** 65 rounds on the whole genome in place of 16, each through an eighth of it. The sampling has 16 chains over two layouts of the pieces in place of 32 over one.
 - It is one simulated trait and one draw of it.
+
+### 5 million records: forecast and measured
+
+One fit of c8c78b21 on an EPYC 9534, 16 processors, without a stop. The load was 47 at its start and 85 at its end. It settled at the first try, with r2 .300 with the genetic part (provisional, see `results/speed_100k`). The
+forecast was written before the run, from a fit of a million at the same version, which had taken 334 seconds with the program's start at a load of 12 to 28: five times each part, and 5.35 times the learning's visits, since the
+learning goes through 96, 768 and all 4,886 pieces, with 65 rounds each.
+
+| | Forecast | Measured |
+|---|---|---|
+| Learning, s | 662 to 709 | 969 |
+| Sampling, s | 652 | 974 |
+| Hashing the genotypes' files, s | 50 | 244 |
+| Reading them, and the sums with covariates and trait, s | 167 | 184 |
+| All else, s | 139 | 100 |
+| **Whole fit, minutes** | **28 to 29, at most 37 on a busier machine** | **41** |
+| **The fit's own memory, GB** | **41.8** | **41.2** |
+
+Set beforehand: missed above 40 minutes or with a peak above the fit's own forecast of 41.8 GB. The time is missed, the memory isn't, by 1.5 %. The process held 44.0 GB at its highest, but 2.8 of them were mapped
+files, which the forecast doesn't count and the system can take back. The forecast had judged the genotypes .9 GB too small, which 7ea0f181 repairs.
+
+<!-- fits measured 5000000 -->
+| Part | c8c78b21, s | Processors busy, of 16 | Limit, s | Ratio |
+|---|---|---|---|---|
+| Reading and packing the genotypes | 128 | 6.7 | 43 | 2.9 |
+| Sums with covariates and trait | 57 | 12.0 | 2.6 | 22 |
+| Learning: tables of the records' products | 146 | 13.1 | 13 | 11 |
+| Learning: draws | 157 | 6.4 | 28 | 5.6 |
+| Learning: genotypes times residuals and steps | 286 | 10.7 | 10 | 28 |
+| Learning: other loops | 65 | 5.8 | 2.3 | 28 |
+| Learning: between the loops | 314 | 0.8 |  |  |
+| Sampling: tables of the records' products | 104 | 8.9 | 5.7 | 18 |
+| Sampling: draws | 181 | 8.0 | 51 | 3.6 |
+| Sampling: genotypes times residuals and steps | 397 | 9.5 | 18 | 22 |
+| Sampling: other loops | 82 | 4.4 | 4.2 | 19 |
+| Sampling: between the loops | 210 | 0.8 |  |  |
+| The rest: start, digest, files, the model | 344 |  |  |  |
+| **Together** | **2471** |  | **179** | **14** |
+<!-- /fits measured 5000000 -->
+
+- **The hashing waits,** with .2 processors busy: 33 GB in 237 seconds, just before the fit reads the same files. One thread reads a file, a piece after the other. Whether the network disk gives more to several at once wasn't
+  measured here. A million's files took 10 seconds when they were read for the first time and 2 the second time.
+- **Between the loops the learning takes 1.7 to 1.8 times as long as its visits make due,** 314 seconds and not 171 to 184. The largest part of it, the slopes of a piece's records (`effect_law.slopes_of`), grew from 3.4 seconds to 55,
+  with 5.3 times the visits. Why wasn't measured. The measuring itself is part of these seconds: by the million's 8 it would be about 43 here.
+- **The sampling's loops took 763 seconds, and 497 to 531 were due.** Fewer threads were at work: 8.0 of 16 in the draws, where the million had 13 to 14. In all its threads waited 424 seconds for a processor, and 1 to 2 with the million. So the
+  other programs on the machine have a share in it, which one fit can't measure.
+- **Several of these parts are different on main since,** and none of the changes has been timed with 5 million records yet. The slopes add up in a compiled loop (add7302b), and in a helper thread while the residuals move (49cc005a).
+  The law's step goes over all pieces at once (df61fd50). The covariates' directions are laid out once (0dc8d3d6). The steps of a piece and the products of the next are one pass over the people (6bfcb723). The draws read half of
+  the table (984b100c). The hashing reads several pieces of a file side by side (90c6ff35).
+- The limits count each visit and each table as for a million records. The genotypes take a sixth less memory per record here, so those of the products are a little too high.
+
+## The pass over the people, counted
+
+The products of a piece of 1,024 records and the steps of the piece before it are one pass over the people. Millions of instructions for one such pass, counted by the processor on one thread: real haplotypes, 100,000 people,
+16 chains, single precision, a trait that everybody has with weight 1. What is needed is calculated from the vectors that a row takes:
+
+| Part | 6bfcb723 | With the notes | Needed |
+|---|---|---|---|
+| Rows of the runs and their parts' tables | 172 | 106 | 67 |
+| Lists of single people | 90 | 63 | 21 |
+| Covariates and weights | 29 | 15 | 5 |
+| People's columns in and out | 18 | 3 | 3 |
+| Around these | 72 | 4 |  |
+| **The whole pass** | **381** | **190** | **95** |
+
+The tables of the parts were gone through for each of 48 stretches of people, though most of their entries are a record's commonest code and add nothing. Now the others are noted once a piece. On an EPYC 7763 at a load of 40, a pass took
+6.95 ms on 15 threads before and 4.63 after (medians of four runs at two places of the genome), and 67 and 40 ms on one thread. All 11 million numbers of these passes are the same to the last bit. A whole fit has not been timed with it yet.
 
 ## Eight traits together, 100,000 records
 

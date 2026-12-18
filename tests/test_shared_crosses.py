@@ -3,8 +3,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.piece_sweeps import shares_of
-from sv_pgs.shared_crosses import DIGIT, WHOLE, Crosses, crosses, products_between, without
-from sv_pgs.shared_rows import SharedRows
+from sv_pgs.shared_crosses import DIGIT, WHOLE, Crosses, crosses, without
 from tests.test_shared_rows import VARIANTS, _both, _cohort
 
 
@@ -65,30 +64,6 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
             numba.set_num_threads(workers)
 
 
-@pytest.mark.parametrize("people", [3_000, 700])
-@pytest.mark.parametrize("sizes", [(1, 40), (40, 1), (500, 300), (300, 500)])
-def test_two_groups_of_records_have_the_products_of_their_codes(people: int, sizes: tuple[int, int]) -> None:
-    """Of all kinds on both sides, some records in both groups. With shares, each person's rounding of the others' line is below one code."""
-    codes, rng = _cohort(0.02, True)[:, :people], np.random.default_rng(6)
-    codes[::7] = _cohort(0.6, True)[::7, :people]
-    rows, others = (_both(codes, np.sort(rng.choice(VARIANTS, size, replace=False)))[1] for size in sizes)
-    others = SharedRows(rows.packed, others.place, others.means, others.scales)
-    left, right = (codes[own.place].astype(np.int64) for own in (rows, others))
-    some = np.where(rng.random(people) < 0.3, WHOLE, 0).astype(np.int32)
-    np.testing.assert_array_equal(products_between(rows, others), left @ right.T)
-    np.testing.assert_array_equal(products_between(rows, others, some), left[:, some > 0] @ right[:, some > 0].T)
-    shares = np.rint(WHOLE * rng.uniform(0.01, 1.0, people)).astype(np.int32)
-    found = products_between(rows, others, shares)
-    apart = found - left @ (right * (shares / DIGIT)).T
-    assert np.max(np.abs(apart) / np.maximum(np.sqrt(np.square(left).sum(axis=1)), 1.0)[:, None]) < 5.0
-    workers = numba.get_num_threads()
-    try:
-        numba.set_num_threads(1)
-        np.testing.assert_array_equal(products_between(rows, others, shares), found)
-    finally:
-        numba.set_num_threads(workers)
-
-
 def test_imputed_codes_at_the_weights_of_a_disease_leave_no_direction_below_none() -> None:
     """A tenth of all codes lie between whole genotypes. A line is off by less than a share's one part, by chance: with a mean share of 700 that is 1e-5 of a correlation, and over 1,300 records some 3e-4."""
     codes, rng = _cohort(0.1, True), np.random.default_rng(12)
@@ -112,15 +87,14 @@ def test_people_who_nearly_all_count_in_full_stay_within_32_bits(exceptions: flo
     """A block of them comes within two parts in a hundred of what these hold, so a worker who takes several blocks carries over between them. The products are the whole genotypes' own."""
     codes, workers = _cohort(exceptions, False), numba.get_num_threads()
     rows, whole, shares = _both(codes)[1], codes.astype(np.int64), (WHOLE - np.arange(codes.shape[1]) % 2).astype(np.int32)
-    exact, sides = (whole * shares) @ whole.T, (np.arange(0, VARIANTS, 2), np.arange(1, VARIANTS, 2))
+    exact = (whole * shares) @ whole.T
     try:
         numba.set_num_threads(1)
-        own, across = crosses(rows, shares), products_between(*(SharedRows(rows.packed, rows.place[side], rows.means[side], rows.scales[side]) for side in sides), shares)
+        own = crosses(rows, shares)
     finally:
         numba.set_num_threads(workers)
     np.testing.assert_array_equal(own.half * DIGIT, exact[np.tril_indices(VARIANTS)])
     np.testing.assert_array_equal(own.lines * DIGIT, whole @ shares)
-    np.testing.assert_array_equal(across * DIGIT, exact[np.ix_(*sides)])
 
 
 @pytest.mark.parametrize("turned", [False, True])
@@ -161,6 +135,3 @@ def test_records_of_few_people_who_weigh_little_go_together_only_as_their_codes_
     assert np.linalg.eigvalsh(found[among_few]).min() > -0.001
     # A covariance is a difference of numbers of up to 1e13 here, of which 64 bits leave .001, and the least variance is above 1e7: 1e-10 an entry, 1e-7 for all of 1,300 records.
     assert np.linalg.eigvalsh(found).min() > -1e-6
-    # The same across a border.
-    left, right = (SharedRows(rows.packed, rows.place[own], rows.means[own], rows.scales[own]) for own in (few[::2], few[1::2]))
-    np.testing.assert_array_equal(products_between(left, right, shares) * DIGIT, whole[few[::2]] @ (whole[few[1::2]] * shares).T)

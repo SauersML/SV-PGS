@@ -18,11 +18,9 @@ from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_sweeps import (
     Pieces,
     PieceSweeps,
-    _MovedTables,
     _Tables,
     entering,
     genotypes_among,
-    genotypes_at,
     half_bytes,
 )
 from sv_pgs.shared_crosses import WHOLE, crosses
@@ -333,7 +331,7 @@ def test_the_traits_of_a_read_share_everybody_s_products_and_those_of_one_piece_
     codes, pieces = problem["tiles"][0].host_codes, Pieces([np.arange(40), np.arange(40, 70)])
     seen, crosses = {piece: genotypes_among(codes, rows) for piece, rows in enumerate((np.arange(40), np.arange(40, 70)))}, piece_sweeps.crosses
 
-    def counted(rows: Any, shares: np.ndarray | None) -> Any:
+    def counted(rows: Any, shares: np.ndarray | None = None) -> Any:
         whole.extend([rows.place.size] if shares is None else [])
         return crosses(rows, shares)
 
@@ -347,66 +345,15 @@ def test_the_traits_of_a_read_share_everybody_s_products_and_those_of_one_piece_
     assert whole == [40, 30]
 
 
-def test_moved_pieces_have_their_tables_from_those_they_lie_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    """They are to the bit what they would be by themselves, but where people count by any shares: then the lines' rounding is another. Only what lies across a border is kept, and what isn't is
-    made again as it was."""
-    rng = np.random.default_rng(4)
-    drawn = rng.standard_normal((120, 1_200))
-    for record in range(1, 120):
-        drawn[record] = 0.8 * drawn[record - 1] + 0.6 * drawn[record]
-    signed = np.clip(np.rint(40.0 * drawn), -127, 127).astype(np.int8)
-    codes = CodeBlockTile(signed, signed.mean(axis=1), signed.std(axis=1), np, 1 << 24).host_codes
-    rows, pieces = np.arange(120), Pieces([np.arange(120)])
-    rows[[30, 55]] = 28, 45  # two members are one record: in one piece, and across a border
-    moved = pieces.moved(25)
-    assert moved.bounds.tolist() == [0, 25, 75, 120] and [moved.lying(piece) for piece in range(3)] == [[(0, slice(0, 25))], [(0, slice(25, 50)), (1, slice(0, 25))], [(1, slice(25, 50)), (2, slice(0, 20))]]
-
-    def tables_of(shares: np.ndarray | None) -> tuple[_Tables, Source]:
-        source = Source()
-        for own in (moved, pieces):  # as where a stopped fit goes on with a moved read
-            for piece in range(len(own.bounds) - 1):
-                genotypes_at(source, own, rows, piece, codes, 0)
-        return piece_sweeps._tables(source, moved, shares), source
-
-    some = rng.random(codes.samples)
-    for shares in (None, *(np.where(some < having, WHOLE, 0).astype(np.int32) for having in (0.95, 0.5, 0.05)), np.rint(WHOLE * rng.uniform(0.1, 1.0, codes.samples)).astype(np.int32)):
-        found, source = tables_of(shares)
-        assert isinstance(found, _MovedTables) and piece_sweeps._tables(source, moved, shares) is found
-        whole = _Tables(piece_sweeps._seen(source, moved), moved, shares)
-        first = [found.table(piece) for piece in range(3)]
-        for piece, table in enumerate(first):
-            apart = np.abs(table.astype(np.int64) - whole.table(piece))
-            assert apart.max() <= (0 if shares is None or piece_sweeps.all_or_nothing(shares) else 0.01 / piece_sweeps._UNIT), (piece, apart.max())
-            np.testing.assert_array_equal(table, table.T)
-        for piece in (0, 1, 2, 1):
-            np.testing.assert_array_equal(found.table(piece), first[piece])
-        if shares is None:
-            continue
-        # With no room at all every table is made anew each time, those of the pieces that it lies in too.
-        monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
-        broker = MemoryBroker({HOST: 0})
-        again, _source = tables_of(shares)
-        for piece in (0, 1, 2, 0, 1, 2):
-            np.testing.assert_array_equal(again.table(piece), first[piece])
-        assert again.made_again()[0] == 2 + 3 and broker.held(HOST) == 0
-        broker = MemoryBroker({HOST: 10**8})
-        roomy, _source = tables_of(shares)
-        for piece in range(3):
-            np.testing.assert_array_equal(roomy.table(piece), first[piece])
-        assert broker.held(HOST) <= piece_sweeps.table_bytes(150, 2)
-        monkeypatch.undo()
-        monkeypatch.setattr(piece_sweeps, "PIECE", _PIECE)
-
-
 def test_the_table_has_every_record_s_correlation() -> None:
     tile = made(11, samples=2_500)["tiles"][0]
     expected = np.corrcoef(tile.host_codes.columns(np.arange(70)), rowvar=False)
     table = piece_sweeps.correlations(crosses(tile.host_codes))
     np.testing.assert_allclose(table * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
     half, whole = piece_sweeps._folded(table), np.empty_like(table)
-    piece_sweeps._lay(half, np.arange(70), whole, 0)
+    piece_sweeps._lay(half, np.arange(70), whole)
     np.testing.assert_array_equal(whole, table)
-    assert half.nbytes + sum(own.nbytes for own in piece_sweeps.alone(crosses(tile.host_codes))) == half_bytes(70)
+    assert half.nbytes == half_bytes(70)
     workers = numba.get_num_threads()
     try:
         numba.set_num_threads(1)
@@ -423,13 +370,9 @@ def test_copies_have_the_table_of_the_record_they_are_copies_of(in_order: bool) 
     if in_order:
         record[:45], record[60:] = np.arange(5, 50), np.arange(90)
     table = np.tril(table) + np.tril(table, -1).T
-    found = np.zeros((200, 200), dtype=np.int16)
-    piece_sweeps._lay(piece_sweeps._folded(table), record, found, 50)
-    np.testing.assert_array_equal(found[50:, 50:], table[np.ix_(record, record)])
-    assert not found[:50].any() and not found[:, :50].any()
-    piece_sweeps._lay_between(table[:, :60], record[:130], record[:70] % 60, found)
-    np.testing.assert_array_equal(found[:130, 130:], table[np.ix_(record[:130], record[:70] % 60)])
-    np.testing.assert_array_equal(found[130:, :130], found[:130, 130:].T)
+    found = np.zeros((150, 150), dtype=np.int16)
+    piece_sweeps._lay(piece_sweeps._folded(table), record, found)
+    np.testing.assert_array_equal(found, table[np.ix_(record, record)])
 
 
 def test_people_count_in_a_table_by_their_weights() -> None:

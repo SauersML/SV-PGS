@@ -223,3 +223,5 @@ The script that calculated `predicted_law.tsv`, `predicted_spread.tsv` and `pred
     uv run python -m benchmarks.prior_study.gene_prediction cohort --set '' GENES 0 32 --set ', second genes' SECOND_GENES 0 32 --out predicted.tsv
 
 The first two need no data. GENES and SECOND_GENES are the two cohorts that `benchmarks/prior_study/genes.py` writes.
+
+The tables of the fits come from `benchmarks/prior_study/gene_gain.py`, which is on main.

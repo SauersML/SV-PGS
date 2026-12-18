@@ -1,7 +1,7 @@
 # A million records of 100,000 people: does a whole fit end, how fast, and how well does it predict?
 
 <!-- version -->
-*Made with ddc6839d (2026-12-17), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with ddc6839d (2026-12-17), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 **Answer.** Not yet. Three fits are recorded here, and all were ended from outside while they searched for the prior. Two were stuck in a solve of the effects' means, after 106
