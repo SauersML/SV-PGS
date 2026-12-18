@@ -131,7 +131,7 @@ def test_the_law_handed_out_is_one_among_those_that_the_rounds_ran_with():
     for _turn in range(20):
         update.take(range(40), steady + rng.normal(0.0, 1e-3, (40, 2, update.pieces, update.numbers.size)))
     found, ran = update.found(), np.array(update.by_round[-10:])
-    assert found["further"] > 50.0
+    assert found["away"] > 50.0
     assert (ran.min(axis=0) <= found["numbers"]).all() and (found["numbers"] <= ran.max(axis=0)).all()
     np.testing.assert_allclose(found["draws"].mean(axis=0), found["numbers"], atol=0.35)
 

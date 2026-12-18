@@ -31,8 +31,8 @@ alone and as r2. So two starts that move the same way are seen, though they agre
 where two starts go towards each other, it stays. The numbers of the law are no measure of it: the more people, the smaller their standard errors, and the less a move of
 one of them is worth in the score. ``drift`` says how many of them they went.
 
-A round goes one step at most, so after few rounds a weak trait's law can be on its way at full pace while its scores hardly change. Such a law lies more than one step beyond its last round (``away``, over
-all numbers), where no slope was ever taken.
+A round goes one step at most, so after few rounds a weak trait's law can be on its way at full pace while its scores hardly change. Then the slopes of its rounds lead more than one step beyond the last of
+them (``away``, over all numbers), and the mean of the rounds, which is handed out, is a law from the middle of the way.
 
 Two starts that are stuck in the same wrong place agree, and nothing here sees that. Nor is it seen where a trait allows several laws and both starts came to the same one: the trait has settled without a
 remark, and the same fit with other random numbers can come to another of them and give another score."""
@@ -75,7 +75,7 @@ class Verdict(NamedTuple):
     two starts that are furthest from each other, with its standard ``error``, and ``evidence`` the nats by which the trait tells their laws apart; ``chance``: the r2 that the average over all chains
     loses to their own error; ``change``: the r2 that this average loses between the halves of the counted reads, with its standard error ``change_error``, and ``alike`` the correlation of the scores from
     the two halves, no number where one of them is no more than chance; ``moved``: the r2 lost between these halves by the start whose scores moved most, with its standard error ``moved_error``;
-    ``drift``: how far the law's numbers still moved, the furthest of them, in standard errors; ``away``: how many steps a start's law lies from its last round, the furthest of them."""
+    ``drift``: how far the law's numbers still moved, the furthest of them, in standard errors; ``away``: how many steps beyond its last round a start's slopes lead, the furthest of them."""
 
     settled: bool
     reasons: tuple[str, ...]
@@ -223,7 +223,7 @@ def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -
     reasons = [f"the start {name} has scores that are no finite numbers" for name, own, way, size in zip(starts, scores, ways, genetic, strict=True)
                if not (np.isfinite(own).all() and np.isfinite(way).all() and np.isfinite(size))]
     reasons += [f"the start {name} has a law whose {TRAIT[int(np.argmin(np.isfinite(own)))]} is no finite number" for name, own in zip(starts, moved, strict=True) if not np.isfinite(own).all()]
-    reasons += [f"the start {name} hands out a law whose distance from its last round is no finite number" for name, far in zip(starts, away, strict=True) if not np.isfinite(far)]
+    reasons += [f"the start {name} has rounds that lead to a law which is no finite number" for name, far in zip(starts, away, strict=True) if not np.isfinite(far)]
     reasons += [f"the evidence between the laws of {starts[one]} and {starts[other]} is no finite number" for one, other, told in pairs if not np.isfinite(told)]
     if reasons:
         return Verdict(False, tuple(reasons), "")
@@ -251,7 +251,7 @@ def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -
             if lost - ERRORS * chance > LOSS:
                 reasons.append(f"the start {name} was still moving: where its scores from the second half of its reads are right, those from the first lose {lost:.2g} of r2, {chance:.1g} either way")
             if far > 1.0:
-                reasons.append(f"no round has seen the law that the start {name} hands out: it lies {far:.3g} steps from the last round, and slopes hold for one")
+                reasons.append(f"the law of the start {name} was still on its way: its rounds lead {far:.3g} steps beyond the last one, and slopes hold for one")
     chance = float(np.sum(np.square(scores - scores.mean(axis=1, keepdims=True)))) / (scores.shape[1] - 1) / (scores.shape[1] * len(starts) ** 2)
     return Verdict(
         not reasons, tuple(reasons), remark, apart, error, told, chance / size if size > 0.0 else 0.0, change, change_error, alike, *max(went, key=lambda own: own[0] - ERRORS * own[1]), float(moved.max()),

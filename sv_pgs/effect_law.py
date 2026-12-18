@@ -324,9 +324,9 @@ class Update:
         """The mean of the ``numbers`` that the rounds of the second half ran with, draws of them around it and each column's chance to matter. How far they scatter is from a quadratic averaged over these
         rounds: the trait's log evidence without any prior is -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. A quadratic holds only near the place where its slopes were taken, so a
         round counts for it only if the evidence at the end wouldn't tell its place from the last one; ``near`` is how many do. For the same reason its own best place isn't handed out: where the trait
-        says little about a number and the rounds still have a slope, that place is hundreds of steps from any law that a round has tried. ``further``: how far it is from the numbers, the farthest of them. ``linear_error`` is the covariance of b's sampling error, and ``chance`` what it does to each number, over the
+        says little about a number and the rounds still have a slope, that place is hundreds of steps from any law that a round has tried. ``linear_error`` is the covariance of b's sampling error, and ``chance`` what it does to each number, over the
         number's standard deviation, which leaves it out. ``moved``: how far the numbers' mean over the last
-        quarter of the rounds is from that over the quarter before, in standard errors. ``away``: the farthest that one of the numbers lies from the last round's place. ``prior`` [3, columns]: ``factors`` of the same posterior where nothing has been seen, so what an interval as wide
+        quarter of the rounds is from that over the quarter before, in standard errors. ``away``: how far the quadratic's own best place is from the last round's, by the number that is farthest. Beyond one step the rounds aren't at their end. ``prior`` [3, columns]: ``factors`` of the same posterior where nothing has been seen, so what an interval as wide
         as its own says is that the trait was silent. ``by_round`` [rounds, numbers]: the law that each round ran with."""
         where, slopes, matrices, errors, counts = (np.stack(values) for values in zip(*self.late))
         apart, size = where - where[-1], where.shape[1]
@@ -341,8 +341,7 @@ class Update:
         error, around = errors[near].mean(axis=0) * len(self.last) / counts[near].sum(), np.cov(found.draws.T)
         chance = np.sqrt(np.maximum(np.diag(around @ error @ around), 0.0) / np.diag(around))
         return {"numbers": numbers, "by_round": np.array(self.by_round), "draws": found.draws + (numbers - found.mean), "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
-                "prior": factors({"draws": unseen.draws, "matters": unseen.matters}), "near": int(near.sum()), "away": round(float(np.abs(numbers - where[-1]).max()), 2),
-                "further": round(float(np.abs(found.mean - numbers).max()), 2), "drops": self.drops}
+                "prior": factors({"draws": unseen.draws, "matters": unseen.matters}), "near": int(near.sum()), "away": round(float(np.abs(found.mean - where[-1]).max()), 2), "drops": self.drops}
 
 
 @dataclass(frozen=True)
