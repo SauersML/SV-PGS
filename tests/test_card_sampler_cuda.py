@@ -12,14 +12,17 @@ from sv_pgs import card_sampler, yes_no_terms
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Own, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone
-from sv_pgs.card_tables import WORD
+from sv_pgs.card_tables import WORD, Tables
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.covariates import Adjusted
+from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, memory_scope
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import LINKED, SUMS, Law
 from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
+from tests.budgets import detected_cards
+from tests.halves import in_halves, weighing
 from tests.packed import packed_genotypes
 from tests.test_piece_chains import read
 from tests.test_piece_sweeps import Source
@@ -54,7 +57,7 @@ def _problem(members: int, seed: int, people: int = PEOPLE, dosages: bool = True
     codes[1::3] *= -1
     codes = codes.astype(np.int8)
     covariates = np.stack([np.ones(people), ancestry + 0.2 * rng.standard_normal(people), rng.standard_normal(people)])
-    weights = np.stack([np.ones(people), 0.25 / np.cosh(0.6 * covariates[1]) ** 2])
+    weights = np.stack([np.ones(people), in_halves(0.25 / np.cosh(0.6 * covariates[1]) ** 2)])
     weights[1, carriers] = 0.0
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     design, rows, residuals = (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]), [], []
@@ -158,20 +161,23 @@ def _lacked(problem) -> tuple:
 def _yes_no(problem) -> tuple:
     """The problem with the weights of two yes/no traits: one that people of one ancestry have far more often, and one that only the people of ``_lacked``'s second trait can have, by a covariate."""
     chances = 1.0 / (1.0 + np.exp(np.stack([3.0 - 4.0 * problem[5][1], 1.0 - 1.5 * problem[5][2]])))
-    return _weighed(problem, chances * (1.0 - chances) * np.stack([np.ones(chances.shape[1]), _lacked(problem)[6][1]]))
+    return _weighed(problem, in_halves(chances * (1.0 - chances)) * np.stack([np.ones(chances.shape[1]), _lacked(problem)[6][1]]))
 
 
 @pytest.mark.parametrize("devices", [(0,), (0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
 @pytest.mark.parametrize("dosages", (False, True))
 @pytest.mark.parametrize("of", (_lacked, _yes_no))
 def test_a_trait_s_tables_are_those_of_its_own_people(monkeypatch: pytest.MonkeyPatch, of: Callable, dosages: bool, devices: tuple[int, ...]) -> None:
-    """By their weights. A record that nobody of them carries has none. In everybody's tables some of these correlations are far off."""
+    """By their weights, the very numbers that the reads take. A record that nobody of them carries has none. In everybody's tables some of these correlations are far off."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
     problem = of(_problem(600, 4, MANY, dosages))
 
     def work(share: Share) -> list[tuple[np.ndarray, ...]]:
         sampler, _targets = _chains(problem, np.ones((1, 1)), np.log([1e-3]), np.zeros(600), 1, beside=2, share=share)
         layout, found = sampler.layouts[1], []
+        for few, weights in zip(sampler._tables._few, sampler.state.weights.get(), strict=True):
+            if few.roots is not None:
+                np.testing.assert_array_equal(np.square(few.roots.get().astype(np.float32)), weights[few.places.get()])
         for number, (group, own) in enumerate(zip(layout.genotypes.groups, layout.own, strict=True)):
             layout.genotypes.open_group(group)
             state, (count, size) = sampler._tables, (own.stop - own.start, 256)
@@ -195,6 +201,40 @@ def test_a_trait_s_tables_are_those_of_its_own_people(monkeypatch: pytest.Monkey
             farthest[trait] = max(farthest[trait], np.abs(everybody[: here.size, : here.size] / 32767.0 - expected).max())
     print("everybody's correlations are off by", farthest)
     assert farthest[1] > 0.1
+
+
+@pytest.mark.parametrize("devices", [(0,), (0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
+@pytest.mark.parametrize("on_host", (False, True))
+def test_a_trait_s_own_tables_are_made_once_while_there_is_room(monkeypatch: pytest.MonkeyPatch, on_host: bool, devices: tuple[int, ...]) -> None:
+    """On the card or, where it has none left, on the host; and again where one card has lost them, or once the people's weights are new. The draws are those of tables that are made at every read, to the bit."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, make, often = _lacked(_problem(1_100, 6, MANY)), Tables.make, []
+    monkeypatch.setattr(Tables, "make", lambda tables, group, own, homes, traits, *into: (often.append(len(traits)), make(tables, group, own, homes, traits, *into))[1])
+
+    def work(share: Share) -> tuple[list[int], np.ndarray]:
+        counted = []
+        sampler, _targets = _chains(problem, np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(1_100), 4, 2, 2, share=share)
+        for number in range(8):
+            if number == 4 and share.number == 0 and (broker := current_broker()) is not None:
+                assert broker.evict_idle(HOST if on_host else device_pool(int(cupy.cuda.runtime.getDevice()))) > 0
+            if number == 6:
+                sampler.weighed()
+            share.total(cupy.zeros(1))  # every card is here
+            before = len(often)
+            share.total(cupy.zeros(1))
+            sampler.read(np.repeat(NOISE, 4))
+            share.total(cupy.zeros(1))
+            counted.append(sum(often[before:]) // share.count)
+        return counted, sampler.states()
+
+    every, states = Shares(cupy, devices, MANY).run(work)[0]
+    if on_host:
+        admit = MemoryBroker.admit
+        monkeypatch.setattr(MemoryBroker, "admit", lambda broker, pool, *what, **more: admit(broker, pool, *what, **more) if pool == HOST else None)
+    with memory_scope(detected_cards(len(set(devices)))):
+        once, same = Shares(cupy, devices, MANY).run(work)[0]
+    assert min(every) > 0 and once == [*every[:2], 0, 0, *every[4:]]
+    np.testing.assert_array_equal(same, states)
 
 
 def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,6 +330,7 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         labels = (rng.random(PEOPLE) < 1.0 / (1.0 + np.exp(-odds))).astype(np.float64)
         labels[carriers] = np.arange(12) % 2
         reference = about(labels, covariates.T, np.zeros(PEOPLE), everybody)
+        reference = weighing(reference, covariates.T, in_halves(reference.weights))
         root, curve = np.sqrt(reference.weights), np.empty((len(CURVE), group.size))
         basis, own = np.linalg.qr((covariates * root).T)[0], (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]) * root
         terms = terms_of(tile.host_codes, Asked.about(reference, covariates.T)).of(group, sign)
