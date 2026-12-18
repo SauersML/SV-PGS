@@ -38,7 +38,8 @@ A line for each person, with the columns' names in the first line; tabs, semicol
 
 Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit.
 
-**A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`. Somebody from a centre that wasn't
+**A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`, and where a covariate has only two numbers, such as a
+sex of `1` and `2`, a `0` isn't one of them. But a table in which everybody has a `1` fits both ways of writing, so words such as `female` are safer. Somebody from a centre that wasn't
 in the fit gets `NA` for it, and then a score but no prediction.
 
 **What belongs among the covariates:** age, sex, whatever differs between batches or centres, and the first principal components of the
@@ -164,7 +165,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `people.tsv` | for each trait who trained both models (`training`), who was `held out first` and trained only the final one, and `NA` for who lacks the trait |
 | `model/` | the model for `sv-pgs score`, with every variant. One of another version of the package is refused: fit it again |
 | `first_model/` | the first model, which the accuracy is of. `sv-pgs share` measures its price on it |
-| `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with |
+| `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with, or its numbers if it has no more than two |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
 
