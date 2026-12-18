@@ -32,7 +32,7 @@ from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 from sv_pgs.trait_data import Trait
 from sv_pgs.visits import SUMS
 
-CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
+CHAINS, PASSES, BURN, READS = 16, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
 
 _HALVES = 2

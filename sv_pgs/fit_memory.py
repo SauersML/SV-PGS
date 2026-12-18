@@ -23,7 +23,7 @@ from sv_pgs.effect_law import SPREAD
 from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
-from sv_pgs.piece_chains import chains_bytes, explained_bytes, widest_set
+from sv_pgs.piece_chains import LAYOUTS, chains_bytes, explained_bytes, widest_set
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
 from sv_pgs.progress import GB
@@ -212,16 +212,17 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
-    sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates))
+    sets = min(size.sets, learning.traits) * (set_bytes(own) + LAYOUTS * explained_bytes(records, size.covariates))
     saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
+    further = (LAYOUTS - 1) * table_bytes(records, people) if size.tables else 0  # beside the first layout's
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(size, together) + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(size, together) + further + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def kept_bytes(size: FitSize, learning: Learning) -> int:
     """What the tables among the traits' own people take beside ``learned_bytes`` where all of them stay. No fit needs that: without it they are made again at every read (``piece_sweeps._Tables``)."""
-    return min(learning.own, learning.traits) * own_table_bytes(size.records) if size.tables else 0
+    return min(learning.own, learning.traits) * LAYOUTS * own_table_bytes(size.records) if size.tables else 0
 
 
 def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:
