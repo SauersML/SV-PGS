@@ -33,7 +33,7 @@ from typing import NamedTuple
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
-from sv_pgs.artifact import FittedModel, sites_digest, store_digest
+from sv_pgs.artifact import FittedModel, sites_digest
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
@@ -243,7 +243,7 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
     nobody[there] = sums[found.row[there]] == np.where(found.turned[there], MAXIMUM_CODE * store.n_samples, 0)
     unlisted = _unlisted(found, frequency, nobody, store.n_samples)
     moved, carried = zip(*(_moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
-    provenance = replace(model.provenance, sites_digest=layout, store_digest=store_digest(store.root))
+    provenance = replace(model.provenance, sites_digest=layout)
     return replace(model, scoring=moved, provenance=provenance), _said(model.model_names, found, np.isfinite(frequency), unlisted, carried)
 
 

@@ -285,6 +285,7 @@ def store_table(records: dict[str, np.ndarray], sums: np.ndarray, squares: np.nd
 def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, diseases: int, shares: list[float], heritabilities: list[float], seed: int) -> dict:
     from sv_pgs.code_arrays import code_sums
     from sv_pgs.dosage_store import write_dosage_store
+    from sv_pgs.example import made_up_alleles
 
     begun, people = time.time(), training + test
     say = lambda *words: print(f"[{time.time() - begun:6.0f} s]", *words, flush=True)
@@ -379,7 +380,8 @@ def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, d
                 yield here.codes(block)
             say(f"written: chromosome {here.number}")
 
-    write_dosage_store(out / "store", people, store_table(records, sums, squares), again(), codec="zstd")
+    variants = store_table(records, sums, squares)
+    write_dosage_store(out / "store", people, variants, made_up_alleles(variants), again(), genome_build="made-up", codec="zstd")
     say("store written, and its sums are those of the first making")
     return summary
 
@@ -388,6 +390,7 @@ def extend(parts: list[Path], out: Path, around: Path, wanted: int) -> None:
     """The cohort ``around`` with further records of its chromosomes, ``wanted`` in all."""
     from sv_pgs.code_arrays import code_sums
     from sv_pgs.dosage_store import DosageStore, write_dosage_store
+    from sv_pgs.example import made_up_alleles
 
     begun, summary = time.time(), json.loads((around / "cohort" / "summary.json").read_text())
     say = lambda *words: print(f"[{time.time() - begun:6.0f} s]", *words, flush=True)
@@ -432,7 +435,8 @@ def extend(parts: list[Path], out: Path, around: Path, wanted: int) -> None:
                 yield here.codes(block)
             del here  # before the next one is made: each takes gigabytes
 
-    write_dosage_store(out / "store", people, store_table(records, sums, squares), again(), codec="zstd")
+    variants = store_table(records, sums, squares)
+    write_dosage_store(out / "store", people, variants, made_up_alleles(variants), again(), genome_build="made-up", codec="zstd")
     say(f"made: {wanted:,} records, {old.size:,} of them with the first cohort's dosages")
 
 
