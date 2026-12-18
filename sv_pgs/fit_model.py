@@ -243,14 +243,20 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     return identity
 
 
+def _restart(request: FitRequest) -> Path:
+    return request.work_dir / "restart" if request.restart_dir is None else request.restart_dir
+
+
 def _memory(request: FitRequest) -> list[Needed]:
-    """What decides the memory of ``request``'s fits."""
+    """What decides the memory of ``request``'s fits. The store's digest, which can take minutes, is needed only where a stopped fit has left its genotypes."""
+    restart = _restart(request)
+    store_key = store_digest(request.store.root) if any(restart.glob("*/genotypes")) else None
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
     return request_needs(
         request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
-        reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, request.work_dir,
+        reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, restart, store_key,
     )
 
 
@@ -292,7 +298,7 @@ def fit(request: FitRequest) -> FittedModel | None:
         seed=request.seed,
         draw_count=DRAW_COUNT,
         annotated_prior=request.annotated_prior,
-        restart=request.restart_dir,
+        restart=_restart(request),
         identity=identity,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
         first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
