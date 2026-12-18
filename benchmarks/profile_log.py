@@ -246,14 +246,15 @@ def row(text: str) -> dict:
 
 
 def verdict(folder: Path, model: int = 0) -> dict:
-    """Whether a saved model ``converged``: yes, no or failed. ``model`` counts the traits fitted together."""
+    """Whether a saved model ``converged``: yes, no or failed. ``model`` counts the traits fitted together. That of one trait can be another commit's: its ``model.json`` says it itself."""
     import numpy as np
 
     from sv_pgs.model_acceptance import acceptance, subset_refusals, unscorable_codes
 
     content = json.loads((folder / "model.json").read_text(encoding="utf-8"))
-    decision = content["acceptance"]
-    if len(content["model_names"]) > 1:
+    if len(content["model_names"]) == 1:
+        decision = content["acceptance"]
+    else:
         with np.load(folder / "arrays.npz") as arrays:
             decision = acceptance(arrays["certificate/settled"][[model]], subset_refusals(content["refusals"], [model]))
     return {"converged": "failed" if unscorable_codes(decision) else "yes" if decision["accepted"] else "no"}
