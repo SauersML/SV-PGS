@@ -1,13 +1,13 @@
 # When does a structural variant pay, beyond the people times the variance it explains?
 
 <!-- version -->
-*Made with a6be28f8 (2026-12-16), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 7b27ce2f (2026-12-18), the newest of 5 versions here.*
 <!-- /version -->
 
-**Answer.** All of this is from simulated people. What SVs add falls with the errors in their calls: calls that agree with the truth with an r2 of 0.95 keep 0.87 of the gain, with 0.8 about half and
-with 0.5 a fifth. A neighbour that is nearly the same record as the SV in the training people costs nothing at home. In an ancestry where it says nothing about the SV it costs accuracy from an r2 of about 0.9 on, and at an r2
-of 1 everything that the SVs add there. A thousand admixed Africans among 10,000 training people make the whole score much better in admixed Africans, but hardly change what SVs add per share of the variance. If all that is
-known of 10,000 people is which 200 of them are ill, the data still hold nearly all of the gain, but with the prior that it learns the fit gets only three quarters of that.
+**Answer.** All of this is from simulated people. What SVs add falls with the errors in their calls: calls that agree with the truth with an r2 of 0.95 keep 0.88 of the gain, with 0.8 a little more than half and
+with 0.5 a fifth. A neighbour that is nearly or exactly the same record as the SV in the training people no longer costs anything that can be measured, neither at home nor in an ancestry where it says nothing about
+the SV: 0.003 (0.002) of r2 there, where older fits lost 0.122 (0.032). A thousand admixed Africans among 10,000 training people raise what SVs add there per share of the variance from 0.19 to 0.29. These three were
+measured at 7b27ce2f. At 7b27ce2f no yes/no trait is fitted: the part on few cases comes from older fits, which are being repaired, so it says nothing about the package now.
 
 **Question.** [`docs/when_svs_help.md`](../../../docs/when_svs_help.md) says when a structural variant (SV, 50 bp or more) can be found at all: people in training times the share of the trait's variance that it explains should be
 about 30. That rule takes the SV's genotypes as true and says nothing about its neighbours, about who takes part or about yes/no traits. Four things are asked here:
@@ -20,7 +20,8 @@ about 30. That rule takes the SV's genotypes as true and says nothing about its 
 ## What is changed
 
 One thing at a time, on the same people, causal variants, effects and noise. The people and traits are those of [`sv_gain`](../sv_gain/README.md): 10,000 people in training, 10,000 records of 5 Mb with all 176 SVs,
-a heritability of 0.05, 10% of the SVs causal with 10 times the variance. One density for all records (`one_density`), as nearly all its fits converge.
+a heritability of 0.05, 10% of the SVs causal with 10 times the variance. Parts 1 to 3 were fitted again with the whole package (`full`, 7b27ce2f), on the same people and traits, at the values that
+have a new number below. Part 4 and all other values are older fits with one density for all records (`one_density`).
 
 | | Changed | Values | Trained in | Traits |
 |---|---|---|---|---|
@@ -41,44 +42,38 @@ Every value beside its expectation, with standard error and verdict, is in `verd
 | r2 of the calls | 0.95 | 0.8 | 0.5 | 0.2 |
 |---|---|---|---|---|
 | expected | 0.84 | 0.55 | 0.22 | 0.04 |
-| alleles lost and false ones added | 0.87 (0.01) | 0.54 (0.03) | 0.22 (0.02) | 0.03 (0.02) |
-| alleles only lost | | 0.56 (0.03) | 0.18 (0.04) | |
+| alleles lost and false ones added | 0.88 (0.02) | 0.56 (0.03) | 0.20 (0.03) | 0.02 (0.01) |
+| the same, older fits | 0.87 (0.01) | 0.54 (0.03) | 0.22 (0.02) | 0.03 (0.02) |
+| alleles only lost, older fits | | 0.56 (0.03) | 0.18 (0.04) | |
 
 It doesn't matter which kind of error it is, only how well the calls agree with the truth. On average even bad calls didn't make a score worse than leaving the SVs out.
 
-**2. Credit: the loss abroad is real, but in the middle only half as large as expected.** 14 traits, change in r2 against a neighbour that says nothing:
+**2. Credit: the loss abroad that older fits had is gone.** 14 traits, change in r2 against a neighbour that says nothing:
 
-| r2 with the neighbour in Europeans | 0.5 | 0.8 | 0.9 | 0.95 | 0.99 | 1 |
-|---|---|---|---|---|---|---|
-| scored in Europeans | 0.000 (0.000) | +0.002 (0.001) | +0.001 (0.001) | 0.000 (0.003) | -0.004 (0.003) | +0.001 (0.001) |
-| scored in admixed Africans | -0.001 (0.000) | -0.007 (0.004) | -0.014 (0.006) | -0.027 (0.008) | -0.100 (0.032) | -0.122 (0.032) |
-| expected in admixed Africans | -0.003 | -0.017 | -0.032 | -0.047 | -0.080 | -0.104 |
+| r2 with the neighbour in Europeans | 0.9 | 0.99 | 1 |
+|---|---|---|---|
+| scored in Europeans | -0.004 (0.002) | 0.000 (0.002) | 0.000 (0.002) |
+| scored in admixed Africans | -0.004 (0.002) | -0.002 (0.002) | -0.003 (0.002) |
+| admixed Africans, older fits | -0.014 (0.006) | -0.100 (0.032) | -0.122 (0.032) |
+| expected in admixed Africans | -0.032 | -0.080 | -0.104 |
 
-By the rule the expectation is wrong: at 0.8, 0.9 and 0.95 it said too much abroad, and at 0.99 too much at home. At 0.99 and 1 it was right abroad. For comparison, the whole score has an r2 of 0.29 in admixed Africans, and 0.18
-without SVs. So a neighbour with an r2 of 1 takes away everything the SVs add.
+On the same traits the loss at an r2 of 1 is smaller by 0.119 (0.033). Two things differ between the fits: today's samples the effects, and it learns a law for each type of variant, where the older ones had one law for
+all records. The neighbour here is never an SV itself, so a law of their own may be what lets SVs keep their effect. Which of the two did it hasn't been measured, and nothing here says what happens if the neighbour is an SV
+too. The older fits at 0.5, 0.8 and 0.95 are in `fits.tsv`, and `held.tsv` shows which SVs lost their effect in them.
 
-`held.tsv` shows which SVs lose it. Part of the SVs' effect that the score holds in admixed Africans, where about half of it lies in SVs that the Europeans don't carry:
+**3. Who takes part: with 1,000 admixed Africans SVs pay clearly more there, as expected.** 14 traits:
 
-| r2 with the neighbour in Europeans | 0 | 0.8 | 0.9 | 0.95 | 0.99 | 1 |
-|---|---|---|---|---|---|---|
-| people times variance above 30 | 0.33 | 0.33 | 0.33 | 0.30 | 0.18 | 0.15 |
-| 5 to 30 | 0.33 | 0.31 | 0.26 | 0.22 | 0.18 | 0.18 |
+| Admixed Africans among 10,000 | 0 | 1,000 | 3,000 |
+|---|---|---|---|
+| gain per share in admixed Africans | 0.19 (0.05) | 0.29 (0.04) | 0.34 (0.05) |
+| expected | 0.17 | 0.23 | 0.29 |
+| change against none, trait by trait | | +0.095 (0.033) | +0.144 (0.042) |
+| expected change | | +0.059 | +0.126 |
+| change, older fits | | +0.015 (0.016) | +0.061 (0.034) |
+| r2 of the whole score in admixed Africans | 0.30 | 0.47 | 0.61 |
+| the same without SVs | 0.19 | 0.30 | 0.41 |
 
-In Europeans these numbers stay at 0.97 and 0.55 to 0.59 throughout. Strong SVs keep their effect until the neighbour is almost the same record. Why the calculation expected the loss earlier isn't known.
-
-**3. Who takes part: right by the rule at every value, but the rise that was expected isn't there at 1,000.** 14 traits:
-
-| Admixed Africans among 10,000 | 0 | 100 | 300 | 1,000 | 3,000 |
-|---|---|---|---|---|---|
-| gain per share in admixed Africans | 0.18 (0.05) | 0.18 (0.04) | 0.21 (0.05) | 0.20 (0.04) | 0.24 (0.04) |
-| expected | 0.17 | 0.17 | 0.18 | 0.23 | 0.29 |
-| change against none, trait by trait | | +0.001 (0.004) | +0.028 (0.051) | +0.015 (0.016) | +0.061 (0.034) |
-| expected change | | +0.001 | +0.017 | +0.059 | +0.126 |
-| r2 of the whole score in admixed Africans | 0.29 | 0.29 | 0.33 | 0.38 | 0.54 |
-| the same without SVs | 0.18 | 0.18 | 0.21 | 0.26 | 0.39 |
-
-The rule allows 0.05 or two standard errors, which is wide here. The change from trait to trait is measured more closely: with 1,000 it stays 0.044 below what was expected, almost three standard errors. That comparison was added
-after the fits and has no verdict. In Europeans the gain per share doesn't change measurably (-0.024 (0.028) with 3,000).
+The older fits stayed below what was expected at 1,000; today's don't. In Europeans the gain per share doesn't change measurably (-0.002 (0.025) with 3,000). The older fits with 100 and 300 are in `fits.tsv`.
 
 **4. Few cases: the data still hold nearly all of the gain, but the learned prior loses more of it the fewer the cases.** 18 traits with a heritability of 0.2, gain per share:
 
