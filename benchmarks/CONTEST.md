@@ -1,6 +1,6 @@
 # The contest: SV-PGS against other polygenic score methods
 
-This plan is fixed before the first comparison. A later change is a new commit that says why. The results so far, fit by fit, are in `results/contest/`; `results/contest_fresh/` waits for the fresh traits.
+This plan is fixed before the first comparison. A later change is a new commit that says why. The results so far, fit by fit, are in `results/contest/`; what is asked of the fresh traits is in `results/contest_fresh/` at 372fbf2d.
 
 ## Question
 
@@ -75,7 +75,7 @@ Written on 16 December 2026, when the working table was complete, and before any
 - **A second set** is kept for the version that repairs a known fault: SV-PGS learns too little variance where the signal is weak, which is why it loses `infinitesimal`. When that repair is in `main`, 24 more traits for each scenario, seeds 64 to 87, are drawn, its commit is written here before the first fit, and every method is fitted to them. The first set is then used up for SV-PGS and stays in the table as it came out.
 - **A scenario's verdict:** each method's `genetic_r2` less SV-PGS's on the same trait, averaged, with a 95% t interval. SV-PGS is ahead if every method that ran properly in this scenario (below) lies below zero with its whole interval, behind if one lies above zero with its whole interval, and level otherwise. A fit of SV-PGS that fails or does not finish loses the scenario. With thirteen methods, one of them can look better by chance, and that counts against SV-PGS. `verdicts.tsv` applies this rule.
 - **Over all ten scenarios** the words of the final comparison hold (below). The final comparison keeps its own seeds.
-- **Expected** is in `results/contest_fresh/predicted.tsv`, written at the same time.
+- **Expected** is in `results/contest_fresh/predicted.tsv` at 372fbf2d, written at the same time.
 
 ## Few cases and weak power
 
@@ -90,7 +90,7 @@ Written on 16 December 2026, before any of these traits was drawn. The aim is th
 - **Verdict:** for each of the two kinds of effects and each heritability, over the four case shares together, with one value for each seed; and for each quantitative cell. SV-PGS has *failed* if a method that ran properly is better with its whole 95% interval in any of the measures it is judged by, or if a fit of SV-PGS failed or did not finish. It has *passed* if it has not failed and for every such method the interval excludes a loss of a tenth or more of the best method's `r2`, and of what it saves in log loss. That is counted from the covariates alone: sex and age say more than the genes at heritability 0.008, so counted from the same risk for everybody a tenth would let a fit pass that found nothing. Everything else is *open*: too few traits to say. The tenth was chosen before the first fit. Single case shares are shown by the same rule and decide nothing.
 - **Final test:** it runs once, for the version of SV-PGS that has passed on the development traits. The best other method in each measure is picked on the development traits and named here first. On the closed traits SV-PGS is compared with that one, not with the luckiest of six.
 - **Cost:** the other methods need about 17 minutes on 8 cores for a trait, so about 600 core-hours for the 264 open traits. SV-PGS needs about as much for each version that is tried, and the final test the same again for both.
-- **Expected** is in `results/contest_few_cases/predicted.tsv`.
+- **Expected** is in `results/contest_few_cases/predicted.tsv` at 372fbf2d.
 
 ## Many acting variants and few cases, against ridge regression
 
