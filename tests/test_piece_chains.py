@@ -156,7 +156,7 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-        rescaled(chains, problem["residuals"][:1], float(np.sum(np.square(problem["residuals"][0]))), noise, noise, [prior] * count, random)
+        rescaled(chains, problem["residuals"][:1], noise, noise, [prior] * count, random)
         if turn >= 100:
             sizes.append(chains.sizes.copy())
     places = np.linspace(-6.0, 8.0, 57)
@@ -179,6 +179,25 @@ def test_a_size_without_a_density_ends_the_draw() -> None:
             _factor(lambda _size: nothing, np.random.default_rng(1))
 
 
+def test_the_overall_size_is_drawn_where_the_effects_are_next_to_nothing() -> None:
+    """The square of what they explain was a difference of two sums of about the same size. Where rounding left it below 0, the likelihood rose with the size for ever, and so did the search for the next
+    one, under a prior that is as wide as that of a law with a few strong effects."""
+    problem, count, asked = linked_problem(1), 16, []
+    noise, target = np.repeat(problem["noise"], count), problem["residuals"][:1]
+    chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=2, seed=5)
+    read(chains, problem, noise)
+    # What they explain is then a share of 1e-18 of the trait, or less.
+    chains.resize(np.full(count, 1e-9), target)
+
+    def prior(size: float) -> float:
+        asked.append(size)
+        assert len(asked) < 10_000, "it doesn't end"
+        return -0.5 * (size / 40.0) ** 2
+
+    rescaled(chains, target, noise, noise, [prior] * count, np.random.default_rng(3))
+    assert np.isfinite(chains.sizes).all() and np.isfinite(chains.effect).all()
+
+
 def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
     """With few people a chain can explain all but nothing of its trait. The likelihood is then 1e24 and its width 1e-12: a level less than that by about 1 is no
     other number, and a chain looked for its next size for ever."""
@@ -193,8 +212,8 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 
     chains, target, taken = 4_000, np.array([0.6, 0.8]), []
     # The effects explain the whole trait, so the best factor is 1.
-    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.zeros(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
-    rescaled(moving, [target], float(target @ target), np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
+    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.ones(chains), np.ones(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
+    rescaled(moving, [target], np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
     # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
     moves = (taken[0] - 1.0) / 1e-12
     assert abs(moves.mean()) < 0.06 and abs(np.mean(np.square(moves)) - 2.0 / 3.0) < 0.06
@@ -273,8 +292,8 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
         chains = chains_over(problem, {trait: (models[trait], 1) for trait in traits}, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(set(chains._by_trait)) == len(traits) and len({id(own.tables) for own in chains._by_trait}) == len({trait == 2 for trait in traits})
-        for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
+        assert len(set(chains.weighed)) == len(traits) and len({id(own.tables) for own in chains.weighed}) == len({trait == 2 for trait in traits})
+        for trait, own in zip(sorted(traits), chains.weighed, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
             (linked, partners), = own.links.values()
             assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes, samples)
@@ -300,8 +319,8 @@ def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray) -> tupl
 
 
 def have_their_posteriors(problems: list[dict], models: list[Model], count: int) -> None:
-    """The traits' chains beside each other have the exact mean and second moment of every effect, within their own error, which is small. They have the layouts that a fit has."""
-    chains = chains_over(problems[0], {trait: (model, count) for trait, model in enumerate(models)}, sets=range(len(models) * count), passes=4, seed=5, layouts=piece_chains.LAYOUTS)
+    """The traits' chains beside each other have the exact mean and second moment of every effect, within their own error, which is small."""
+    chains = chains_over(problems[0], {trait: (model, count) for trait, model in enumerate(models)}, sets=range(len(models) * count), passes=4, seed=5)
     for turn in range(450):
         if turn == 50:
             chains.restart()
@@ -491,7 +510,8 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
     residuals = chains.residuals()
     assert_residuals(problem, models, chains, residuals)
-    np.testing.assert_allclose(chains.measured(problem["residuals"]), [np.sum(residuals**2, axis=1), np.sum(residuals * problem["residuals"][models], axis=1)])
+    targets = problem["residuals"][models]
+    np.testing.assert_allclose(chains.measured(problem["residuals"]), [np.sum(values, axis=1) for values in (residuals**2, (targets - residuals) ** 2, (targets - residuals) * targets)])
     for share in (1, 3, 100):
         rounds = chains.rounds(share)
         assert all(len(some) for some in rounds) and sorted(number for some in rounds for number in some) == list(range(len(pieces.bounds) - 1))
@@ -753,11 +773,11 @@ def long_problem(seed: int, samples: int = 300, members: int = 1_500, lacking: f
 
 
 @pytest.mark.parametrize("lacking", [0.0, 0.4])
-def test_reads_that_take_turns_between_layouts_have_the_posterior_s_means(lacking: float) -> None:
-    """Each record's rows, sign and table are those of its piece, wherever that ends, also among a trait's own people: the residuals say so to the digits of single precision."""
+def test_a_block_of_several_pieces_has_the_posterior_s_means(lacking: float) -> None:
+    """Each record's rows, sign and table are those of its piece, also among a trait's own people, and near copies on two sides of a border have their posterior too: the residuals say so to the digits of single precision."""
     problem, count, passes = long_problem(21, lacking=lacking), 16, 5
-    noise, chains = np.ones(count), chains_over(problem, {0: (adjusting(problem, problem["adjusted"]), count)}, sets=range(count), passes=passes, seed=5, layouts=2)
-    assert [own.pieces.bounds.tolist() for own in chains._layouts] == [[0, PIECE, 1_500], [0, PIECE // 2, 1_500]]
+    noise, chains = np.ones(count), chains_over(problem, {0: (adjusting(problem, problem["adjusted"]), count)}, sets=range(count), passes=passes, seed=5)
+    assert chains._pieces.bounds.tolist() == [0, PIECE, 1_500]
     for turn in range(50):
         if turn == 10:
             chains.restart()
@@ -813,8 +833,8 @@ def test_records_linked_across_many_blocks_have_the_posterior_s_covariance(monke
         monkeypatch.setattr(module, "PIECE", 100)
     problems, count, first, reads = many_blocks(1), 16, 60, 360
     models = {trait: (adjusting(problem, problem["adjusted"]), count) for trait, problem in enumerate(problems)}
-    chains = chains_over(problems[0], models, sets=np.arange(2 * count) // 2, passes=4, seed=7, layouts=2, paired=True)
-    assert [own.pieces.bounds.tolist() for own in chains._layouts] == [[0, 100, 140, 240, 290], [0, 50, 140, 190, 290]]
+    chains = chains_over(problems[0], models, sets=np.arange(2 * count) // 2, passes=4, seed=7, paired=True)
+    assert chains._pieces.bounds.tolist() == [0, 100, 140, 240, 290]
     wide = np.zeros((2, 290))
     for turn in range(first + reads):
         if turn == first:
@@ -830,53 +850,27 @@ def test_records_linked_across_many_blocks_have_the_posterior_s_covariance(monke
         assert np.max(away) < 0.15, np.max(away)
 
 
-def test_chains_go_on_elsewhere_in_the_layout_whose_turn_it_is() -> None:
-    problem = long_problem(22)
-    noise = np.ones(3)
-    plain, here, there = (chains_over(problem, {0: (model_of(problem), 3)}, sets=range(3), passes=2, seed=6, layouts=layouts) for layouts in (1, 2, 2))
-    for chains in (plain, here):
-        read(chains, problem, noise)
-    assert_same(plain, here)
+def test_chains_go_on_elsewhere_and_only_the_pieces_asked_for_move() -> None:
+    problem, noise = long_problem(22), np.ones(3)
+    here, there = (chains_over(problem, {0: (model_of(problem), 3)}, sets=range(3), passes=2, seed=6) for _chains in range(2))
+    read(here, problem, noise)
     there.go_on(**here.held())
-    for chains in (plain, here, there):
+    for chains in (here, there):
         read(chains, problem, noise)
     assert_same(here, there)
-    assert not np.array_equal(plain.effect, here.effect)
-    # A read of some pieces means the first layout's, whichever read it is.
-    read(here, problem, noise)
     before = here.effect.copy()
     read(here, problem, noise, [1])
     np.testing.assert_array_equal(here.effect[:, :PIECE], before[:, :PIECE])
     assert np.all(here.effect[:, PIECE:] != before[:, PIECE:])
 
 
-def test_a_read_by_the_tables_of_another_layout_stops_before_it_lays_them_out() -> None:
+def test_a_read_by_the_tables_of_other_pieces_stops_before_it_lays_them_out() -> None:
     problem = long_problem(24)
-    chains = chains_over(problem, {0: (model_of(problem), 2)}, sets=range(2), passes=1, seed=8, layouts=2)
+    chains = chains_over(problem, {0: (model_of(problem), 2)}, sets=range(2), passes=1, seed=8)
     read(chains, problem, np.ones(2))
-    first, second = chains._layouts
-    second.by_trait[:] = first.by_trait
+    chains.weighed[0].tables = piece_sweeps._tables(chains._source, Pieces([np.arange(500), np.arange(500, 1_500)]))
     with pytest.raises(RuntimeError, match="those of other pieces"):
         read(chains, problem, np.ones(2))
-
-
-def test_a_layout_is_made_once_and_only_where_a_block_is_longer_than_a_piece() -> None:
-    problem, source, options = long_problem(23), Source(), {"sets": range(2), "passes": 1, "seed": 7}
-    one, two = (chains_over(problem, {0: (model_of(problem), 2)}, source, layouts=layouts, **options) for layouts in (1, 2))
-    for chains in (one, two):
-        read(chains, problem, np.ones(2))
-    first, second = two._layouts
-    assert first.by_trait == one.weighed and second.by_trait == [None] and [own.pieces.bounds[1] for own in (first, second)] == [PIECE, PIECE // 2]
-    read(two, problem, np.ones(2))
-    made_there, = second.by_trait
-    for _read in range(2):
-        read(two, problem, np.ones(2))
-    assert two._by_trait == [made_there] and len(made_there.links) == 2 and first.by_trait == one.weighed
-    short = made(16)
-    chains = chains_over(short, {2: (model_of(short, 2), 2)}, layouts=2, **options)
-    assert len(chains._layouts) == 1 and chains._pieces.origin is None
-    with pytest.raises(ValueError, match="neighbours in their own order"):
-        Pieces([np.arange(1_500)[::-1]]).moved(PIECE // 2)
 
 
 def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None:

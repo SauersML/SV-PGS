@@ -56,6 +56,8 @@ Rows: TypeAlias = list[tuple[Any, ...]]
 PEOPLE = "n cases"
 _INTERVAL = "estimate standard_error ci_low ci_high"
 
+VARIANTS = Table("variants.tsv", "kind", notes="in_the_store in_the_fit minimum_frequency minimum_r2")
+"""How many small and structural variants the genotypes have, how many of them the fit read, and the limits that left out the others."""
 ACCURACY = Table("accuracy.tsv", "trait method cell level", PEOPLE, labels="metric", values="value standard_error ci_low ci_high inference")
 """Each method's held-out metrics per trait and cell, with family-clustered errors: the arms, every baseline and what the arms add to it.
 ``pgs_`` names those of the genetic score alone, which every method has; ``pgs_partial_r2`` is its squared correlation with the outcome (a
@@ -127,7 +129,7 @@ LOCUS_VARIANCE = Table(
 under 21 expected carriers are only counted, in ``rare_left_out`` (``locus_variance``)."""
 TABLES = {
     table.name: table for table in (
-        ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY,
+        VARIANTS, ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY,
         EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, GENETIC_VARIANCE, SV_CARRIERS, LOCUS_VARIANCE,
     )
 }

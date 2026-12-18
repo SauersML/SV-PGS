@@ -63,8 +63,17 @@ def test_people_are_paired_with_their_sequencing_ids_from_a_table(tmp_path: Path
     crosswalk = SampleCrosswalk.read(path, research_id_column="person_id", sequencing_id_column="dragen_id")
 
     assert crosswalk == SampleCrosswalk(research_ids=("R1", "R2"), sequencing_ids=("D1", "D2"))
-
-
+    # A byte order mark is no part of the first column's name, and a comma does as well as a tab.
+    path.write_text("person_id,dragen_id\nR1,D1\nR2,D2\n", encoding="utf-8-sig")
+    assert SampleCrosswalk.read(path, "person_id", "dragen_id") == crosswalk
+    with pytest.raises(ValueError, match=r"crosswalk.tsv has no column research_id. It has person_id, dragen_id\."):
+        SampleCrosswalk.read(path, "research_id", "dragen_id")
+    path.write_text("R1\tD1\nR2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="It has no header"):
+        SampleCrosswalk.read(path, "person_id", "dragen_id")
+    path.write_text("person_id\tdragen_id\nR1\tD1\nR2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="crosswalk.tsv: the crosswalk has a blank sequencing ID in .* rows: complete them"):
+        SampleCrosswalk.read(path, "person_id", "dragen_id")
 
 def test_store_research_ids_map_a_half_and_refuse_gaps_and_repeats() -> None:
     crosswalk = SampleCrosswalk(research_ids=("R1", "R2", "R3"), sequencing_ids=("D1", "D2", "D3"))

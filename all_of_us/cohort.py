@@ -4,7 +4,6 @@ come from its own sample table. The folds are assigned before any phenotype is b
 
 from __future__ import annotations
 
-import csv
 from dataclasses import dataclass
 import json
 import logging
@@ -16,7 +15,7 @@ from scipy.sparse import coo_array
 from scipy.sparse.csgraph import connected_components
 
 from all_of_us.small_counts import reportable_count
-from all_of_us.sample_crosswalk import SampleCrosswalk, store_research_ids
+from all_of_us.sample_crosswalk import SampleCrosswalk, store_research_ids, table_rows
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.dosage_store import HalfSamples, ResearchId, SequencingId
 
@@ -136,11 +135,12 @@ class AncestryPcs:
     @classmethod
     def read(cls, path: str | Path) -> AncestryPcs:
         """Every PC of the release's ``pca_features`` column (a JSON list per ``research_id``)."""
-        with Path(path).open(newline="", encoding="utf-8") as handle:
-            rows = list(csv.DictReader(handle, delimiter="\t"))
+        rows = table_rows(path, ("research_id", "pca_features"))
         research_ids = tuple(row["research_id"] for row in rows)
         if len(set(research_ids)) != len(research_ids):
             raise ValueError("the ancestry table repeats a research_id.")
+        if empty := sum(not row["pca_features"] for row in rows):
+            raise ValueError(f"{path} has no pca_features for {reportable_count(empty)} people: complete them or take their rows out.")
         components = np.array([json.loads(row["pca_features"]) for row in rows], dtype=np.float64)
         if components.ndim != 2 or not np.all(np.isfinite(components)):
             raise ValueError("every pca_features entry must be a finite list of the same length.")
@@ -152,14 +152,13 @@ class AncestryPcs:
         row_of = {research_id: row for row, research_id in enumerate(self.research_ids)}
         missing = [research_id for research_id in values if research_id not in row_of]
         if missing:
-            raise ValueError(f"{reportable_count(len(missing))} samples have no genetic PCs.")
+            raise ValueError(f"{reportable_count(len(missing))} samples have no genetic PCs. Add them to the run config's ancestry table (research_id, pca_features).")
         return self.components[[row_of[research_id] for research_id in values]]
 
 
 def read_predicted_ancestry(path: str | Path) -> dict[str, str]:
     """Each research_id's predicted continental ancestry (``ancestry_pred``), from the table AncestryPcs reads."""
-    with Path(path).open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = table_rows(path, ("research_id", "ancestry_pred"))
     labels = {row["research_id"]: row["ancestry_pred"] for row in rows}
     if len(labels) != len(rows):
         raise ValueError("the ancestry table repeats a research_id.")
@@ -172,8 +171,7 @@ def read_kinship_pairs(
     path: str | Path, first_column: str, second_column: str, kinship_column: str
 ) -> tuple[tuple[ResearchId, ResearchId, float], ...]:
     """KING pairs from the CDR relatedness table, whose samples are research IDs (the srWGS call set's names)."""
-    with Path(path).open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = table_rows(path, (first_column, second_column, kinship_column))
     pairs = tuple(
         (ResearchId(row[first_column]), ResearchId(row[second_column]), float(row[kinship_column])) for row in rows
     )

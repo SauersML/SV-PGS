@@ -18,6 +18,7 @@ from all_of_us.held_out_comparison import Measured, summand, weighted_sum
 from all_of_us.people import Cohort
 from sv_pgs.config import TraitType
 from tests.oracles import partial_r2
+from tests.step_summaries import FLOORS, step_summary
 
 
 def _held_out_traits(generator: np.random.Generator, rows: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
@@ -65,8 +66,8 @@ def _report(
     monkeypatch.setattr(report, "read_cohort", lambda run: cohort)
     monkeypatch.setattr(report, "read_scores", lambda run: made)
     monkeypatch.setattr(report, "baseline_scores", lambda run, cohort: ({name: of_each(score) for name, score in scores.items() if name not in ARMS}, {}))
-    config = SimpleNamespace(fold_count=int(folds.max()) + 1, calibration_fraction=0.0, panel=None, seed=7, left_out_people=left_out, test_fold=lambda: 0)
-    run = SimpleNamespace(summary=lambda step: {"quarantined": {}, "uncertified": {}}, config=config)
+    config = SimpleNamespace(fold_count=int(folds.max()) + 1, fit_floors=lambda: FLOORS, calibration_fraction=0.0, panel=None, seed=7, left_out_people=left_out, test_fold=lambda: 0)
+    run = SimpleNamespace(summary=step_summary, config=config)
     summary = report.report_step(run, tmp_path)
     assert summary["not_exportable"] == {}
     return summary, {name: output_tables.read_table(tmp_path / name) for name in summary["files"]}
@@ -240,6 +241,13 @@ def test_without_a_list_that_names_somebody_the_report_has_everybody_s_number_an
     main, everybody = _main_and_everybody(tables)
     assert main["relative_gain"] == "" and main["counted"] == summary["main_number_people"] and said in main["counted"] and "only the report" in main["counted"]
     assert float(everybody["relative_gain"]) > 0.0 and everybody["counted"] == "1 of 1 traits"
+
+
+def test_the_first_table_says_how_many_variants_there_were_and_how_many_the_fit_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    families, folds, ancestry, data = _held_out_traits(np.random.default_rng(33), 3000)
+    made = data["target"], data["covariates"], data["scores"], data["structural"], families, folds, ancestry
+    _summary, tables = _report(tmp_path, monkeypatch, {"ldl": (0,)}, *made)
+    assert [tuple(row.values()) for row in tables["variants.tsv"]] == [("small", "30", "20", "0.01", "0.3"), ("structural", "3", "2", "0.0001", "0.1")]
 
 
 def test_an_arm_that_finds_nothing_takes_its_trait_out_of_the_comparison_of_the_arms_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

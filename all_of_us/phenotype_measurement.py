@@ -2,20 +2,21 @@
 
 Occasion j of person i is a positive reading y_ij in the trait's canonical unit, and
 
-    z_ij = h(y_ij) = d_ij' gamma + T_i + e_ij,   T_i ~ N(0, t),   e_ij ~ (1 - p) N(0, s) + p N(0, S),   S > s.
+    z_ij = h(y_ij) = d_ij' gamma + T_i + e_ij,   T_i ~ N(0, t),   e_ij ~ sum_k p_k N(0, s_k).
 
 - h is the Box-Cox transform m + m ((y / m)^lambda - 1) / lambda (m + m log(y / m) at lambda = 0), m the readings'
   geometric mean. It touches the reading at m, h(m) = m and h'(m) = 1, so at every lambda the level and the noise are
   in the trait's unit, and its log Jacobian (lambda - 1) log(y / m) sums to 0 over the readings.
 - T_i is the person's long-run level. The target is E[T_i | occasions], with reliability 1 - Var(T_i | occasions) / t.
-- The second, wider noise is for gross errors (a typo, a unit confusion). A reading that has it hardly moves its person's level; none is
-  cut at a hand-set range. How many have it is learned, and where none ask for it p goes to 0.
-- u = log(t / n), n the ordinary noise before LEAST_NOISE. Only people with several readings tell the level from the noise, and where
-  few or none have them, u stays open. Its prior is the standard logistic, under which every share e^u / (1 + e^u) of the two is as likely
-  as another, and the targets are averaged over its posterior (``_averaged``), for every trait alike: with many repeated readings that is
-  the fit at its maximum, with none the prior speaks.
+- The noise is a mixture of a few normals. There is one, and one more as long as the readings ask for it: a size and its share are two
+  parameters, so they have to raise the log-likelihood by more than the log of the number of readings (Schwarz 1978). A gross error (a
+  typo, a unit confusion) gets a size of its own and hardly moves its person's level; it is not cut at a hand-set range.
+- u is the log of the level's variance over the noise's geometric mean variance, log t - sum_k p_k log n_k (n_k below). Only people with
+  several readings tell the level from the noise, and where few or none have them, u stays open. Its prior is the standard logistic, under
+  which every share e^u / (1 + e^u) of the two is as likely as another, and the targets are averaged over its posterior (``_averaged``), for
+  every trait alike: with many repeated readings that is the fit at its maximum, with none the prior speaks.
 
-The ordinary noise is n = r + e^a, and r is the readings' rounding. Recorded values are rounded to a resolution delta (the smallest
+A noise variance is s_k = n_k + LEAST_NOISE t with n_k = r + e^(a_k), and r is the readings' rounding. Recorded values are rounded to a resolution delta (the smallest
 gap between distinct recorded values), on the transformed scale to a width w = (y / m)^(lambda - 1) |c| delta, c the
 reading's derivative in its recorded value (1 for a reading that is one; an eGFR is computed from recorded creatinine).
 A rounded reading's likelihood is a probability, so together their densities are at most prod 1 / w. So r is the mean of w^2 over 2 pi:
@@ -26,13 +27,14 @@ too, but where many readings sit at the lowest recordable value they are the equ
 price is that one reading of a great width, such as a mistyped one at a negative lambda, raises everyone's floor.)
 
 What the fit costs is known before it begins (``level_posterior``):
-- Given which of a person's J readings are gross, the level is normal, of variance at least v = 1 / (1 / t + J / s). There are 2^J ways, so
-  the level's density is a sum of that many normal ones, none narrower than v. A trapezoid sum with steps of c sqrt(v) errs in each of
-  them by at most 2 exp(-2 pi^2 / c^2) of it (Poisson's summation formula), so by no more in all, whatever the readings are.
+- Given which size each of a person's J errors has, the level is normal, of variance at least v = 1 / (1 / t + J / s), s the smallest size.
+  With K sizes there are K^J ways, so the level's density is a sum of that many normal ones, none narrower than v. A trapezoid sum with
+  steps of c sqrt(v) errs in each of them by at most 2 exp(-2 pi^2 / c^2) of it (Poisson's summation formula), so by no more in all,
+  whatever the readings are.
 - The levels go out to where a normal one has float64's rounding as its probability. With s at least LEAST_NOISE t there are at most
   2 REACH sqrt(1 + J / LEAST_NOISE) / c steps for a person, and for a common trait about seventy.
 
-Everything is climbed together, gamma, lambda, u and the noise, on this likelihood and its gradient (Fisher's identity: the expected
+Everything is climbed together, gamma, lambda, u, the sizes and their shares, on this likelihood and its gradient (Fisher's identity: the expected
 derivative of a person's log density under their level's posterior), by L-BFGS (``_Model.climb``).
 """
 
@@ -62,7 +64,7 @@ SHARE_TOLERANCE = FIT_TOLERANCE
 """The share's average ends on a side where the next weight is below this part of all. Left out, a tail of weight w moves an average
 by at most sqrt(w) of its posterior standard deviation (Cauchy and Schwarz), here an eighth of one."""
 LEAST_NOISE = 1e-3
-"""The ordinary noise's variance is at least this share of the level's, 1e-3. With less, one reading settles over .999 of its person's level
+"""A noise's variance is at least this share of the level's, 1e-3. With less, one reading settles over .999 of its person's level
 already. What the target can lose by it, a thousandth of its variance, is no more than the standard error of an r2 among a million people."""
 _EPSILON = float(np.finfo(np.float64).eps)
 _HALF_PRECISION = _EPSILON**0.5
@@ -146,7 +148,6 @@ class OccasionModelFit:
     exponent: float
     fixed_effects: F64Array
     level_variance: float
-    # The ordinary noise's and the gross errors', s and S, and their shares of the readings, 1 - p and p.
     noise_variances: F64Array
     noise_shares: F64Array
     level_mean: F64Array
@@ -163,14 +164,14 @@ class OccasionModelFit:
 
 
 class LevelPosterior(NamedTuple):
-    """Every person's log-likelihood and their level's first two moments, and for every reading under that posterior: the probability that it
-    is gross, the expected derivative of its log density in itself with its sign turned, E[e / s_e], and its error's square where its noise is
-    the ordinary and where it is the wide one."""
+    """Every person's log-likelihood and their level's first two moments, and for every reading under that posterior: each size's probability
+    [sizes, readings], the expected derivative of its log density in itself with its sign turned, E[e / s_e], and its error's square where it
+    is of each size [sizes, readings]."""
 
     log_likelihood: F64Array
     level_mean: F64Array
     level_second_moment: F64Array
-    gross: F64Array
+    shares: F64Array
     pull: F64Array
     squares: F64Array
 
@@ -182,25 +183,27 @@ def _level_step(person_count: int) -> float:
 
 @compiled(parallel=True, error_model="numpy")
 def _posterior_kernel(
-    residuals, first, level_variance, step, reach, rounding, log_heights, rates, log_likelihood, level_mean, level_square, gross, pull, squares,
+    residuals, first, level_variance, step, reach, rounding, log_heights, rates, log_likelihood, level_mean, level_square, shares, pull, squares,
 ):
-    certain = -np.log(rounding)  # log(1 + e^x) is x to rounding above it, and 0 below its negative
+    sizes, certain = rates.shape[0], -np.log(rounding)
     for person in numba.prange(first.shape[0] - 1):
         begin, end = first[person], first[person + 1]
-        spacing = step / np.sqrt(1.0 / level_variance + 2.0 * rates[0] * (end - begin))
+        spacing = step / np.sqrt(1.0 / level_variance + 2.0 * rates.max() * (end - begin))
         side = int(np.ceil(reach * np.sqrt(level_variance) / spacing))
-        weights = np.empty(2 * side + 1)
+        weights, terms = np.empty(2 * side + 1), np.empty(sizes)
         for node in range(weights.size):
             weights[node] = -0.5 * (spacing * (node - side)) ** 2 / level_variance
         for reading in range(begin, end):
             for node in range(weights.size):
                 square = (residuals[reading] - spacing * (node - side)) ** 2
-                ahead = log_heights[1] - log_heights[0] + (rates[0] - rates[1]) * square  # the log of gross over ordinary
-                weights[node] += log_heights[0] - rates[0] * square
-                if ahead > certain:
-                    weights[node] += ahead
-                elif ahead > -certain:
-                    weights[node] += np.log1p(np.exp(ahead))
+                top, density = -np.inf, 0.0
+                for size in range(sizes):
+                    terms[size] = log_heights[size] - rates[size] * square
+                    top = max(top, terms[size])
+                for size in range(sizes):
+                    if terms[size] > top - certain:  # less adds nothing to 1
+                        density += np.exp(terms[size] - top)
+                weights[node] += top + np.log(density)
         peak = weights.max()
         total = mean = second = 0.0
         for node in range(weights.size):
@@ -213,27 +216,33 @@ def _posterior_kernel(
         log_likelihood[person] = peak + np.log(total * spacing) - 0.5 * np.log(2.0 * np.pi * level_variance)
         level_mean[person], level_square[person] = mean / total, second / total
         for reading in range(begin, end):
-            wide = drawn = near = far = 0.0
+            shares[:, reading], squares[:, reading] = 0.0, 0.0
+            drawn = 0.0
             for node in range(weights.size):
-                weight = weights[node]
-                if weight < rounding * rounding:
+                if weights[node] < rounding * rounding:
                     continue
                 error = residuals[reading] - spacing * (node - side)
-                square = error * error
-                share = 1.0 / (1.0 + np.exp(log_heights[0] - log_heights[1] - (rates[0] - rates[1]) * square))
-                wide += weight * share
-                drawn += weight * error * 2.0 * ((1.0 - share) * rates[0] + share * rates[1])
-                near += weight * (1.0 - share) * square
-                far += weight * share * square
-            gross[reading], pull[reading], squares[0, reading], squares[1, reading] = wide, drawn, near, far
+                square, top, density = error * error, -np.inf, 0.0
+                for size in range(sizes):
+                    terms[size] = log_heights[size] - rates[size] * square
+                    top = max(top, terms[size])
+                for size in range(sizes):
+                    terms[size] = np.exp(terms[size] - top)
+                    density += terms[size]
+                for size in range(sizes):
+                    part = weights[node] * terms[size] / density
+                    shares[size, reading] += part
+                    squares[size, reading] += part * square
+                    drawn += part * error * 2.0 * rates[size]
+            pull[reading] = drawn
 
 
 def level_posterior(residuals: F64Array, first: I64Array, level_variance: float, log_shares: F64Array, variances: F64Array) -> LevelPosterior:
     """Every person's level given their residuals ``residuals[first[i]:first[i + 1]]``, summed over equally spaced levels (module docstring).
-    ``log_shares`` and ``variances`` are the ordinary noise's and the gross errors'."""
+    ``log_shares`` and ``variances`` are the noise sizes'."""
     persons, readings = first.size - 1, residuals.size
     of_people = np.empty(persons), np.empty(persons), np.empty(persons)
-    posterior = LevelPosterior(*of_people, np.empty(readings), np.empty(readings), np.empty((2, readings)))
+    posterior = LevelPosterior(*of_people, np.empty((variances.size, readings)), np.empty(readings), np.empty((variances.size, readings)))
     # A level whose weight is below the rounding of the rounding adds nothing to a reading's sums, however far away the reading is.
     launch(
         _posterior_kernel, residuals, first, level_variance, _level_step(persons), REACH, _EPSILON, log_shares - 0.5 * (_LOG_TWO_PI + np.log(variances)),
@@ -251,12 +260,13 @@ class _Point(NamedTuple):
     level_variance: float
     log_shares: F64Array
     variances: F64Array
+    rounding: float
     posterior: LevelPosterior
 
 
 class _Model:
-    """The likelihood of some people's occasions, and its climb. The parameters are gamma for the columns of ``basis``, lambda, u, a, and the gross
-    errors' log(S / s - 1) and log(p / (1 - p))."""
+    """The likelihood of some people's occasions, and its climb. The parameters are gamma for the columns of ``basis``, lambda, u, the first size's a,
+    and every further size's log(p_k / p_1) and a_k."""
 
     def __init__(self, occasions: Occasions) -> None:
         self.occasions = occasions
@@ -277,53 +287,45 @@ class _Model:
         return np.square(np.exp(log_slopes) * self.resolutions) / (2.0 * np.pi)
 
     def start(self, exponent: float) -> F64Array:
-        """Least squares, moved to the residuals' median, and half of their variance each to the level and the ordinary noise, by their median
-        square, which gross errors barely move. Gross are the readings farther out than one of so many normal ones."""
+        """Least squares, moved to the residuals' median, and half of their variance each to the level and to noise of one size, by their median
+        square, which gross errors barely move."""
         transformed, log_slopes, _bend = box_cox(self.occasions.values, exponent)
         fixed = self.basis.T @ transformed / transformed.size
         residuals = transformed - self.basis @ fixed
         middle = float(np.median(residuals))
-        squares = np.square(residuals - middle)
-        spread = max(float(np.median(squares)) / float(chi2.median(1)), float(np.mean(self._rounding(log_slopes))))
-        edge = spread * float(chi2.isf(1.0 / squares.size, 1))
-        far = squares > edge
-        wide = spread + (float(squares[far].mean()) if far.any() else edge)
-        gross = (1.0 + far.sum()) / (2.0 + far.size)
-        law = exponent, 0.0, np.log(0.5 * spread), np.log(wide / (0.5 * spread) - 1.0), scipy.special.logit(gross)
-        return np.concatenate([fixed + middle * np.mean(self.basis, axis=0), law])
+        spread = max(float(np.median(np.square(residuals - middle))) / float(chi2.median(1)), float(np.mean(self._rounding(log_slopes))))
+        return np.concatenate([fixed + middle * np.mean(self.basis, axis=0), [exponent, 0.0, np.log(0.5 * spread)]])
 
     def fixed_effects(self, parameters: F64Array) -> F64Array:
         """gamma for the design's own columns."""
         return scipy.linalg.solve_triangular(self.triangle, parameters[: self.exponent_place])
 
     def at(self, parameters: F64Array) -> _Point:
-        fixed, (exponent, log_ratio, log_noise, log_excess, gross_logit) = np.split(parameters, [self.exponent_place])
+        """The likelihood at ``parameters``. With n_k and t on the logarithm's scale, log t = u + sum_k p_k log n_k."""
+        fixed, (exponent, log_ratio), noise = np.split(parameters, [self.exponent_place, self.ratio_place + 1])
+        logits, own = np.append(0.0, noise[1::2]), np.exp(noise[::2])
         transformed, log_slopes, bend = box_cox(self.occasions.values, exponent)
-        rounding = self._rounding(log_slopes)
-        ratio, excess = np.exp(log_ratio), np.exp(log_excess)
-        noise = rounding.mean() + np.exp(log_noise)
-        level_variance, raised = float(noise * ratio), 1.0 + LEAST_NOISE * ratio
-        variances = noise * raised * np.array([1.0, 1.0 + excess])
-        log_shares = scipy.special.log_expit(np.array([-gross_logit, gross_logit]))
+        roundings = self._rounding(log_slopes)
+        rounding = float(roundings.mean())
+        log_shares = scipy.special.log_softmax(logits)
+        shares, log_sizes = np.exp(log_shares), np.log(rounding + own)
+        centre = float(shares @ log_sizes)
+        level_variance = float(np.exp(log_ratio + centre))
+        variances = rounding + own + LEAST_NOISE * level_variance
         posterior = level_posterior(transformed - self.basis @ fixed, self.first, level_variance, log_shares, variances)
-        gross = posterior.gross.sum()
-        # The derivatives in t, s and S.
-        by_level = 0.5 * (posterior.level_second_moment.sum() / level_variance - self.first.size + 1) / level_variance
-        by_variance = 0.5 * (posterior.squares.sum(axis=1) / variances - np.array([self.log_ratios.size - gross, gross])) / variances
-        by_ordinary = by_variance[0] + by_variance[1] * (1.0 + excess)
-        by_noise = by_level * ratio + by_ordinary * raised
-        gradient = np.concatenate([
-            self.basis.T @ posterior.pull,
-            [
-                by_noise * 2.0 * np.mean(rounding * self.log_ratios) - posterior.pull @ bend,
-                by_level * level_variance + by_ordinary * noise * LEAST_NOISE * ratio - np.tanh(0.5 * log_ratio),
-                by_noise * np.exp(log_noise),
-                by_variance[1] * variances[0] * excess,
-                gross - self.log_ratios.size * np.exp(log_shares[1]),
-            ],
-        ])
+        readings = posterior.shares.sum(axis=1)
+        # The derivatives in every s_k, in log t and in every n_k.
+        by_variance = 0.5 * (posterior.squares.sum(axis=1) / variances - readings) / variances
+        by_level = 0.5 * (posterior.level_second_moment.sum() / level_variance - self.occasions.person_count) + LEAST_NOISE * level_variance * by_variance.sum()
+        by_size = by_variance + by_level * shares / np.exp(log_sizes)
+        gradient = np.empty(parameters.size)
+        gradient[: self.exponent_place] = self.basis.T @ posterior.pull
+        gradient[self.exponent_place] = by_size.sum() * 2.0 * np.mean(roundings * self.log_ratios) - posterior.pull @ bend
+        gradient[self.ratio_place] = by_level - np.tanh(0.5 * log_ratio)
+        gradient[self.ratio_place + 1 :: 2] = by_size * own
+        gradient[self.ratio_place + 2 :: 2] = (readings - self.log_ratios.size * shares + by_level * shares * (log_sizes - centre))[1:]
         value = float(posterior.log_likelihood.sum()) + _log_share_prior(log_ratio)
-        return _Point(parameters, value, gradient, level_variance, log_shares, variances, posterior)
+        return _Point(parameters, value, gradient, level_variance, log_shares, variances, rounding, posterior)
 
     def climb(self, parameters: F64Array, held: tuple[int, ...] = ()) -> _Point:
         """The maximum above ``parameters``, those of ``held`` where they are. L-BFGS learns the curvature as it goes, so it begins again
@@ -354,7 +356,43 @@ class _Model:
         return reached
 
     def evidence(self, point: _Point) -> float:
-        return point.value - 0.5 * float(np.log(self.log_ratios.size)) * point.parameters.size
+        return point.value - 0.5 * point.parameters.size * float(np.log(self.log_ratios.size))
+
+    def grown(self, point: _Point) -> F64Array:
+        """``point``'s parameters with one more noise size, where its readings' errors gain most by one.
+
+        The errors are taken at their posterior mean squares, counted by half powers of 2, and the size and its share are tried at powers of 2. It is
+        only where the climb begins."""
+        halves, counts = np.unique(np.round(2.0 * np.log2(np.maximum(point.posterior.squares.sum(axis=0), point.rounding))), return_counts=True)
+        squares, readings = np.exp2(0.5 * halves), self.occasions.values.size
+
+        def log_densities(variances: F64Array) -> F64Array:
+            return -0.5 * (_LOG_TWO_PI + np.log(variances) + squares[:, None] / variances)
+
+        present = scipy.special.logsumexp(point.log_shares + log_densities(point.variances), axis=1)
+        variances = point.rounding * np.exp2(np.arange(1.0, max(np.ceil(np.log2(squares[-1] / point.rounding)), 0.0) + 2.0))
+        shares = np.exp2(-np.arange(1.0, np.ceil(np.log2(readings)) + 1.0))
+        excess = log_densities(variances).T - present
+        gains = np.logaddexp(np.log1p(-shares)[:, None, None], np.log(shares)[:, None, None] + excess) @ counts
+        which, size = np.unravel_index(int(np.argmax(gains)), gains.shape)
+        share, variance = float(shares[which]), float(variances[size])
+        moved = np.append(point.parameters, [np.log(share) - np.log1p(-share) - point.log_shares[0], np.log(variance - point.rounding)])
+        # The level's variance stays.
+        present_sizes = np.log(point.variances - LEAST_NOISE * point.level_variance)
+        centre = (1.0 - share) * float(np.exp(point.log_shares) @ present_sizes) + share * float(np.log(variance))
+        moved[self.ratio_place] = np.log(point.level_variance) - centre
+        return moved
+
+    def fit(self, parameters: F64Array) -> _Point:
+        """The maximum above ``parameters``, with as many noise sizes as raise ``evidence``.
+
+        The first one more is added before the climb. Afterwards the exponent may have bent the scale around gross errors, and with it every
+        ordinary reading, where a size for them would have left it as it is."""
+        begun = self.at(parameters)
+        best = self.climb(parameters)
+        while self.evidence(larger := self.climb(self.grown(begun))) > self.evidence(best):
+            begun = best = larger
+        return best
 
 
 def _log_share_prior(log_ratio: float) -> float:
@@ -368,7 +406,8 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
     p(u | z) is the likelihood at each u, the other parameters at their maximum there (``climb`` with u held), times u's prior.
     Where nobody has a second reading the likelihood is flat, and p(u | z) is the prior. Its trapezoid's step is one at which the density has
     fallen by at most a nat, sqrt(2) standard deviations of a normal one, which leaves an error of 2 exp(-pi^2) = 1e-4, and it goes out
-    until a side's last weight is below SHARE_TOLERANCE of the sum."""
+    until a side's last weight is below SHARE_TOLERANCE of the sum. A likelihood can have two maxima: where a climb on the way finds a higher
+    one than ``point``, the average begins again from there."""
     place = model.ratio_place
 
     def held_at(log_ratio: float, near: _Point) -> _Point:
@@ -390,6 +429,9 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
             if np.exp(points[number].value - values.max()) < SHARE_TOLERANCE * np.exp(values - values.max()).sum():
                 break
             number += side
+    highest = max(points.values(), key=lambda known: known.value)
+    if highest.value > point.value + FIT_TOLERANCE:
+        return _averaged(model, model.climb(highest.parameters))
     weights = scipy.special.softmax([known.value for known in points.values()])
     people = model.occasions.person_count
     mean, square, reliability = np.zeros(people), np.zeros(people), np.zeros(people)
@@ -414,6 +456,6 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
 # their number showed in its last digits.
 @threadpool_limits.wrap(limits=1, user_api="blas")
 def fit_occasion_model(occasions: Occasions) -> OccasionModelFit:
-    """The fit at its maximum, averaged over the share."""
+    """The fit with the most evidence (``_Model.fit``), averaged over the share."""
     model = _Model(occasions)
-    return _averaged(model, model.climb(model.start(1.0)))
+    return _averaged(model, model.fit(model.start(1.0)))

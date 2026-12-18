@@ -216,6 +216,12 @@ def _fitted_reliability(run: Run, store: DosageStore) -> F64Array:
     )
 
 
+def _variants(table: VariantTable, reliability: F64Array) -> dict[str, dict[str, int]]:
+    """How many small and how many structural variants the store has, and how many of them the fit reads."""
+    of_svs, kept = structural_records(table), np.isfinite(reliability)
+    return {kind: {"in_the_store": int(own.sum()), "in_the_fit": int((own & kept).sum())} for kind, own in (("small", ~of_svs), ("structural", of_svs))}
+
+
 def _offset_digests(store: DosageStore, reliability: F64Array) -> dict[str, str]:
     """What tells one arm's models from the other's: both have the same names and training problem."""
     return {arm: fit_model.offset_digest(arm_log_reliability(store.variant_table, reliability, arm)) for arm in ARMS}
@@ -227,8 +233,9 @@ def _endings(fitted: Any) -> dict[str, list[Any]]:
     return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
 
 
-def _described(fitted: Any, offsets: Mapping[str, str]) -> dict[str, Any]:
-    """The values of a saved model's record: its models, their verdicts, and the ``offsets`` (``_offset_digests``) it was fitted with."""
+def _described(fitted: Any, offsets: Mapping[str, str], variants: Mapping[str, Any]) -> dict[str, Any]:
+    """The values of a saved model's record: its models, their verdicts, the ``offsets`` (``_offset_digests``) it was fitted with and the run's
+    ``variants`` (``_variants``), which a driver without the store reads here."""
     return {
         "models": list(fitted.model_names),
         "fitted_records": [int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
@@ -236,6 +243,7 @@ def _described(fitted: Any, offsets: Mapping[str, str]) -> dict[str, Any]:
         "refusals": [str(refusal) for refusal in fitted.refusals],
         "acceptance": acceptance(fitted.certificate, fitted.refusals),
         "offset_digests": dict(offsets),
+        "variants": dict(variants),
     }
 
 
@@ -315,7 +323,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
     with final_store(run) as store:
         add_gene_columns(store)  # GRCh38, as every public file that the store is made from
         reliability = _fitted_reliability(run, store)
-        offsets = _offset_digests(store, reliability)
+        offsets, variants = _offset_digests(store, reliability), _variants(store.variant_table, reliability)
         if any(values["offset_digests"] != offsets for by_trait in saved.values() for values in by_trait.values()):
             raise ValueError("the saved models were fitted on another store or with other filters than this run's.")
         _agree_with_the_other_job(run, offsets)
@@ -346,7 +354,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
                 if name in saved[arm]:
                     continue
                 own = model_subset(fitted, tuple(cohort.model_names[model] for model in cohort.trait_models(trait)))
-                values = _described(own, offsets)
+                values = _described(own, offsets, variants)
                 with saved_model(run, arm, name).make(**values) as folder:
                     run.bindings.save_model(folder, own)
                 saved[arm][name] = values
@@ -386,6 +394,7 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
         return None
     remove_own(directory / "work", directory)
     return {
+        "variants": next(values["variants"] for by_trait in saved.values() for values in by_trait.values()),  # one for all, as their offsets are
         "arms": {
             arm: {
                 "models": sum(len(values["models"]) for values in by_trait.values()),
