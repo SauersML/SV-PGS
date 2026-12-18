@@ -10,7 +10,7 @@ from scipy.optimize import minimize_scalar
 from scipy.special import expit
 
 from benchmarks import law_test
-from benchmarks.averages import law_by_size, learn_law, yes_no
+from benchmarks.averages import joint_law, law_by_size, learn_law, yes_no
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 
@@ -98,7 +98,7 @@ def compared(folder, people=1200, sweeps=60_000, way=_one_by_one):
     codes, values, design = _cohort(folder, people)
     gram, count = np.load(folder / "gram.npy"), len(codes)
     law = np.full(count, 0.5), np.full(count, -9.0), 0.7, np.full(count, -12.0)
-    with ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(4) as pool:
         products = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram, 1, pool)
         found = way(products, law, pool) / products.noise(np.zeros(1))
     own = np.exp(np.column_stack([law[3], law[1][:, None] + law[2] * effect_law.SPREAD]) + products.per_deviation()[:, None]) / np.square(products.weight * products.noise(np.zeros(1)))[:, None]
@@ -115,11 +115,42 @@ def test_the_means_are_those_of_a_chain_over_the_people(tmp_path, way):
     np.testing.assert_allclose(found, exact, atol=0.12)
 
 
+def test_where_the_people_decide_the_means_are_right_even_if_the_chain_s_own_likelihood_is_wrong(tmp_path):
+    """With every record's own term 1.6 times too large the chain alone finds much too small effects."""
+    shares = []
+
+    def judged(products, law, pool):
+        wrong = replace(products, bend=(1.6 * products.bend).astype(np.float32))
+        alone.append(learn_law.means_of(wrong, [law], 1500, 5, pool))
+
+        def one(seed):
+            effect, total, rng = np.zeros(len(products.gram)), np.zeros(len(products.gram)), np.random.default_rng(seed)
+            judge, taken = yes_no.Judge(wrong.asked()), np.zeros(2)
+            for turn in range(3300):
+                taken += joint_law.judged(wrong, wrong.priors(law), effect, judge, rng, 10_000_000 * seed + 100 * turn)
+                total += wrong.per_code(effect) * (turn >= 300)
+            shares.append(taken[0] / taken[1])
+            return total / 3000
+
+        right.append(np.mean(list(pool.map(one, range(1, 5))), axis=0))
+        return right[0]
+
+    alone, right = [], []
+    found, exact, halves = compared(tmp_path, way=judged)
+    assert np.abs(halves[0] - halves[1]).max() < 0.1
+    np.testing.assert_allclose(found, exact, atol=0.15)
+    strongest = np.abs(exact).argmax()
+    assert abs(alone[0][strongest]) < 0.85 * abs(right[0][strongest])
+    assert 0.05 < min(shares) and max(shares) < 0.95, shares
+
+
 def test_all_effects_together_change_the_likelihood_as_the_people_say(tmp_path):
     codes, values, design = _cohort(tmp_path, 1200)
     gram, rng = np.load(tmp_path / "gram.npy"), np.random.default_rng(5)
+    # Effects this far apart scatter people's log odds, and the products are averages over that, as in the chains that go by this rise.
+    spread = (0.3 / 127.0) ** 2 * codes.var(axis=1).sum()
     with ThreadPoolExecutor(2) as pool:
-        products = yes_no.YesNo.read(tmp_path, law_test.Trait(tmp_path, "ill"), gram, 1, pool)
+        products = yes_no.YesNo.read(tmp_path, law_test.Trait(tmp_path, "ill"), gram, 1, pool, np.zeros(len(codes)), spread)
     noise = products.noise(np.zeros(1))
 
     def rise(before, after):
@@ -182,7 +213,7 @@ def test_a_likelihood_that_says_nothing_never_asks_for_a_wider_law():
     most = yes_no.flat_from(bend, scores / scale) + yes_no.PAST / 127.0 * scale
     for log_variance in (0.0, 2.0, 5.0, 10.0, 20.0, 30.0, 50.0):
         prior = yes_no.laid(information, scale, 20.0, (np.exp(log_variance) / np.square(scale))[:, None], np.ones((2, 1)), np.zeros(1))
-        slopes, _field, means = yes_no.sampled(np.diag(information).astype(np.float32), scores, scores, 1.0, np.zeros((0, 2), dtype=np.int64), bend, most, *prior, np.zeros(2), 2, 0, 5)
+        slopes, _field, means, _risen = yes_no.sampled(np.diag(information).astype(np.float32), scores, scores, 1.0, np.zeros((0, 2), dtype=np.int64), bend, most, *prior, np.zeros(2), 2, 0, 5)
         flat, one_sided = slopes[:, 3].mean(axis=0)
         assert abs(flat) < 1e-4
         assert one_sided < 1e-4
@@ -305,7 +336,7 @@ def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_t
     products[:2], small[1] = 3.0 * np.sqrt(1000.0), -24.0
     prior = yes_no.laid(np.full(count, 1000.0), np.full(count, np.sqrt(1000.0)), 20.0, *yes_no.parts_of(np.full(count, 0.1), np.full(count, np.log(0.009)), 0.5, small))
     bend = np.ones((count, 2 * yes_no.HALF + 1), dtype=np.float32)
-    slopes, _field, _means = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, np.full(count, np.inf), *prior, np.zeros(count), 41_000, 1_000, 5)
+    slopes, _field, _means, _risen = yes_no.sampled(gram, products, products, 1.0, np.array([[0, 1]]), bend, np.full(count, np.inf), *prior, np.zeros(count), 41_000, 1_000, 5)
     acting = 0.1 + slopes[:, 0, :2].mean(axis=0)
     assert acting.min() > 0.2
     assert abs(acting[0] - acting[1]) < 0.05
@@ -338,7 +369,7 @@ def test_strong_and_very_rare_records_keep_their_likelihood_under_a_wide_law():
     information, bend = _own_table(share, 100_000.0, carriers)
     count, scores, scale = carriers.size, 127.0 * (cases - share * carriers), yes_no.units(information)
     prior = yes_no.laid(information, scale, 60.0, np.square(wide / 127.0)[:, None], np.ones((count, 1)), np.zeros(1))
-    _slopes, _field, means = yes_no.sampled(np.diag(information).astype(np.float32), scores, scores, 1.0, np.zeros((0, 2), dtype=np.int64), bend, np.full(count, np.inf), *prior, np.zeros(count), 20, 0, 5)
+    _slopes, _field, means, _risen = yes_no.sampled(np.diag(information).astype(np.float32), scores, scores, 1.0, np.zeros((0, 2), dtype=np.int64), bend, np.full(count, np.inf), *prior, np.zeros(count), 20, 0, 5)
     for record in range(count):
         odds = np.linspace(-35.0, 35.0, 100_001) * wide[record]
         height = odds * scores[record] / 127.0 - _own_term(share[record], 100_000.0, carriers[record], odds) - 0.5 * np.square(odds / wide[record])
@@ -358,7 +389,7 @@ def test_means_and_slopes_are_right_for_small_effects_and_for_a_law_much_wider_t
     for place, little in ((-13.0, 1e-9), (-5.0, 1e-5), (1.0, 1e-3)):
         middle, small = place - np.log(omega), np.log(little) - np.log(omega)
         prior = yes_no.laid(omega, yes_no.units(information) / noise, 20.0, *yes_no.parts_of(chance, middle, width, small))
-        slopes, _field, means = yes_no.sampled(gram, scores, scores, noise, np.zeros((0, 2), dtype=np.int64), bend, np.full(count, np.inf), *prior, np.zeros(count), 20, 0, 5)
+        slopes, _field, means, _risen = yes_no.sampled(gram, scores, scores, noise, np.zeros((0, 2), dtype=np.int64), bend, np.full(count, np.inf), *prior, np.zeros(count), 20, 0, 5)
         even = np.arange(-9.0, 9.0001, 0.01)
         for record in range(count):
             shares, total, centre, turned = np.concatenate([[0.7], 0.3 * effect_law.SHARES]), 0.0, 0.0, np.zeros(2)

@@ -7,7 +7,8 @@ import numpy as np
 from scipy.stats import ks_2samp
 
 from benchmarks.averages import joint_law
-from sv_pgs.effect_law import MATTERS, PRIOR_SPREAD, SHARES, SPREAD, WIDTHS
+from sv_pgs.effect_law import MATTERS, PRIOR_SPREAD, SHARES, SPREAD, WIDTHS, nodes_of
+from sv_pgs.prior_average import law_heritability
 from tests.test_averages import products_of
 
 
@@ -41,6 +42,28 @@ def test_where_the_data_say_nothing_the_law_goes_where_its_prior_does():
     assert (np.abs(middles - expected) < 4.5 * error + 1e-3).all(), (middles, expected, error)
     np.testing.assert_allclose(found[:, :, :4].std(axis=(0, 1)), PRIOR_SPREAD, rtol=0.15)
     assert (error[:4] < 0.15 * PRIOR_SPREAD).all(), error
+
+
+def test_under_the_prior_of_the_share_the_size_of_all_effects_goes_where_it_says_whatever_else_the_law_is():
+    rng, count = np.random.default_rng(4), 300
+    products, columns, steps = products_of(np.zeros(count), 20_000, rng), rng.standard_normal((count, 2)), np.arange(-60.0, 60.0, 0.5)
+    before, masses = joint_law.of_share(products, columns, np.zeros(count), middle=-2.0, width=1.5), []
+    for odds, width, column in ((-6.0, 0.0, 0.0), (-2.0, 1.0, 0.7), (3.0, -0.5, -1.0)):
+        numbers = np.array([odds, 0.0, width, 0.0, column, 0.0, 0.0, column])
+        numbers[3] = np.log(0.05) + 0.5 * np.exp(2.0 * width) - np.logaddexp(0.0, -odds)
+        others = -0.5 * np.square((numbers[[0, 2]] - before.centre[[0, 2]]) / PRIOR_SPREAD[[0, 2]]).sum()
+        log, share = np.empty(steps.size), np.empty(steps.size)
+        for at, step in enumerate(steps):
+            moved = numbers + step * np.array([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
+            log[at] = before.of(moved) - others
+            with np.errstate(all="ignore"):
+                share[at] = law_heritability(nodes_of(moved, columns, np.zeros(count)), np.ones(count, dtype=bool))(-np.log(products.noise(np.zeros(1))))
+        weight = np.exp(log)
+        masses.append(weight.sum() * 0.5 / (1.5 * np.sqrt(2.0 * np.pi)))
+        known = weight > 0.0
+        middle = weight[known] @ share[known] / weight.sum()
+        assert abs(middle + 2.0) < 0.02 and abs(np.sqrt(weight[known] @ np.square(share[known] - middle) / weight.sum()) - 1.5) < 0.02
+    np.testing.assert_allclose(masses, 1.0, atol=0.01)
 
 
 def test_effects_taken_along_at_their_ranks_have_the_other_law_and_come_back():

@@ -1,6 +1,6 @@
 """A trait's effects and the numbers of their law drawn in turn in one chain, so that the effects' means are over all laws that the data allow, each as often as they allow it.
 
-    python -m benchmarks.averages.joint_law COHORT OUT TRAIT... [--rounds 300] [--chains 16] [--acting 0.0013] [--limit] [--one LAWS]
+    python -m benchmarks.averages.joint_law COHORT OUT TRAIT... [--rounds 300] [--chains 16] [--acting 0.0013] [--share [MIDDLE WIDTH]] [--one LAWS]
 
 ``learn_law`` finds one law, and takes how far others are allowed from a quadratic of the log evidence. In a small study that is no quadratic: more variance than the data have is soon ruled out, and less
 of it hardly ever. Here nothing is taken from it. The law and its prior are ``sv_pgs.effect_law``'s, the draws of the effects ``learn_law.sampled``'s, and the target is the exact posterior of both
@@ -15,14 +15,15 @@ A round draws all effects a few times with the law held, and then the law with t
 - and a few changes of the law that take every effect along at its own rank (``LawChain.carry``). With the effects held a law moves by no more than its own error given all of them,
   which with little signal is far less than what the data allow: chains then stay near their starts.
 
-A yes/no trait's likelihood is written about given effects (``yes_no``). All chains of a trait have the same ones, twice renewed: the means so far of the chains from ``few``. About effects that tell cases
-from controls nobody's answer is open any more, and then the likelihood is flat whatever the law, so a chain that wrote its own from ``wide`` would never come back. An effect that stands at the limit up
-to which it counts has a place further out, drawn from the law, before the law looks at it.
+A yes/no trait's likelihood is written about given effects (``yes_no``), the means so far of the chains from ``few``, renewed ``RENEWED`` times before anything counts. It is right to a nat or two near these
+effects, but where many effects together give people log odds of 5 and more it is wrong by thousands of nats, and no prior holds a chain back from a place that promises so much. So there it only proposes:
+after every sweep, and after every step of the law that takes the effects along, the people's own likelihood decides whether the chain goes there (``yes_no.Judge``). What is drawn from is then the exact
+posterior, however far from the given effects, and the price is one pass over the genotypes for each question.
 
-The first third of the rounds counts for nothing. Every second chain starts from ``wide``, the others from ``few``, and the r2 of each half stands beside that of both.
+The first third of the rounds counts for nothing. Every second chain starts from ``many``, the others from ``few``, and the r2 of each half stands beside that of both.
 
-What is known of the law before the data is a ``Prior``: a normal density for each number, and any further log densities of all of them. ``--limit`` adds one that rules out laws which expect more variance
-than a trait can have.
+What is known of the law before the data is a ``Prior``: a normal density for each number, and any further log densities of all of them. ``--share`` has the package's prior of the share of the variance that
+the law expects its effects to make (``of_share``) in place of one for the size of the acting effects: with as few people as records the data hardly tell a wide law from a much wider one.
 
 ``inside``: the share of the people outside the fit whose genetic value lies in the 95 % interval of their score, from whole states of the chains. ``--one`` holds each trait's law at the one that
 ``learn_law`` left in the folder LAWS from ``few``: what one law gives with the same draws of the effects."""
@@ -45,16 +46,19 @@ from scipy.stats import t as student
 
 from benchmarks.averages.learn_law import Products, columns_of, each, spread_of, swept
 from benchmarks.averages.same_people import noiseless
+from benchmarks.averages.yes_no import Judge, YesNo
 from benchmarks.judge import score_beyond
 from benchmarks.law_test import Trait, commit
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.compiled import compiled
-from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, nodes_of, second_moment
+from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, nodes_of
 from sv_pgs.prior_average import HERITABILITY_MEDIAN_ODDS, law_heritability
 
 SWEEPS = 5
 STEPS = (1.2, 0.4)
 """The scatter of a step of all numbers, over what the effects and the prior leave them: about the best where that is all there is to know, and a small one for where it isn't."""
+RENEWED = (0.1, 0.2, 0.4, 0.7, 1.0)
+"""When a yes/no trait's likelihood is written about new effects, as parts of the rounds that don't count: often at first, while the chains are on their way."""
 STATES = 8
 """How many whole states each chain leaves for the intervals, evenly over the rounds that count."""
 FADES = 0.95
@@ -182,33 +186,29 @@ class Prior:
         return float(-0.5 * np.square((numbers[:4] - self.centre[:4]) / self.spread).sum()) + sum(other(numbers) for other in self.others)
 
 
-def limit(columns: np.ndarray, base: np.ndarray, unexplained: float) -> Callable[[np.ndarray], float]:
-    """No law expects much more variance than a trait can have: the upper half of the package's prior of the heritability (``prior_average.heritability_prior``) for the one that a law expects, and even
-    below its median, for a trait may well have none. ``unexplained``: the variance that nothing explains, in the unit of the law's variances."""
-    own, middle = np.ones(len(base), dtype=bool), np.log(HERITABILITY_MEDIAN_ODDS)
-
-    def log_density(numbers: np.ndarray) -> float:
-        with np.errstate(all="ignore"):  # a law whose variances are too large to be numbers has no chance
-            law = nodes_of(numbers, columns, base)
-            # The mean of W / (W + s) is never above that at the mean of W, so mostly nothing more has to be known.
-            if second_moment(law).sum() <= HERITABILITY_MEDIAN_ODDS * unexplained:
-                return 0.0
-            try:
-                odds = law_heritability(law, own)(-np.log(unexplained))
-            except (FloatingPointError, ValueError, OverflowError, MemoryError):
-                return -np.inf
-        return -0.5 * (0.5 * max(odds - middle, 0.0)) ** 2 if np.isfinite(odds) else -np.inf
-
-    return log_density
-
-
-def limited(products: Products, columns: np.ndarray | OwnColumns, base: np.ndarray, acting: float = ACTING) -> Prior:
-    """``effect_law``'s prior with the ``limit`` for the trait of these ``products``."""
+def of_share(products: Products, columns: np.ndarray | OwnColumns, base: np.ndarray, acting: float = ACTING, middle: float = float(np.log(HERITABILITY_MEDIAN_ODDS)), width: float = 2.0) -> Prior:
+    """The prior of the share h of the variance that a law expects its effects to make, beyond the covariates: log h / (1 - h) is normal, by default as ``prior_average.heritability_prior`` has it. It is the
+    density of the size that all effects have in common, whatever the law's other numbers are, and stands in place of the one for the acting records' variance. The other records' variance has its middle at a
+    twentieth of what the acting ones add to a record. So nothing here is taken from the trait."""
     there, whole = np.diag(products.gram) > 0.0, products.noise(np.zeros(1))
     # A yes/no trait's effects are counted on 0 and 1: those on the log odds times the mean weight, which is its noise.
     unexplained = whole if type(products) is Products else LOGISTIC_VARIANCE * whole**2
     centre = Update("few", products.level(), columns.shape[1], len(products.stretches), 1, 11, acting).centre
-    return Prior(centre, others=(limit(columns[there], base[there], unexplained),))
+    own, mine, its_base = np.ones(int(there.sum()), dtype=bool), columns[there], base[there]
+
+    def log_density(numbers: np.ndarray) -> float:
+        with np.errstate(all="ignore"):  # a law whose variances are too large to be numbers has no chance
+            try:
+                odds, slope = law_heritability(nodes_of(numbers, mine, its_base), own).with_slope(-float(np.log(unexplained)))
+            except (FloatingPointError, ValueError, OverflowError, MemoryError):
+                return -np.inf
+            small = numbers[3] - (numbers[1] + 0.5 * np.exp(2.0 * numbers[2]) - np.logaddexp(0.0, -numbers[0]))
+            found = slope - 0.5 * ((odds - middle) / width) ** 2 - 0.5 * ((small - np.log(0.05)) / PRIOR_SPREAD[3]) ** 2
+            # The steps go by a normal density for every number, so those of these two are taken back here.
+            found += 0.5 * np.square((numbers[[1, 3]] - centre[[1, 3]]) / PRIOR_SPREAD[[1, 3]]).sum()
+        return float(found) if np.isfinite(found) else -np.inf
+
+    return Prior(centre, others=(log_density,))
 
 
 class LawChain:
@@ -324,10 +324,10 @@ class LawChain:
             found[at] = np.copysign(np.maximum(place, least[at]), effect[at])
         return found
 
-    def carry(self, effect: np.ndarray, rise: Callable[[np.ndarray, np.ndarray], float]) -> np.ndarray:
+    def carry(self, effect: np.ndarray, rise: Callable[[np.ndarray, np.ndarray], float], allowed: Callable[[np.ndarray, np.ndarray, float], bool] | None = None) -> np.ndarray:
         """Changes the law and takes every effect, per standard deviation, along at its own rank. The ranks have the same distribution under every law, so what decides is the likelihood, whose log goes
         up by ``rise`` from some effects to others, and the prior of the numbers. The share that acts moves with what all acting records are expected to have, and so does the width; a column comes from its own prior,
-        width and both numbers, where only the likelihood is left to decide."""
+        width and both numbers, where only the likelihood is left to decide. ``allowed``, of the effects before and after and that rise, has the last word where the rise is only nearly right."""
         rng, laid = self.rng, self.laid(self.numbers)
         for what in rng.integers(5, size=CARRIES):  # a number of ``TRAIT``, or a column
             there, widths, step = self.numbers.copy(), self.width.copy(), rng.choice(CARRIED) * rng.standard_normal()
@@ -348,7 +348,10 @@ class LawChain:
                 gain = self.prior(there, widths) - self.prior(self.numbers, self.width)
             to, moved = self.laid(there), np.empty(effect.size)
             self.carries += 1
-            if carried(effect, *laid, *to, moved) and np.log(rng.random()) < rise(effect, moved) + gain:
+            if not carried(effect, *laid, *to, moved):
+                continue
+            higher = rise(effect, moved)
+            if np.log(rng.random()) < higher + gain and (allowed is None or allowed(effect, moved, higher)):
                 self.numbers, self.width, effect, laid, self.carried = there, widths, moved, to, self.carried + 1
         return effect
 
@@ -371,36 +374,62 @@ class AllAtOnce:
         whole[self.varies] = np.clip(own, -self.least, self.least) * self.unit
         return own, whole, self.products.gram @ whole.astype(np.float32)
 
+    def step(self, before: np.ndarray, after: np.ndarray) -> np.ndarray:
+        """From some effects to others, per code; a yes/no trait's on the log odds."""
+        return self.products.per_code(self.of(after)[1] - self.of(before)[1]) / self.noise
+
     def rise(self, before: np.ndarray, after: np.ndarray) -> float:
         self.kept = [self.of(before), self.of(after)]
         (_before, here, image), (_after, there, its_image) = self.kept
         return self.products.rise(self.noise, here, there, image, its_image)
 
 
-def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, seed: int, acting: float = ACTING, one: np.ndarray | None = None, before: Prior | None = None) -> Generator[tuple[np.ndarray, float], Products, dict]:
+def judged(products: YesNo, priors: Callable[[int], tuple], effect: np.ndarray, judge: Judge, rng: np.random.Generator, seed: int) -> tuple[int, int]:
+    """``SWEEPS`` sweeps of every stretch, forwards or backwards, each made only if the ``judge`` allows it: how many were, and of how many. Moves ``effect``."""
+    noise, taken, tried = products.noise(np.zeros(1)), 0, 0
+    for at, rows in enumerate(products.stretches):
+        here, prior = slice(rows[0], rows[-1] + 1), priors(at)
+        gram = np.ascontiguousarray(products.gram[here, here])
+        pull = (products.scores[here] - products.gram[here] @ effect.astype(np.float32) + gram @ effect[here].astype(np.float32)) / noise
+        for turn in range(SWEEPS):
+            moved = effect[here].copy()
+            _slopes, _field, means, believed = products.proposed(at, gram, pull, noise, prior, moved, 1, 0, seed + SWEEPS * at + turn, 1 if rng.random() < 0.5 else -1)
+            if not np.isfinite(moved + means).all():
+                raise ValueError(f"the effects aren't numbers in {np.count_nonzero(~np.isfinite(moved + means))} records, the first of them {(rows[0] + np.flatnonzero(~np.isfinite(moved + means))[:10]).tolist()}")
+            tried += 1
+            if judge.allows((moved - effect[here]) / (products.weight[here] * noise), int(rows[0]), believed, rng):
+                effect[here], taken = moved, taken + 1
+    return taken, tried
+
+
+def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, seed: int, acting: float = ACTING, one: np.ndarray | None = None, before: Prior | None = None, judge: Judge | None = None) -> Generator[tuple[np.ndarray, float], Products, dict]:
     """The effects' means per code over the last two thirds of the rounds, ``STATES`` of their draws, and the laws there: ``draws`` [rounds, numbers] and ``matters`` [columns]. With the numbers of ``one``
-    law that one is held. ``before``: in place of the learner's prior with its middle at the share ``acting``. For a yes/no trait it gives its means so far twice on the way, with the mean
-    sum of squares of what its effects gave people, and wants the products about the effects that all chains go on with."""
-    count, measured = len(products.gram), type(products) is Products
+    law that one is held. ``before``: in place of the learner's prior with its middle at the share ``acting``. For a yes/no trait, which has a ``judge``, it gives its means so far on the way (``RENEWED``), with the mean
+    sum of squares of what its effects gave people, and wants the products about the effects that all chains go on with. ``heights``: the people's log likelihood at the end of each round."""
+    count = len(products.gram)
     update = Update(name, products.level(), columns.shape[1], len(products.stretches), 1, seed, acting)
     varies = np.flatnonzero(np.diag(products.gram) > 0.0)
     law = LawChain(update.numbers if one is None else one, Prior(update.centre) if before is None else before, np.ascontiguousarray(columns[varies]), np.ascontiguousarray(base[varies]), np.random.default_rng(seed))
     effect, explained, borders, burn = np.zeros(count), np.zeros(len(products.stretches)), [rows[0] for rows in products.stretches], rounds // 3
     total, early, squares, draws, matters, states = np.zeros(count), np.zeros(count), [], [], np.zeros(columns.shape[1]), []
-    chosen = set(np.linspace(rounds - 1, burn, STATES).astype(int).tolist())
+    chosen, renewed = set(np.linspace(rounds - 1, burn, STATES).astype(int).tolist()), set() if judge is None else {round(part * burn) for part in RENEWED}
+    moves, heights = np.zeros(2), []
     for turn in range(rounds):
-        if turn in (burn // 5, burn) and not measured:
+        if turn in renewed:
+            assert judge is not None
             effect = products.per_code(effect)
             products = yield early / max(len(squares), 1), float(np.mean(squares or [0.0]))
-            effect, early, squares = products.of_code(effect), np.zeros(count), []
+            effect, early, squares = np.clip(products.of_code(effect), -products.farthest(), products.farthest()), np.zeros(count), []
+            judge.stand(products.per_code(effect) / products.noise(explained))
         try:
-            _slopes, means = swept(products, products.priors(each(law.numbers, columns, base)), effect, explained, 0, SWEEPS, seed + 1000 * turn, Alone())
+            if judge is None:
+                _slopes, means = swept(products, products.priors(each(law.numbers, columns, base)), effect, explained, 0, SWEEPS, seed + 1000 * turn, Alone())
+            else:
+                moves += judged(products, products.priors(each(law.numbers, columns, base)), effect, judge, law.rng, seed + 1000 * turn)
         except ValueError as error:
             raise ValueError(f"round {turn} from {name}, under the law {np.round(law.numbers, 2).tolist()}, the largest effect {np.abs(effect).max():.3g}: {error}") from error
         noise = products.noise(explained)
-        if turn < burn:
-            squares.append(float(products.apart(effect, explained).sum()))
-        if measured:
+        if judge is None:
             shared = products.gram @ effect.astype(np.float32)
             noise = products.noise(np.array([effect @ (2.0 * products.scores - shared)]))
             factor = law.size(float(effect @ products.scores) / noise, float(effect @ shared) / noise) if one is None else 1.0
@@ -413,9 +442,16 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
             if turn < burn:
                 law.look(square)
             law.move(square)
-            _own, effect, image = likelihood.of(law.carry(own, likelihood.rise))
-            if measured:
+            allowed = None if judge is None else lambda before, after, higher: judge.allows(likelihood.step(before, after), 0, higher, law.rng)
+            _own, effect, image = likelihood.of(law.carry(own, likelihood.rise, allowed))
+            if judge is None:
                 explained = np.add.reduceat(effect * (2.0 * products.scores - image), borders)
+        if judge is not None:
+            # The mean of an effect given all others is one under its own likelihood, which is only nearly the people's.
+            means = effect
+            heights.append(judge.height)
+            if turn < burn:
+                squares.append(float(products.apart(effect, explained).sum()))
         if turn in chosen:
             states.append(products.per_code(effect).astype(np.float32))
         if turn >= burn:
@@ -425,7 +461,8 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
         else:
             early += products.per_code(means)
     kept = rounds - burn
-    return {"mean": total / kept, "states": np.array(states), "draws": np.array(draws), "matters": matters / kept, "taken": law.taken / max(law.tried, 1), "carried": law.carried / max(law.carries, 1), "noise": products.noise(explained)}
+    return {"mean": total / kept, "states": np.array(states), "draws": np.array(draws), "matters": matters / kept, "taken": law.taken / max(law.tried, 1), "carried": law.carried / max(law.carries, 1), "noise": products.noise(explained),
+            "allowed": float(moves[0] / max(moves[1], 1.0)), "heights": np.array(heights)}
 
 
 def onwards(own: Generator[tuple[np.ndarray, float], Products, dict], about: Products | None = None) -> tuple[np.ndarray, float] | dict:
@@ -453,14 +490,16 @@ def together(found: Iterable[dict]) -> dict:
     found = list(found)
     draws = np.stack([own["draws"] for own in found])
     return {"means": np.stack([own["mean"] for own in found]), "states": np.concatenate([own["states"] for own in found]), "apart": apart(draws), "draws": draws.reshape(-1, draws.shape[2]), "matters": np.mean([own["matters"] for own in found], axis=0),
-            "taken": float(np.mean([own["taken"] for own in found])), "carried": float(np.mean([own["carried"] for own in found])), "noise": float(np.mean([own["noise"] for own in found]))}
+            "taken": float(np.mean([own["taken"] for own in found])), "carried": float(np.mean([own["carried"] for own in found])), "noise": float(np.mean([own["noise"] for own in found])), "allowed": np.array([own["allowed"] for own in found]), "heights": np.stack([own["heights"] for own in found])}
 
 
 def joint(products: Products, columns: np.ndarray | OwnColumns, base: np.ndarray, rounds: int, chains: int, pool: ThreadPoolExecutor, acting: float = ACTING, seed: int = 11, one: np.ndarray | None = None, before: Prior | None = None) -> dict:
     """``odds``: the standard deviation of the log odds that each chain's means gave people beyond the covariates, each time a yes/no trait's likelihood was written anew [times, chains];
-    ``scattered``: how far the draws of the chains it is written about lie from their mean, and the part between these chains [times, 2]."""
+    ``scattered``: how far the draws of the chains it is written about lie from their mean, and the part between these chains [times, 2]. ``allowed``: the share of each chain's sweeps that the people
+    allowed; ``heights`` [chains, rounds]: their log likelihood."""
     whole, odds, scattered = np.ascontiguousarray(columns[:]), [], []
-    every = [chain(products, whole, base, ("few", "wide")[at % 2], rounds, seed + 1_000_000 * (at + 1), acting, one, before) for at in range(chains)]
+    people = products.asked() if isinstance(products, YesNo) else None
+    every = [chain(products, whole, base, ("few", "many")[at % 2], rounds, seed + 1_000_000 * (at + 1), acting, one, before, None if people is None else Judge(people)) for at in range(chains)]
     found = list(pool.map(onwards, every))
     while not isinstance(found[0], dict):
         means, squares = (np.array(each_one) for each_one in zip(*found, strict=True))
@@ -474,8 +513,6 @@ def joint(products: Products, columns: np.ndarray | OwnColumns, base: np.ndarray
 
 
 def main() -> None:
-    from benchmarks.averages.yes_no import YesNo
-
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)
     parser.add_argument("out", type=Path)
@@ -483,7 +520,7 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=300)
     parser.add_argument("--chains", type=int, default=16)
     parser.add_argument("--acting", type=float, default=ACTING, help="the prior's middle for the share of records that act")
-    parser.add_argument("--limit", action="store_true", help="no law expects more variance than a trait can have")
+    parser.add_argument("--share", type=float, nargs="*", help="a prior on the share h of the variance that a law expects: the middle and the width of log h / (1 - h), or nothing for the package's")
     parser.add_argument("--one", type=Path, help="a folder of learned laws, TRAIT.few.npz, each held")
     given = parser.parse_args()
     given.out.mkdir(parents=True, exist_ok=True)
@@ -496,7 +533,7 @@ def main() -> None:
             began, trait = time.perf_counter(), Trait(given.cohort, name)
             people = int(trait.training.sum())
             products = Products.of(gram, scores[name], trait.variance * people, people, 1) if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, pool)
-            before = limited(products, columns, base, given.acting) if given.limit else None
+            before = None if given.share is None else of_share(products, columns, base, given.acting, *given.share)
             found = joint(products, columns, base, given.rounds, given.chains, pool, given.acting, before=before, one=np.load(given.one / f"{name}.few.npz")["numbers"] if given.one else None)
             each_one = np.stack([score_beyond(trait.covariates, one) for one in found["means"].astype(np.float32) @ held])
             drawn = np.stack([score_beyond(trait.covariates, one) for one in found["states"] @ held])
@@ -507,12 +544,13 @@ def main() -> None:
             np.savez(given.out / f"{name}.npz", mean=found["means"].mean(axis=0), means=found["means"].astype(np.float32), draws=found["draws"], matters=found["matters"], names=np.array(design.names), commit=commit())
             print("ONE" if given.one else "JOINT", name, json.dumps({
                 "commit": commit(), "rounds": given.rounds, "chains": given.chains, "r2": round(trait.judged(found["means"].mean(axis=0).astype(np.float32) @ held)[0], 5),
-                "from few, from wide": [round(trait.judged(found["means"][first::2].mean(axis=0).astype(np.float32) @ held)[0], 5) for first in range(2)],
+                "from few, from many": [round(trait.judged(found["means"][first::2].mean(axis=0).astype(np.float32) @ held)[0], 5) for first in range(2)],
                 "endless": round(noiseless(each_one, trait.truth), 5) if trait.truth.any() else None, "inside": round(inside(drawn, trait.truth), 4), "varies": round(float(each_one.mean(axis=0).var()) / trait.variance, 6),
                 "acting": [float(f"{value * len(gram):.3g}") for value in (shares.mean(), *np.quantile(shares, [0.025, 0.975]))], **numbers, **of_columns,
                 "apart": np.round(found["apart"], 2).tolist(), "taken": round(found["taken"], 2), "carried": round(found["carried"], 2), "noise": round(found["noise"], 5),
                 "spread of the means' log odds, by chain": np.round(found["odds"], 2).tolist(),
-                "variance of the log odds about the shared mean, and between its chains": np.round(found["scattered"], 4).tolist(), "seconds": round(time.perf_counter() - began, 1),
+                "variance of the log odds about the shared mean, and between its chains": np.round(found["scattered"], 4).tolist(), "sweeps that the people allowed, by chain": np.round(found["allowed"], 2).tolist(),
+                "the people's log likelihood, by chain": np.round(found["heights"][:, given.rounds // 3 :].mean(axis=1), 1).tolist(), "r2 by chain": [round(trait.judged(one @ held)[0], 4) for one in found["means"].astype(np.float32)], "seconds": round(time.perf_counter() - began, 1),
             }), flush=True)
 
 
