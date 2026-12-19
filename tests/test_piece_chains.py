@@ -940,7 +940,7 @@ def _visited(terms: np.ndarray, pull: float, of_lane: np.ndarray, of_node: np.nd
     members, nodes = len(of_lane), terms.shape[2]
     single, laid = np.float32, np.repeat(terms, members, axis=0)
     found = SimpleNamespace(
-        effect=np.zeros(members, dtype=single), node=np.zeros(members, dtype=np.int64), tally=np.zeros((members, len(SUMS)), dtype=single), seen=np.zeros((members, 2, nodes), dtype=single), sizes=[],
+        effect=np.zeros(members, dtype=single), node=np.zeros(members, dtype=np.int64), tally=np.zeros((members, len(SUMS)), dtype=single), seen=np.zeros((members, visits.SEEN, nodes), dtype=single), sizes=[],
     )
     start, nothing, lots = np.full(members, pull, dtype=single), np.zeros(members, dtype=single), np.zeros((len(visits.LOTS), members), dtype=single)
     lots[0], lots[1] = of_lane, of_node
@@ -949,7 +949,7 @@ def _visited(terms: np.ndarray, pull: float, of_lane: np.ndarray, of_node: np.nd
         visits._visit(
             first, np.zeros((here, visits.BLOCK), dtype=single), laid, start, nothing, np.ones(members, dtype=single), lots, True, found.effect, found.node, nothing,
             np.zeros((members, 0), dtype=single), np.zeros(0, dtype=single), np.empty(nodes, dtype=single), np.empty(nodes, dtype=single), np.zeros(visits.BLOCK, dtype=single), np.empty(here, dtype=single),
-            found.tally, found.seen,
+            found.tally, found.seen, nothing, np.zeros(0, dtype=single), np.zeros(0, dtype=single), np.zeros((here, 0), dtype=single),
         )
     return found
 
