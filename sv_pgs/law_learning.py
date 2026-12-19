@@ -163,16 +163,20 @@ class Starts:
         """The effects' sums over the reads that are kept [starts, halves, records], from the first one until ``means`` tells them. No fit keeps any."""
         self._parts, self._often = effect_law.pieces_of(len(self.stretches)), (passes * np.bincount(sets))[:, None, None]
         self._slopes: dict[int, list[np.ndarray]] = {}
+        self._lacks: dict[int, list[np.ndarray]] = {}
         self._midway = False
-        self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
+        # The visits of a yes/no trait don't add up the products of slopes: its laws are learned with the information that the slopes alone give.
+        self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS, columns=columns if trait.labels is None else None)
 
-    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, paired: bool = False) -> PieceChains:
-        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``paired``: ``PieceChains``'."""
+    def _chains(
+        self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, paired: bool = False, columns: effect_law.OwnColumns | None = None,
+    ) -> PieceChains:
+        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``paired`` and ``columns``: ``PieceChains``'."""
         trait = self.trait
         model = nothing_yet(trait, None if trait.outside is None else self._about(trait.outside))
         return (PieceChains if trait.labels is None else YesNoChains)(
             trait.gaussian.source, trait.pieces, trait.ties.group, trait.ties.sign, dict.fromkeys(range(self.count), model), names=names, sets=sets, passes=passes, before=before, numbers=numbers,
-            seed=self._seed, paired=paired,
+            seed=self._seed, paired=paired, columns=columns,
         )
 
     def copied(self, chains: int, passes: int) -> PieceChains:
@@ -244,7 +248,7 @@ class Starts:
         """The ``stretches`` move, and ``slopes`` has theirs; or all do, for their effects alone. Then each start's noise is what its chains leave, for a yes/no trait 1 as before.
         ``keep``: the effects' means in this read count for ``means``."""
         if not self._midway:
-            self._slopes = {}
+            self._slopes, self._lacks = {}, {}
         if keep and self._total is None:
             if self._lease is not None:
                 self._lease.resize(laws_bytes(self.count, self.trait.own.size, keeps=True))
@@ -263,8 +267,8 @@ class Starts:
             return self.moving.residuals()
         return np.concatenate([self.moving.predictors(start) for start in range(self.count)])
 
-    def _gather(self, slopes: bool, keep: bool, piece: int, rows: np.ndarray, sums: np.ndarray) -> None:
-        """What the starts keep of a piece's ``sums`` over this read [sets, laws, records of the piece]."""
+    def _gather(self, slopes: bool, keep: bool, piece: int, rows: np.ndarray, sums: np.ndarray, pairs: np.ndarray) -> None:
+        """What the starts keep of a piece's ``sums`` over this read [sets, laws, records of the piece] and of its ``pairs`` [sets, records of the piece, the law's own numbers, numbers]."""
         found = (sums / self._often).reshape(self.count, 2, *sums.shape[1:])
         if keep:
             self._total[:, :, rows] += found[:, :, SUMS.index("mean")]
@@ -274,12 +278,21 @@ class Starts:
             own, rows = found[:, :, len(SUMS) :].compress(mine, axis=3), rows[mine]
             own[:, :, 0] -= np.stack([law(rows).acting for law in self._laws])[:, None]
             self._slopes[piece] = [effect_law.slopes_of(one, self._columns[rows], self._parts) for one in own]
+            if self.trait.labels is None:
+                products = (pairs / self._often[..., None]).reshape(self.count, 2, *pairs.shape[1:]).mean(axis=1).compress(mine, axis=1)
+                self._lacks[piece] = [effect_law.lacking(one, self._columns[rows]) for one in products]
 
     def slopes(self, moved: Sequence[int], parts: int) -> list[list[np.ndarray]]:
         """Of each start, what ``effect_law.Update.take`` wants of the stretches that ``moved`` in the last read: [halves, ``parts``, numbers] from each."""
         if parts != self._parts:
             raise ValueError(f"the slopes were added up in {self._parts} parts a stretch, not {parts}")
         return [[self._slopes[self._pieces[at]][start] for at in moved] for start in range(self.count)]
+
+    def lacks(self, moved: Sequence[int]) -> list[list[np.ndarray]] | list[None]:
+        """Of each start, the ``effect_law.lacking`` of the stretches that ``moved`` in the last read. None for a yes/no trait."""
+        if self.trait.labels is not None:
+            return [None] * self.count
+        return [[self._lacks[self._pieces[at]][start] for at in moved] for start in range(self.count)]
 
     def means(self) -> np.ndarray:
         """The effects' means over the reads that were kept since the last call, per standard deviation of the genotypes' scale [starts, halves, records]. Every record of the trait's own needs one."""
@@ -290,11 +303,13 @@ class Starts:
     def held(self) -> dict[str, Any]:
         """All that starts made in the same way need to ``go_on`` elsewhere to the bit, once they ``hold`` the same laws. Within a read that is what its pieces have said so far, too."""
         chains = self.moving.held()
-        slopes = {"slopes": self._slopes} if "midway" in chains else {}
+        slopes = {"slopes": self._slopes, "lacks": self._lacks} if "midway" in chains else {}
         return {"chains": chains, "noise": self.noise, "seconds": self.seconds, **slopes}
 
-    def go_on(self, chains: dict[str, Any], noise: np.ndarray, seconds: float, slopes: dict[int, list[np.ndarray]] | None = None) -> None:
-        self._midway, self._slopes = slopes is not None, deepcopy(slopes or {})
+    def go_on(
+        self, chains: dict[str, Any], noise: np.ndarray, seconds: float, slopes: dict[int, list[np.ndarray]] | None = None, lacks: dict[int, list[np.ndarray]] | None = None,
+    ) -> None:
+        self._midway, self._slopes, self._lacks = slopes is not None, deepcopy(slopes or {}), deepcopy(lacks or {})
         self.moving.go_on(**chains)
         self.noise, self.seconds = np.array(noise), seconds
 
@@ -390,7 +405,7 @@ class _Rounds:
         self._spent, self._moved = self._spent + time.perf_counter() - began, self._moved + len(moved)
         if self._explained is not None and turn >= self._late:
             self._explained.add(starts.explained(), 2 * (turn - self._late) // (self._rounds - self._late))
-        gains = each(pool, lambda update, slopes: update.take(places, slopes), updates, starts.slopes(moved, updates[0].pieces))
+        gains = each(pool, lambda update, slopes, lacks: update.take(places, slopes, lacks), updates, starts.slopes(moved, updates[0].pieces), starts.lacks(moved))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
             if to_do := (self._rounds - turn - 1) * len(self._part) / len(self._sets):
                 left = self._spent * to_do / self._moved

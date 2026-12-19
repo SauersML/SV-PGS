@@ -24,13 +24,14 @@ def yes_no_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
 class _YesNoSet(_OneSet):
     """The chains of yes/no traits' ``fits`` as one set for a read."""
 
-    def _drawn(self, fits: Sequence[Any], common: _Common, number: int, here: slice, genotypes: _Genotypes, ready: _Ready, products: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _drawn(self, fits: Sequence[Any], common: _Common, number: int, here: slice, genotypes: _Genotypes, ready: _Ready, products: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         for fit in fits:
             fit._all_told(here, genotypes)
         return super()._drawn(fits, common, number, here, genotypes, ready, products)
 
     def _draw(
         self, fits: Sequence[Any], common: _Common, members: np.ndarray, record: np.ndarray, lies: _Lies, ready: _Ready, squares: np.ndarray, products: np.ndarray, steps: np.ndarray, found: np.ndarray,
+        _rows: np.ndarray, _pairs: np.ndarray,
     ) -> None:
         terms, (signs, laws, effect, keys) = np.stack([own[:, members] for fit in fits for own in fit._own.values()]), ready
         for tasks, likelihoods in shared_by_chains(terms, squares, laws, common.owner, common.sizes, products, record, signs, effect):

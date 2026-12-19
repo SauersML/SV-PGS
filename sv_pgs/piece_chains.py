@@ -24,6 +24,7 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
+from sv_pgs.effect_law import OwnColumns
 from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
 from sv_pgs.host_kernels import all_workers, in_turns, launch
@@ -172,7 +173,7 @@ def explained_bytes(members: int, covariates: int, samples: int) -> int:
 _HELD = ("effect", "sums", "sizes", "visits")
 
 
-Gather = Callable[[int, np.ndarray, np.ndarray], None]
+Gather = Callable[[int, np.ndarray, np.ndarray, np.ndarray], None]
 
 
 def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[int] | None, Gather | None]]) -> BlockWork:
@@ -377,7 +378,7 @@ class _OneSet:
         common, directions, then = self._commons[movers], self._people.shape[2] - 1, self._then.get(number)
         if products is None:
             products = handed_over(None, np.zeros((0, chains.size)), genotypes.codes, self._carried, chains, self._people, self._which, np.zeros((directions, chains.size), dtype=np.float32))
-        effect, steps, found = self._drawn(fits, common, number, here, genotypes, _Ready.of(fits, common, number) if ready is None else ready, products)
+        effect, steps, found, pairs = self._drawn(fits, common, number, here, genotypes, _Ready.of(fits, common, number) if ready is None else ready, products)
         members = fits[0]._pieces.members[here]
         signs, along = fits[0]._sign[members], np.zeros((directions, chains.size), dtype=np.float32)
         of_records = np.zeros((genotypes.codes.place.size, chains.size))
@@ -388,7 +389,7 @@ class _OneSet:
 
         def beside() -> _Ready | None:
             for fit, its in zip(fits, common.of):
-                fit._take(number, members, effect[its], found[its])
+                fit._take(number, members, effect[its], found[its], pairs[its])
             return None if then is None else _Ready.of(fits, common, then)
 
         # The fits take their effects when nothing can keep the residuals from moving any more: a read that breaks off has moved a piece or it hasn't.
@@ -399,24 +400,31 @@ class _OneSet:
 
     def _drawn(
         self, fits: Sequence[PieceChains], common: _Common, number: int, here: slice, genotypes: _Genotypes, ready: _Ready, products: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' effects and how far each went [chains, members], and the sums over the
-        passes that count (``draw``)."""
+        passes that count, those of the products of slopes without members where no fit has columns (``draw``)."""
         lies, members, effect = _Lies.at(common, number, here, genotypes), fits[0]._pieces.members[here], ready.effect
         squares = np.stack([values[members] for fit in fits for values in fit._squares])[common.owner]
         steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + fits[0]._numbers, members.size))
-        self._draw(fits, common, members, genotypes.record, lies, ready, squares, products, steps, found)
-        return effect, steps, found
+        numbers, columns = fits[0]._numbers, fits[0]._columns
+        if columns is None:
+            rows, pairs = np.zeros((len(common.covered), members.size, 0)), np.zeros((len(effect), 0, numbers, numbers))
+        else:
+            rows = np.stack([own for fit in fits for own in [fit._columns[members]] * len(fit.models)])
+            pairs = np.zeros((len(effect), members.size, numbers, numbers + 2 * rows.shape[2]))
+        self._draw(fits, common, members, genotypes.record, lies, ready, squares, products, steps, found, rows, pairs)
+        return effect, steps, found, pairs
 
     def _draw(
         self, fits: Sequence[PieceChains], common: _Common, _members: np.ndarray, record: np.ndarray, lies: _Lies, ready: _Ready, squares: np.ndarray, products: np.ndarray, steps: np.ndarray, found: np.ndarray,
+        rows: np.ndarray, pairs: np.ndarray,
     ) -> None:
-        """The loop that ``_drawn`` is there for, in the effects that are ``ready`` and in ``steps`` and ``found``."""
+        """The loop that ``_drawn`` is there for, in the effects that are ``ready`` and in ``steps``, ``found`` and ``pairs``."""
         (signs, laws, effect, keys), sides = ready, np.concatenate([fit._sides for fit in fits])
         with in_turns(len(effect)):
             launch(
                 draw, products, record, signs, lies.tables, common.among, lies.loads, common.lanes, lies.left, lies.linked, lies.ends, lies.partners, laws, common.owner, common.covered, common.sizes, squares,
-                common.noise, fits[0]._before, fits[0]._passes, keys, sides, effect, steps, found,
+                common.noise, fits[0]._before, fits[0]._passes, keys, sides, effect, steps, found, rows, pairs,
             )
 
 
@@ -442,7 +450,7 @@ class PieceChains:
 
     def __init__(
         self, source: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray, models: Mapping[int, Model], *, names: np.ndarray, sets: Sequence[int], passes: int, seed: int, before: int = 0,
-        numbers: int = 0, paired: bool = False,
+        numbers: int = 0, paired: bool = False, columns: OwnColumns | None = None,
     ) -> None:
         self._names, self._sets, self.model_count = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64), len(names)
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
@@ -476,6 +484,7 @@ class PieceChains:
         self._each = np.bincount(self._sets)  # how many chains a set has
         self._gather: Gather | None = None
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
+        self._columns = columns  # the records' own, where the products of their slopes are wanted (``draw``)
         # Within a read: the residuals as its pieces leave them, the pieces that had moved where it began in the middle, those that have by now, and what may save the fit after a block.
         self._under_way: np.ndarray | None = None
         self._before_it, self._moved = 0, 0
@@ -604,8 +613,10 @@ class PieceChains:
             self.weighed[trait] = found
 
     def goes_with(self, other: PieceChains) -> bool:
-        """Whether both can go through a piece as one set: the same kind of traits, the same members, passes and numbers of the law, and covariates from one array."""
-        own, its = ((chains._pieces.key, chains._before, chains._passes, chains._numbers) for chains in (self, other))
+        """Whether both can go through a piece as one set: the same kind of traits, the same members, passes, numbers of the law and count of columns, and covariates from one array."""
+        own, its = (
+            (chains._pieces.key, chains._before, chains._passes, chains._numbers, None if chains._columns is None else chains._columns.shape[1]) for chains in (self, other)
+        )
         return self.yes_no is other.yes_no and own == its and all(
             getattr(self, name) is getattr(other, name) or np.array_equal(getattr(self, name), getattr(other, name)) for name in ("_group", "_sign", "_covariates")
         )
@@ -613,7 +624,7 @@ class PieceChains:
     def begin(self, noise: np.ndarray, pieces: Sequence[int] | None = None, gather: Gather | None = None) -> None:
         """A read begins, each chain at its ``noise``. Only ``pieces`` move, or all of them; the effects of the others stay in the residuals.
 
-        ``gather`` takes what the sums and the visits else would count, after each piece: its number, its members and their part of the sums, over this read alone.
+        ``gather`` takes what the sums and the visits else would count, after each piece: its number, its members, their part of the sums and that of the products of slopes, over this read alone.
 
         Where the read before broke off, for want of memory say, this is the same one, asked for again (``side_by_side``): it goes on after the last piece that moved."""
         self._gather = gather
@@ -698,14 +709,15 @@ class PieceChains:
         self._gather = None
         return self.residuals()
 
-    def _take(self, number: int, members: np.ndarray, effect: np.ndarray, found: np.ndarray) -> None:
-        """The ``effect`` [chains, members] that the draws of a piece left, and their sums, ``found`` [chains, ``SUMS`` and then the law's numbers, members]."""
+    def _take(self, number: int, members: np.ndarray, effect: np.ndarray, found: np.ndarray, pairs: np.ndarray) -> None:
+        """The ``effect`` [chains, members] that the draws of a piece left, and their sums, ``found`` [chains, ``SUMS`` and then the law's numbers, members] and ``pairs`` (``draw``)."""
         self.effect[:, members], self._moved = effect, number + 1
         if self._gather is None:
             _add_up(found, self._sets, members, self.sums)
             self.visits[members] += self._passes
         else:
-            of_sets = np.zeros((self._each.size, *found.shape[1:]))
-            for one, into in zip(found, self._sets):
+            of_sets, products = np.zeros((self._each.size, *found.shape[1:])), np.zeros((self._each.size, *pairs.shape[1:]))
+            for one, two, into in zip(found, pairs, self._sets):
                 of_sets[into] += one
-            self._gather(number, members, of_sets)
+                products[into] += two
+            self._gather(number, members, of_sets, products)

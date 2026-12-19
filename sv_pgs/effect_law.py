@@ -196,13 +196,23 @@ def _add_regions(slopes, given, at_once, total, apart, found):
     found += firsts[:filled].T @ beside[:filled]
 
 
-def said(slopes: np.ndarray, given: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def lacking(pairs: np.ndarray, columns: np.ndarray) -> np.ndarray:
+    """[numbers, numbers] What the product of a stretch's slopes has too much as its information, from the ``pairs`` [records, the law's own numbers, numbers] that the visits add up: each record's row of
+    ``columns`` spreads their left side as ``_add_slopes`` spreads its slopes."""
+    return np.concatenate([pairs.sum(axis=0), columns.T @ pairs[:, 0], columns.T @ (pairs[:, 1] + pairs[:, 3])])
+
+
+def said(slopes: np.ndarray, given: np.ndarray, lacks: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """What the pieces' ``slopes`` [regions, 2, pieces, numbers] say together: the whole slope, its information and the covariance of its sampling error. ``given`` [regions, pieces]: which pieces a region
     has, the first ones. In the information neighbours in a region count together, and one half of the sweeps goes against the other, which leaves the sampling error out. It isn't always positive:
-    ``positive``. The error is from what the two halves differ by in each region."""
+    ``positive``. The error is from what the two halves differ by in each region. With ``lacks`` [regions, numbers, numbers] (``lacking``) the information is the evidence's own curvature instead: the
+    product of each region's whole slopes less these."""
     regions, _halves, _pieces, size = slopes.shape
     total, apart, found = np.zeros((2, size)), np.zeros((regions, size)), np.zeros((size, size))
     _add_regions(slopes, given, _AT_ONCE, total, apart, found)
+    if lacks is not None:
+        whole = slopes.sum(axis=2)
+        found = whole[:, 0].T @ whole[:, 1] - lacks.sum(axis=0)
     # The mean of two independent halves has a quarter of the variance of their difference.
     return total.mean(axis=0), 0.5 * (found + found.T), 0.25 * apart.T @ apart
 
@@ -345,21 +355,28 @@ class Update:
         self.last, self.given = np.zeros((stretches, 2, self.pieces, self.numbers.size)), np.zeros((stretches, self.pieces), dtype=bool)
         """Each stretch's last slopes, and which pieces it has: one with few records has fewer."""
         self.stood = np.zeros((stretches, self.numbers.size))
+        self.lacks: np.ndarray | None = None
+        """Each stretch's last ``lacking``, where the chains add it up."""
         self.matrix: np.ndarray | None = None
         self.late: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
         """Of each round in the second half: where it was, its slope, its information, the slope's sampling error and how many stretches moved."""
         self.before: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
 
-    def take(self, moved: Iterable[int], slopes: Iterable[np.ndarray]) -> float:
-        """Sets the next numbers and gives the log evidence that the whole step there promises. The first round has to move every stretch."""
-        count = 0
+    def take(self, moved: Iterable[int], slopes: Iterable[np.ndarray], lacks: Iterable[np.ndarray] | None = None) -> float:
+        """Sets the next numbers and gives the log evidence that the whole step there promises. The first round has to move every stretch. ``lacks``: the ``lacking`` of each that moved."""
+        count, moved = 0, list(moved)
         self.by_round.append(self.numbers)
+        if lacks is not None:
+            if self.lacks is None:
+                self.lacks = np.zeros((len(self.last), self.numbers.size, self.numbers.size))
+            for at, own in zip(moved, lacks, strict=True):
+                self.lacks[at] = own
         for at, own in zip(moved, slopes, strict=True):
             self.last[at, :, : own.shape[1]], self.given[at, : own.shape[1]], self.stood[at] = own, True, self.numbers
             count += 1
         if not self.given[:, 0].all():
             raise ValueError("a stretch has given no slopes yet")
-        place, (slope, fresh, error) = self.stood.mean(axis=0), said(self.last, self.given)
+        place, (slope, fresh, error) = self.stood.mean(axis=0), said(self.last, self.given, self.lacks)
         # 0.7, 0.3, 60: how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their
         # own errors, and end the sweeps by theirs.
         self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh

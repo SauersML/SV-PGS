@@ -268,12 +268,15 @@ def test_the_slopes_of_a_piece_are_those_of_the_trait_s_own_records(tmp_path: Pa
     for piece, rows in enumerate(np.split(trait.pieces.members, trait.pieces.bounds[1:-1])):
         assert made.foreign[rows].any()
         sums = generator.standard_normal((sets, len(SUMS) + NUMBERS, rows.size))
-        starts._gather(True, False, piece, rows, sums)
+        pairs = generator.standard_normal((sets, rows.size, NUMBERS, NUMBERS + 2 * made.columns.shape[1]))
+        starts._gather(True, False, piece, rows, sums, pairs)
         mine = rows[~made.foreign[rows]]
         own = (sums[:, len(SUMS) :, ~made.foreign[rows]] / (PASSES * CHAINS // 2)).reshape(len(STARTS), 2, NUMBERS, mine.size)
+        products = pairs[:, ~made.foreign[rows]].reshape(len(STARTS), 2, mine.size, *pairs.shape[2:]).sum(axis=1) / (PASSES * CHAINS)
         for start, found in enumerate(own):
             found[:, 0] -= starts.laws[start].acting[mine]
             np.testing.assert_array_equal(starts._slopes[piece][start], effect_law.slopes_of(found, made.columns[mine], parts))
+            np.testing.assert_allclose(starts._lacks[piece][start], effect_law.lacking(products[start], made.columns[mine]), atol=1e-12)
 
 
 def test_a_law_says_the_same_of_some_records_as_of_them_among_all() -> None:

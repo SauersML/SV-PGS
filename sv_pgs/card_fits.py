@@ -564,6 +564,10 @@ class CardStarts(_Fit):
             raise ValueError(f"the slopes were added up in {self._parts} parts a stretch, not {parts}")
         return [[self._slopes[self._pieces[at]][start] for at in moved] for start in range(self.count)]
 
+    def lacks(self, _moved: Sequence[int]) -> list[None]:
+        """The cards don't add up the products of slopes: their laws are learned with the information that the slopes alone give."""
+        return [None] * self.count
+
     def means(self) -> np.ndarray:
         found = self._call("means").reshape(self.count, 2, -1) / (self._often * np.where(self.trait.own, self._visits, 1.0))
         self._visits = None
