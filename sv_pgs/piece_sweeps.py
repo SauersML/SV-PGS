@@ -40,7 +40,8 @@ from sv_pgs.shared_crosses import WHOLE, Crosses, all_or_nothing, covariance, ea
 from sv_pgs.shared_rows import SharedRows, column_sums
 
 # The records with one correlation for all orders and traits: 2 kB a record, which stays in a core's share of the third-level cache. The solution does not
-# depend on it.
+# depend on it. Pieces of 512 made whole fits of a million records 2 to 15 % slower on each of four simulated traits (one fit each, 16 processors), and the
+# sampled r2 moved both ways, by -.0019 to +.0014.
 PIECE = 1024
 """The members that share one table of correlations."""
 
