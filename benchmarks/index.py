@@ -42,7 +42,7 @@ FAULTS = (
     Fault("8e8ae72e", "b08edabc", "the learned law of a measured trait ran away, so its r2, intervals and laws don't count", "measured|quantitative"),
     Fault("5ab2e913", "7bc9897f", "a measured trait's learned law had too much variance where covariates explain a record", "measured|quantitative"),
     Fault("5ab2e913", "20647f7d", "a law learned outside the package took its scale from everybody, not from the people of the fit", "learn_law|learn_on_genotypes|law_by_size"),
-    Fault("e2464d1d", "", "the benchmarks' own yes/no chain shifts linked records wrongly, not repaired yet, so what was learned with it doesn't count", r"averages[./]yes_no|yes/no.*sampl|sampl.*yes/no"),
+    Fault("e2464d1d", "cefa466b", "the benchmarks' own yes/no chain shifted linked records wrongly, so what was learned with it doesn't count", r"averages[./]yes_no|yes/no.*sampl|sampl.*yes/no"),
     Fault("d5dec3e5", "86eab340", "the penalty weights were judged by another evidence, so compare these fits only with each other", "penalty weight|evidence"),
     Fault("2c1194be", "9657e357", "structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357", r"(?:correctness|rare_disease|harmless)\.py|one of \[`correctness`\]"),
     Fault("8397cc59", "", "a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count", "yes/no|disease|with .{0,20}cases"),
@@ -52,7 +52,7 @@ FAULTS = (
 SAMPLED = "d0c49a9b"
 """From this commit on, 17 December 2026, a measured trait's effects are sampled. A fit from before it says nothing about how the package does now."""
 VERSION = re.compile(r"<!-- version -->\n.*?<!-- /version -->\n\n", re.DOTALL)
-COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b|(?<=`)\d{8}(?=`)")
+COMMIT = re.compile(r"(?<!/commit/)\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b(?!\]\(https://github\.com/(?!SauersML/SV-PGS/))|(?<=`)\d{8}(?=`)")
 """In a text: one with digits alone has to stand as code, or it could be any number."""
 MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w/]+\.(?:py|sh|R))\b|\buv run (?:--\S+ \S+ )*python (benchmarks/[\w/]+\.py)")
 NO_FIT, NOT_OF_THE_PACKAGE = "othing here is a fit", "othing here comes from the package's fit"
@@ -63,8 +63,8 @@ SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", r
 """Code: between two fences, or indented after an empty line."""
 OTHER_TOOLS = re.compile(r"(?:logistic_)?ridge|(?:gblup|ldpred2|megaprs|sbayesrc|lasso|elastic|bayesr|gmrm|gvamp|mtag)")
 """How the names of methods begin that aren't SV-PGS. The commit of their rows is that of the script, and says nothing about the package."""
-TABLE_ROW = re.compile(r"^\| `([0-9a-f]{8,40})`", re.MULTILINE)
-"""A row of a table on a page that begins with a commit: a version that the page has numbers of, though not each fit."""
+TABLE_ROW = re.compile(r"^(?:\| `|Measured with `?)([0-9a-f]{8,40})\b", re.MULTILINE)
+"""A row of a table on a page that begins with a commit, or the sentence above a table that says what it was measured with: a version that the page has numbers of, though not each fit."""
 CHECKOUT = re.compile(r"git checkout ([0-9a-f]{8,40})\b(?! --)")
 """Where a page's scripts stand. With ``-- sv_pgs`` behind it the line brings that version's package, and then it is one that made a number."""
 COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]{8,40}\b")
@@ -105,7 +105,7 @@ class History:
 
     def full(self, commit: str) -> str | None:
         if "/" in commit or "-" in commit:  # a tag
-            return subprocess.run(["git", "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"], cwd=REPOSITORY, capture_output=True, text=True).stdout.strip() or None
+            return subprocess.run(["git", "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"], cwd=REPOSITORY, capture_output=True, text=True, check=False).stdout.strip() or None
         return next((known for known in self.day if known.startswith(commit)), None)
 
     def since(self, commit: str) -> set[str]:

@@ -1,9 +1,7 @@
 """The sampler of measured traits (``posterior_chains``), whole, against posteriors that are small enough to be summed over all widths of the effects, overall sizes and noise variances."""
 from __future__ import annotations
 
-from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any
 
 import numpy as np
 import pytest
@@ -20,19 +18,13 @@ CHAINS, STATES = 16, 250
 WIDTHS, CHANCES = np.log([1e-3, 0.1]), np.log([0.7, 0.3])
 
 
-def prior_of_size(known: float) -> Callable[..., Any]:
-    """Of the log size beside a noise variance where published scores explain the variance ``known``: the log odds of all that is explained are normal (``prior_average.size_prior``)."""
-
-    def log_density(size: float, noise: Any) -> Any:
-        explained = np.log(known + np.exp(size))
-        return -0.5 * ((explained - np.log(noise) + 1.0) / 1.2) ** 2 + size - explained
-
-    return log_density
+def size_prior(place: float) -> float:
+    """Of the log size less the log noise."""
+    return -0.5 * ((place + 1.0) / 1.2) ** 2
 
 
 def two_traits(seed: int) -> list[SimpleNamespace]:
-    """Six records in two blocks, near copies of each other within each, in 300 people. Each trait is measured in about 200 of them, mostly those on one side of a
-    covariate that the records follow. Beside the second a published score explains half as much as the noise."""
+    """Six records in two blocks, near copies of each other within each, in 300 people. Each trait is measured in about 200 of them, mostly those on one side of a covariate that the records follow."""
     rng, people = np.random.default_rng(seed), 300
     side = np.where(rng.random(people) < 0.5, -1, 1)
     first = rng.integers(-60, 61, (2, people))
@@ -41,7 +33,7 @@ def two_traits(seed: int) -> list[SimpleNamespace]:
     records, training = (codes.T - middle) / scale, np.column_stack([rng.random(people) < np.where(way * side > 0, 0.9, 0.45) for way in (1, -1)])
     outcomes = records @ np.array([[0.25, 0.0], [0.0, 0.0], [0.0, -0.2], [0.0, 0.0], [0.15, 0.2], [0.0, 0.0]]) + 0.5 * side[:, None] + rng.standard_normal((people, 2))
     adjusted, traits = shared_covariates(covariates, np.ones((2, 2), dtype=bool), training), []
-    for (own, _coefficients), mask, outcome, known in zip(adjusted, training.T.astype(np.float64), outcomes.T, (0.0, 0.5), strict=True):
+    for (own, _coefficients), mask, outcome in zip(adjusted, training.T.astype(np.float64), outcomes.T, strict=True):
         basis = own.own * mask[:, None] @ covariate_whitener(np, own.own * mask[:, None])
         design, target = (values - basis @ (basis.T @ values) for values in (records * mask[:, None], outcome * mask))
         problem = dict(
@@ -49,8 +41,7 @@ def two_traits(seed: int) -> list[SimpleNamespace]:
             member_blocks=[np.arange(3), np.arange(3, 6)], group=np.arange(6), sign=np.ones(6), classes=np.zeros(6, dtype=np.int64), covariates=covariates, masks=mask[None], residuals=target[None], grid=WIDTHS[None, None], log_density=CHANCES[None, None],
             log_scale=np.zeros((6, 1)), squares=np.sum(design**2, axis=0)[:, None],
         )
-        traits.append(SimpleNamespace(problem=problem, own=own, model=adjusting(problem, own), design=design, target=target, degrees=int(mask.sum()) - 2, scored=records[:40],
-                                      prior=prior_of_size(known)))
+        traits.append(SimpleNamespace(problem=problem, own=own, model=adjusting(problem, own), design=design, target=target, degrees=int(mask.sum()) - 2, scored=records[:40]))
     return traits
 
 
@@ -64,7 +55,7 @@ def exact(trait: SimpleNamespace) -> dict[str, np.ndarray]:
         inverse = np.linalg.inv(gram / noise[:, :, None, None] + np.exp(-log_variance)[:, :, None] * np.eye(6))
         means = inverse @ products / noise[:, :, None]
         log_weight = CHANCES[nodes].sum(axis=1) - 0.5 * log_variance.sum(axis=1) + 0.5 * np.linalg.slogdet(inverse)[1] + 0.5 * means @ products / noise
-        log_weight += (trait.prior(size, noise[:, 0]) - 0.5 * trait.degrees * logs)[:, None] - 0.5 * whole / noise
+        log_weight += (size_prior(size - logs) - 0.5 * trait.degrees * logs)[:, None] - 0.5 * whole / noise
         top = logsumexp(log_weight)
         weight = np.exp(log_weight - top)
         together = np.einsum("nc,ncij->ij", weight, inverse) + np.einsum("nc,nci,ncj->ij", weight, means, means)
@@ -89,7 +80,7 @@ def sampled(traits: list[SimpleNamespace], reads: int, seed: int, paired: int) -
         def begun() -> _Beginning:
             return _Beginning(
                 chains=lambda: chains_over(trait.problem, {0: (trait.model, CHAINS)}, source=seat, sets=sets, passes=2, seed=seed, paired=number == paired),
-                noise=np.ones(CHAINS), priors=[trait.prior] * CHAINS, expected=np.ones((1, 6)),
+                noise=np.ones(CHAINS), priors=[size_prior] * CHAINS, expected=np.ones((1, 6)),
             )
 
         found[number] = _Sampling(read, np.empty((6, CHAINS * STATES), dtype=np.float32), [seed, 0], 50).posterior(begun)

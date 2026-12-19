@@ -224,8 +224,8 @@ class Journal(_Course):
         self._load()
         self._left = sum(answer.count() for answer in self._answers)
         # Until this journal has an answer that the stopped fit did not have.
-        self._behind = self._left > 0
-        if self._left:
+        self._behind = self._left > 0 or self._running
+        if self._behind:
             log(f"fit journal: {folder.name} goes on after {self._left} answers")
 
     # answers

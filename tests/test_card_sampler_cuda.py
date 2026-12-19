@@ -98,6 +98,13 @@ def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarra
     return sampler, targets
 
 
+def _left(problem, sampler: CardSampler, factors: np.ndarray) -> np.ndarray:
+    """What each column's effects times its factor leave of everybody's start [column][person], as the cards hold it."""
+    weights, residuals, rows = problem[-3:]
+    columns = zip(sampler.state.owner.get(), factors, sampler.states(), strict=True)
+    return np.stack([np.sqrt(weights[trait]) * (residuals[trait] - (factor * effect) @ rows[trait]) for trait, factor, effect in columns])
+
+
 def _drift(problem, sampler: CardSampler) -> float:
     """How far a column's r is from what its effects leave of its start, over that start, among the people of the sampler's card; the largest."""
     here = sampler.state.share.people
@@ -382,7 +389,7 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     sampler.read(noise)
     before = sampler.effect.get()
     np.testing.assert_array_equal(sampler.states(), before.T)
-    sampler.resize(factors, targets)
+    sampler.resize(factors, _left(problem, sampler, factors))
     np.testing.assert_allclose(sampler.effect.get(), before * factors, rtol=1e-6)
     np.testing.assert_allclose(sampler.sizes, SIZE + 2.0 * np.log(factors))
     assert _drift(problem, sampler) <= 1e-5
@@ -458,6 +465,33 @@ def test_a_fit_s_chains_move_and_are_kept_by_themselves(monkeypatch: pytest.Monk
     assert not together.visits(fits[0]).any() and together.visits(fits[1]).any()
 
 
+def test_a_record_that_varies_among_nobody_of_a_trait_keeps_its_law_and_moves_no_other() -> None:
+    """Nobody who counts for the second trait carries the last record. Its variance there is that of the law alone, a wider law makes its effects larger by the root of that, and the
+    trait's other records have the same bits however wide it is, for such an effect moves nobody's residual."""
+    problem, density, grid, chains, wider = _problem(1_100, 6), np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), 4, 4.0
+    second, noise, last = slice(chains, None), np.repeat(NOISE, chains), len(problem[0]) - 1  # the members after it are copies of other records
+
+    def drawn(more: float) -> tuple[np.ndarray, np.ndarray]:
+        log_scale = np.zeros(1_100)
+        log_scale[last] = more
+        sampler, _targets = _chains(problem, density, grid, log_scale, chains)
+        first_square, second_square = sampler.prior.squares.get()[last]
+        assert first_square > 0.0 and second_square == 0.0
+        for _turn in range(3):
+            sampler.read(noise)
+        assert _drift(problem, sampler) <= 1e-5
+        return sampler.states()[second], sampler.averages()[second]
+
+    (narrow, narrow_sums), (wide, wide_sums) = drawn(0.0), drawn(wider)
+    np.testing.assert_array_equal(np.delete(wide, last, axis=1), np.delete(narrow, last, axis=1))
+    np.testing.assert_array_equal(np.delete(wide_sums, last, axis=2), np.delete(narrow_sums, last, axis=2))
+    assert np.all(narrow[:, last] != 0.0)
+    np.testing.assert_allclose(wide[:, last], np.exp(wider / 2.0) * narrow[:, last], rtol=1e-4)
+    for sums, scale in ((narrow_sums, 1.0), (wide_sums, np.exp(wider))):
+        assert np.all(sums[:, SUMS.index("mean"), last] == 0.0)
+        np.testing.assert_allclose(sums[:, SUMS.index("variance"), last], scale * (density[0] @ np.exp(grid)), rtol=1e-4)
+
+
 @pytest.mark.parametrize("devices", [(0, 0), (0, 0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
 @pytest.mark.parametrize("dosages", (False, True))
 @pytest.mark.parametrize("lacked", (False, True))
@@ -479,7 +513,7 @@ def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytes
             sampler.read(noise)
             noises = sampler.measured(targets)
             if number == 0:
-                sampler.resize(factors, targets)
+                sampler.resize(factors, _left(problem, sampler, factors))
         sampler.read(noise * noises[0] / noises[0].mean(), sampler.rounds(2)[1])
         assert _drift(problem, sampler) <= 1e-5
         averages = np.zeros((TRAITS * 4 // 2, len(SUMS), 1_100))

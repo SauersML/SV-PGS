@@ -6,7 +6,9 @@ studies of ``benchmarks.drivers``.
 RUN is a folder that ``benchmarks.run drivers --keep`` filled: each fit's scores, and its posterior law or the exact posterior's draws. No model
 is fitted: a study is simulated again from its point and seed. The true effects go through the same functions as the fit's
 draws. What is about these people comes from the effects that were drawn; the ratio and the slopes, which are about where
-effects come from, from the law they were drawn from.
+effects come from, from the law they were drawn from. A variance over people has a second truth, ``typed``: the same for the effects that predict
+the true genetic values best from the variants as they were typed (``benchmarks.as_typed``). There a small variant that stands in for a badly typed SV
+counts as a small variant.
 
 FOLDER gets ``summary.tsv``, a row for each type, quantity and group of studies; ``traits.tsv``, rows for each trait with its
 genetic variance and the SVs' share and ratio; ``knobs.tsv``, the same three over the studies in each third of each knob and of ``TAGGED``, which
@@ -28,7 +30,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from scipy.stats import norm
 
-from benchmarks import drivers, panel_people, run, side_by_side
+from benchmarks import as_typed, drivers, panel_people, run, side_by_side
 from benchmarks.drivers_map import APART
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.draw_laws import STORED, SampledDraws
@@ -38,7 +40,9 @@ WORKING_BYTES = 1_000_000_000
 SOURCE = ("ratio_to_small", "variance_beyond_small", "slope_with_frequency", "slope_with_length")
 """The quantities that are about where effects come from."""
 OVER_PEOPLE = ("genetic_variance", "share")
-"""How the names of the quantities begin that are variances over people."""
+"""How the names of the quantities begin that are variances over people. They have a second truth, about the variants as they were typed (``as_typed``)."""
+REACH = 2.0
+"""How far links count for that one, in centimorgans: the width of the taper that predicts best in people it wasn't made from."""
 TAGGED = "best_r2_with_a_small_variant"
 """How well small variants tell a trait's SVs: the mean over them of each one's largest r2 with an SNV or short indel, weighted by its true variance."""
 LINKS = (0.0, 0.2, 0.5, 0.8, 1.0)
@@ -52,12 +56,12 @@ FITS = "package", "without_svs", "best"
 THIRDS = ("weakest third", "middle third", "strongest third")
 COVARIATES = 0.2**2 + 0.2**2 / 4
 """The variance age and sex give a trait in ``drivers.simulate``."""
-JUDGED = ("traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell")
+JUDGED = ("traits", "coverage", "coverage_se", "mean_estimate", "mean_truth", "median_estimate_over_truth", "wholly_above_1", "cannot_tell", "mean_typed", "coverage_of_typed")
 SUMMARY = ("moved", "fit", "people", "studies", "strength", "type", "quantity", *JUDGED)
 BY_KNOB = ("knob", "from", "to", "moved", "fit", "people", "type", "quantity", *JUDGED)
 BY_LINK = ("moved", "fit", "settled", "type", "r2_from", "r2_to", "quantity", "traits", "studies", "mean_estimate", "mean_truth", "bias", "bias_low", "bias_high", "says")
 COUNTS = ("moved", "fit", "studies", "stopped", "traits", "without_a_model", "found_nothing", "not_settled")
-TRAITS = ("point", "seed", "moved", "fit", "people", "trait", "settled", "alike", "strength", "cases", "tagged", "quantity", "estimate", "low", "high", "says", "truth")
+TRAITS = ("point", "seed", "moved", "fit", "people", "trait", "settled", "alike", "strength", "cases", "tagged", "quantity", "estimate", "low", "high", "says", "truth", "typed")
 
 
 class Row(NamedTuple):
@@ -81,6 +85,7 @@ class Row(NamedTuple):
     high: float
     says: str
     truth: float
+    typed: float  # the truth about the variants as they were typed, NaN for a quantity that has none
 
 
 class Part(NamedTuple):
@@ -180,6 +185,9 @@ def studied(path: Path, line: Mapping[str, Any], fit: str, panel: Path | None) -
         raise ValueError(f"{path.name}: the study did not come out as it was fitted")
     classes = records["class_names"][records["kind"]]
     classes = np.char.replace(classes.astype(str), "sv_", "").astype(object)
+    quality = records["quality"].astype(np.float64)
+    genotyped = as_typed.linked(study.genotypes, quality, records["frequency"].astype(np.float64), study.covariates[:, 2:])
+    genotyped = genotyped._replace(covariance=genotyped.covariance * as_typed.taper(records["centimorgans"].astype(np.float64), REACH))
     for trait in range(study.traits.shape[1]):
         ending = line[fit][trait]
         if fit == "best":
@@ -209,6 +217,8 @@ def studied(path: Path, line: Mapping[str, Any], fit: str, panel: Path | None) -
         (tally, everybody), = drawn([Fitted(law, fitted, scales, layout)], centred, per_unit, study.codes.shape[1], WORKING_BYTES, 1)
         effects = study.effects[trait][fitted] / liability
         expected = (study.causal * study.variance)[fitted] / liability**2
+        among = as_typed.Linked(genotyped.covariance[np.ix_(fitted, fitted)], genotyped.lost[fitted])
+        typed = as_typed.best_effects(among, quality[fitted], effects[:, None])[:, 0]
         structural, small, nearest = np.isin(layout.index, layout.groups().get(ALL_STRUCTURAL, [])), np.isin(types, SMALL), np.zeros(fitted.size)
         for asked, others in ((~small, small), (small, structural)):
             nearest[asked] = best_r2(study.codes[fitted, :training], asked, others)
@@ -221,11 +231,14 @@ def studied(path: Path, line: Mapping[str, Any], fit: str, panel: Path | None) -
             true = covariances(values[:, :, None])[:, :, 0]
             here = known(layout, effects**2 * study.spread[fitted], effects**2, true)
             source = known(layout, expected * study.spread[fitted], expected, true)
+            values = np.array([typed[layout.index == kind] @ study.codes[fitted[layout.index == kind], chosen] for kind in range(len(layout.types))]) / CODES_PER_ALLELE
+            read = known(layout, typed**2 * study.spread[fitted], typed**2, covariances(values[:, :, None])[:, :, 0])
             for (kind, quantity), over_draws in quantities(tally, covariances(everybody[:, chosen]), size).items():
                 if people == "new" and not quantity.startswith(OVER_PEOPLE):
                     continue  # the others are sums over records alone
                 found, truth = finding(quantity, over_draws), (source if quantity in SOURCE else here)[kind, quantity]
-                rows.append(Row(*study_of(line), fit, people, *about, kind, quantity, found.estimate, found.low, found.high, found.verdict, truth))
+                as_read = read[kind, quantity] if quantity.startswith(OVER_PEOPLE) else np.nan
+                rows.append(Row(*study_of(line), fit, people, *about, kind, quantity, found.estimate, found.low, found.high, found.verdict, truth, as_read))
 
         split, groups = linked(layout, nearest)
         (_tally, fine), = drawn([Fitted(law, fitted, scales, split)], lambda rows: centred(rows)[:, :training], per_unit, training, WORKING_BYTES, 1)
@@ -275,9 +288,11 @@ def judged(members: Sequence[Row]) -> tuple[object, ...]:
     means = np.array([np.mean(values) for values in held.values()])
     truth, estimate = (np.array([getattr(row, name) for row in members]) for name in ("truth", "estimate"))
     ratios = estimate[truth != 0] / truth[truth != 0]
+    typed = [row for row in members if np.isfinite(row.typed)]
     return (
         len(members), np.mean([row.low <= row.truth <= row.high for row in members]), means.std(ddof=1) / np.sqrt(means.size) if means.size > 1 else np.nan,
         estimate.mean(), truth.mean(), np.median(ratios) if ratios.size else np.nan, np.mean([row.low > 1.0 for row in members]), np.mean([row.says == UNKNOWN for row in members]),
+        np.mean([row.typed for row in typed]) if typed else np.nan, np.mean([row.low <= row.typed <= row.high for row in typed]) if typed else np.nan,
     )
 
 

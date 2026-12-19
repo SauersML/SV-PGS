@@ -80,11 +80,15 @@ def _by_record(record, signs, steps, found):
 
 @compiled(nogil=True)
 def _along(steps, signs, loads, sizes, middles, chains, found):
-    """found [direction, chain] = how far the ``steps`` [chain, member] of the ``chains`` go along each of the directions that their covariates explain: the people's mean, then those of the ``loads``."""
+    """found [direction, chain] = how far the ``steps`` [chain, member] of the ``chains`` go along each of the directions that their covariates explain: the people's mean, then those of the ``loads``.
+    The step of a member that doesn't vary among the people, whose size is 0, is 0 afterwards: what it adds to each of them is what goes off with their mean, and only the rounding would reach the others."""
     own = np.empty(1 + loads.shape[1])
     for chain in chains:
         own[:] = 0.0
         for j in range(steps.shape[1]):
+            if sizes[j] == 0.0:
+                steps[chain, j] = 0.0
+                continue
             step = steps[chain, j] * signs[j]
             own[0] += step * middles[j]
             for c in range(loads.shape[1]):
@@ -237,7 +241,8 @@ class _Weighed:
             self.load[here, : load.shape[1]], self.links[number] = load, links(table, load, self.left[here])
 
     def along(self, here: slice, signs: np.ndarray, steps: np.ndarray, chains: np.ndarray, found: np.ndarray) -> None:
-        """How far the ``steps`` [chain, member] of the ``chains``, whose people count so, go along what the covariates explain, in ``found`` [direction, chain]."""
+        """How far the ``steps`` [chain, member] of the ``chains``, whose people count so, go along what the covariates explain, in ``found`` [direction, chain]. Those of members that don't vary among
+        these people are 0 afterwards."""
         _along(steps, signs, self.load[here], self._size[here], self._middle[here], chains, found)
 
     def clear(self, residuals: np.ndarray, chains: np.ndarray) -> None:
@@ -376,9 +381,9 @@ class _OneSet:
         members = fits[0]._pieces.members[here]
         signs, along = fits[0]._sign[members], np.zeros((directions, chains.size), dtype=np.float32)
         of_records = np.zeros((genotypes.codes.place.size, chains.size))
-        _by_record(genotypes.record, signs, steps, of_records)
         for place, own in enumerate(common.weighed):
             own.along(here, signs, steps, np.flatnonzero(common.covered[common.owner] == place), along)
+        _by_record(genotypes.record, signs, steps, of_records)
         after, helped = fits[0]._at_hand(then, genotypes.codes, start, tile), list[Future[_Ready | None]]()
 
         def beside() -> _Ready | None:
@@ -521,18 +526,17 @@ class PieceChains:
                 own /= each * self.visits
         return sums
 
-    def resize(self, factors: np.ndarray, targets: np.ndarray) -> None:
-        """Every chain's effects times its factor c, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising order: W^1/2 (z - C g),
-        what the residuals are without any effect. They follow without a read, for their distance from the target goes as the effects do."""
+    def resize(self, factors: np.ndarray, residuals: np.ndarray) -> None:
+        """Every chain's effects times its factor c, and the variances they are drawn from times c^2. ``residuals`` [chains, n]: what the effects then leave of the target. They come from
+        the effects and not from the residuals before, whose rounding a large factor would make as large as a score."""
         factors = np.asarray(factors, dtype=np.float64)
         self.sizes += 2.0 * np.log(factors)
-        for effect, residual, factor, trait in zip(self.effect, self._residuals, factors, self._owner, strict=True):
+        for effect, factor in zip(self.effect, factors, strict=True):
             effect[:] = effect * factor
-            residual *= factor
-            residual += (1.0 - factor) * targets[trait]
+        self._residuals[:] = residuals
 
     def measured(self, targets: np.ndarray) -> np.ndarray:
-        """r'r, e'e and e'target of each chain [3, chains], where its effects explain e = target - r, ``targets`` as for ``resize``: they give the noise, and what a factor of the effects changes.
+        """r'r, e'e and e'target of each chain [3, chains], where its effects explain e = target - r, with ``targets`` [trait][n]: they give the noise, and what a factor of the effects changes.
         e'e is added up by itself. As a difference of the other sums it would be their rounding where the effects are next to nothing, and could lie below 0."""
         sums = []
         for residual, trait in zip(self._residuals, self._owner):

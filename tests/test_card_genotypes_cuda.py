@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.card_genotypes import CardGenotypes, Covariates, People
+from sv_pgs.card_shares import CHUNK, by_chunk
 from sv_pgs.compute_budget import _try_import_cupy
 from tests.packed import packed_genotypes
 
@@ -102,6 +103,16 @@ def test_a_column_alone_has_the_same_bits(directly: bool) -> None:
     alone = _run(codes, covariates, weights, residuals[2:3], steps[:, 2:3], OWNER[2:3], directly=directly)
     for one, other in zip((*together[1], *together[2], together[3], together[4]), (*alone[1], *alone[2], alone[3], alone[4])):
         np.testing.assert_array_equal(one[2], other[0])
+
+
+def test_a_pair_of_rows_has_the_same_sums_whatever_rows_stand_beside_it() -> None:
+    rng = np.random.default_rng(7)
+    one, other = rng.standard_normal((21, PADDED)).astype(np.float32), rng.standard_normal((22, PADDED))
+    together = by_chunk(cupy, cupy.asarray(one), cupy.asarray(other)).get()
+    dense = [one[:, start : start + CHUNK].astype(np.float64) @ other[:, start : start + CHUNK].T for start in range(0, PADDED, CHUNK)]
+    np.testing.assert_allclose(together, dense, rtol=0.0, atol=CHUNK * np.finfo(np.float64).eps * np.abs(one).max() * np.abs(other).max())
+    for rows, columns in ((slice(3, 4), slice(5, 6)), (slice(3, 4), slice(None)), (slice(2, 9), slice(4, 7))):
+        np.testing.assert_array_equal(by_chunk(cupy, cupy.asarray(one[rows]), cupy.asarray(other[columns])).get(), together[:, rows, columns])
 
 
 def test_the_tile_holds_every_record_s_values_and_their_powers() -> None:

@@ -381,12 +381,12 @@ class CardSampler:
         owner, sizes = cupy.asarray(laws[:, 0], dtype=np.int32), cupy.asarray(laws[:, 1])
         return _Points(count, *cupy.asarray(filled), len(laws), owner, sizes, cupy.asarray(law_of.ravel(), dtype=np.int32))
 
-    def resize(self, factors: np.ndarray, targets: Any) -> None:
-        """All effects of each chain times its factor, and their variances times its square. ``targets`` [trait][person]: the residuals without any effect."""
-        on_card, residuals = self._cupy.asarray(factors, dtype=np.float64), self.state.residuals
-        self._launch("resize")((factors.size,), (_THREADS,), (residuals, targets, on_card, self.state.owner, np.int32(residuals.shape[1])))
-        self.effect *= on_card.astype(np.float32)
-        self.sizes += 2.0 * np.log(factors)
+    def resize(self, factors: np.ndarray, residuals: np.ndarray, own: Own = EVERY) -> None:
+        """All effects of each of the ``own`` chains times its factor, and their variances times its square. ``residuals`` [column][person]: what these effects leave of everybody's target, as
+        ``held`` has them."""
+        self.effect[:, own.columns] *= self._cupy.asarray(factors, dtype=np.float32)
+        self.state.residuals[own.columns] = self.state.share.placed(self._cupy, residuals)
+        self.sizes[own.columns] += 2.0 * np.log(factors)
 
     def measured(self, targets: Any) -> np.ndarray:
         """r'W^-1 r, e'W^-1 e and e'W^-1 target of each chain [3][column], where its effects explain e = target - r: they give the noise and what a factor of the effects changes."""
@@ -471,7 +471,9 @@ class CardSampler:
                 self.add_up(number, drawn, self.sums)
                 self._visits[number, counted] += self._passes
             state.share.hand_round(steps, spans)
-            self._launch("take")((columns,), (_THREADS,), (members, group.scales, self.effect, steps, count, np.int32(columns)))
+            self._launch("take")((columns,), (_THREADS,), (
+                members, group.scales, prior.squares, state.owner, self.effect, steps, count, np.int32(columns), np.int32(prior.squares.shape[1]),
+            ))
             genotypes.there(group, steps, state)
         if moved is not None:
             state.steps *= moved

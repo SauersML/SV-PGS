@@ -217,7 +217,7 @@ def main() -> None:
                 rounds, count = given.joint
                 for way, before in (("joint", None), ("joint, limited", joint_law.limited(alone, columns, base))):
                     began, found = time.perf_counter(), joint_law.joint(alone, columns, base, rounds, count, pool, before=before)
-                    # One start's chains, then the other's.
+                    # One half of the chains, then the other.
                     states, numbers = (values.reshape(count, -1, values.shape[1])[np.argsort(np.arange(count) % 2, kind="stable")] for values in (found["states"], found["draws"]))
                     some = numbers[:, np.linspace(0, numbers.shape[1] - 1, joint_law.STATES).astype(int)]
                     write(way, rounds, count, time.perf_counter() - began, [[each(own, columns, base) for own in half.reshape(-1, half.shape[2])] for half in np.split(some, 2)],

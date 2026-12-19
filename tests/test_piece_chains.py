@@ -142,26 +142,31 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
     assert not chains.sums.any()
 
 
+def first_trait(problem: dict) -> SimpleNamespace:
+    """What ``rescaled`` asks of a trait: its target, and what effects [members, columns] explain of it [columns, people]."""
+    return SimpleNamespace(target=problem["residuals"][0], explained=lambda effects: (problem["projected"][0] @ effects).T)
+
+
 def test_the_overall_size_is_drawn_with_the_effects() -> None:
     """After every read all of a chain's effects and their variances go by a factor (``posterior_chains.rescaled``): the effects then have the posterior averaged over sizes."""
     problem, count = linked_problem(1), 16
     noise, random = np.repeat(problem["noise"], count), np.random.default_rng(3)
     chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=2, seed=5)
 
-    def prior(size: float, beside: float) -> float:
-        return -0.5 * ((size - np.log(beside) - 1.0) / 1.2) ** 2
+    def prior(size: float) -> float:
+        return -0.5 * ((size - 1.0) / 1.2) ** 2
 
     sizes = []
     for turn in range(3_100):
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-        rescaled(chains, problem["residuals"][:1], noise, noise, [prior] * count, random)
+        rescaled(chains, first_trait(problem), noise, noise, [prior] * count, random)
         if turn >= 100:
             sizes.append(chains.sizes.copy())
     places = np.linspace(-6.0, 8.0, 57)
     exactly = [exact(problem | {"log_scale": problem["log_scale"] + place}) for place in places]
-    weight = np.array([evidence + prior(place, problem["noise"][0]) for place, (evidence, _moments) in zip(places, exactly)])
+    weight = np.array([evidence + prior(place - np.log(problem["noise"][0])) for place, (evidence, _moments) in zip(places, exactly)])
     weight = np.exp(weight - np.logaddexp.reduce(weight))
     of, own = dict(zip(SUMS, np.moveaxis(chains.averages(), 1, 0))), np.mean(sizes, axis=0)
     found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"], "size": own[:, None]}
@@ -183,19 +188,22 @@ def test_the_overall_size_is_drawn_where_the_effects_are_next_to_nothing() -> No
     """The square of what they explain was a difference of two sums of about the same size. Where rounding left it below 0, the likelihood rose with the size for ever, and so did the search for the next
     one, under a prior that is as wide as that of a law with a few strong effects."""
     problem, count, asked = linked_problem(1), 16, []
-    noise, target = np.repeat(problem["noise"], count), problem["residuals"][:1]
+    noise, trait = np.repeat(problem["noise"], count), first_trait(problem)
     chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=2, seed=5)
     read(chains, problem, noise)
     # What they explain is then a share of 1e-18 of the trait, or less.
-    chains.resize(np.full(count, 1e-9), target)
+    chains.resize(np.full(count, 1e-9), trait.target - 1e-9 * trait.explained(chains.states().T))
 
-    def prior(size: float, beside: float) -> float:
+    def prior(size: float) -> float:
         asked.append(size)
         assert len(asked) < 10_000, "it doesn't end"
-        return -0.5 * ((size - np.log(beside)) / 40.0) ** 2
+        return -0.5 * (size / 40.0) ** 2
 
-    rescaled(chains, target, noise, noise, [prior] * count, np.random.default_rng(3))
+    rescaled(chains, trait, noise, noise, [prior] * count, np.random.default_rng(3))
     assert np.isfinite(chains.sizes).all() and np.isfinite(chains.effect).all()
+    # A larger size must not make the residuals' rounding as large as itself.
+    assert chains.sizes.max() > 0.0
+    assert_residuals(problem, np.zeros(count, dtype=np.int64), chains, chains.residuals())
 
 
 def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
@@ -210,10 +218,11 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 
     assert abs(_factor(high, np.random.default_rng(2))) < 1e-6
 
-    chains, target, taken = 4_000, np.array([0.6, 0.8]), []
-    # The effects explain the whole trait, so the best factor is 1.
-    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.ones(chains), np.ones(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
-    rescaled(moving, [target], np.full(chains, 1e-24), np.ones(chains), [lambda _size, _beside: 0.0] * chains, np.random.default_rng(3))
+    chains, taken = 4_000, []
+    # One person, and one effect that explains the whole trait, so the best factor is 1.
+    trait = SimpleNamespace(target=np.ones(1), explained=lambda effects: effects.T)
+    moving = SimpleNamespace(states=lambda: np.ones((chains, 1)), sizes=np.zeros(chains), resize=lambda factors, _residuals: taken.append(factors))
+    rescaled(moving, trait, np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
     # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
     moves = (taken[0] - 1.0) / 1e-12
     assert abs(moves.mean()) < 0.06 and abs(np.mean(np.square(moves)) - 2.0 / 3.0) < 0.06
@@ -228,8 +237,9 @@ def test_a_chain_never_holds_more_than_counted() -> None:
     problem = linked_problem(1, samples=samples)
     model = model_of(problem)
 
-    def most(count: int) -> tuple[int, int]:
-        tracemalloc.start()
+    def most(count: int, traced: bool = True) -> tuple[int, int]:
+        if traced:
+            tracemalloc.start()
         try:
             chains = chains_over(problem, {0: (model, count)}, source=source, sets=2 * np.arange(count) // count, passes=1, seed=1)
             made = tracemalloc.get_traced_memory()[1]
@@ -239,8 +249,9 @@ def test_a_chain_never_holds_more_than_counted() -> None:
         finally:
             tracemalloc.stop()
 
+    # The first rounds only compile the loops, which takes twice as long while memory is traced.
     for count in (few, many):
-        most(count)
+        most(count, traced=False)
     counted = chains_bytes(many, 8, samples, 3) - chains_bytes(few, 8, samples, 3)
     made, whole = np.subtract(most(many), most(few))
     assert made <= whole <= 1.001 * counted <= 1.05 * whole
@@ -505,9 +516,10 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     assert np.all(chains.effect[:, moved] != before[:, moved])
     assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
     # All effects at once by a factor.
-    before = chains.states().copy()
-    chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"])
-    np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
+    before, factors = chains.states().copy(), np.linspace(0.5, 2.0, 6)
+    grown = factors[:, None] * before
+    chains.resize(factors, np.stack([problem["residuals"][model] - problem["projected"][model] @ effect for model, effect in zip(models, grown, strict=True)]))
+    np.testing.assert_allclose(chains.effect, grown, rtol=1e-6)
     residuals = chains.residuals()
     assert_residuals(problem, models, chains, residuals)
     targets = problem["residuals"][models]
@@ -745,7 +757,7 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
     here, there, plain = (chains_over(problem, {2: (model_of(problem, 2), 3)}, sets=range(3), passes=2, seed=6) for _place in range(3))
     for _turn in range(2):
         read(here, problem, noise)
-    here.resize(factors, problem["residuals"][[2]])
+    here.resize(factors, problem["residuals"][2] - (factors[:, None] * here.states()) @ problem["projected"][2].T)
     held = here.held()
     there.go_on(**held)
     plain.go_on(**held | {"sizes": np.zeros(3)})

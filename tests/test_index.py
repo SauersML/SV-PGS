@@ -109,6 +109,9 @@ def test_a_commit_that_is_only_checked_out_says_where_the_scripts_stand() -> Non
     assert index.versions_named(scripts) == {"e4737871"}
     assert index.versions_named(fits + scripts + "By e4737871 it is .3.") == {"a4c4258a", "00588216", "e4737871"}
     assert index.versions_named("`a4c4258a`\n    git checkout e00102c6 -- sv_pgs\n") == {"a4c4258a", "e00102c6"}
+    linked = "[{0}](https://github.com/{1}/commit/{0}7534cff71bf829e2b9c6fb97bf58cf61)"
+    assert index.versions_named("`a4c4258a` beside GMRM " + linked.format("f561d2c4", "medical-genomics-group/gmrm")) == {"a4c4258a"}
+    assert index.versions_named(linked.format("a4c4258a", "SauersML/SV-PGS")) == {"a4c4258a"}
     held = SimpleNamespace(files=set(), holds=lambda commit, file: file == "benchmarks/gain.py")
     assert index.scripts_of("gain", fits + scripts, (), held) == (["`gain.py` at e4737871"], [])
 
@@ -132,5 +135,6 @@ def test_the_commit_of_another_tools_rows_is_no_version() -> None:
     ours, ridge = {"method": "svpgs", "commit": "0c139f4c"}, {"method": "ridge", "commit": "d4a9190a"}
     assert index.versions_fitted([ours, ridge], "By `d4a9190a`.") == {"0c139f4c"}
     assert index.versions_fitted([ours, ridge], "| version | r2 |\n|---|---|\n| `b85dbb88`, one start | .052 |\n") == {"0c139f4c", "b85dbb88"}
+    assert index.versions_fitted([ours], "Measured with c0a5a5bd: 100,000 people.\n\n| traits | seconds |\n|---|---|\n| 1 | 159 |\n") == {"0c139f4c", "c0a5a5bd"}
     assert index.versions_fitted([ridge], "") == {"d4a9190a"}
     assert index.versions_fitted([{"r2": ".3"}], "| `b85dbb88` | .052 |\n") == set()

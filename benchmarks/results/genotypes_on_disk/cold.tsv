@@ -1,0 +1,10 @@
+way	compressed_GB	cold_seconds	cold_GB_per_second	cold_busy_processors	warm_seconds	warm_busy_processors	load
+disk alone	0.80	0.24	3.31	2.7	0.11	4.7	103
+as it is	0.80	2.89	0.28	10.0	2.48	11.3	104
+read ahead	0.80	2.72	0.29	10.8	2.33	11.5	105
+as it is	0.83	2.99	0.28	10.1	2.48	11.7	107
+read ahead	0.80	2.71	0.30	11.0	2.54	11.4	108
+disk alone	0.87	0.27	3.18	4.2	0.06	9.3	108
+read ahead	0.76	2.61	0.29	11.3	2.39	11.7	109
+disk alone	0.81	0.35	2.32	3.0	0.08	7.8	109
+as it is	0.80	3.01	0.27	10.2	2.73	11.2	110

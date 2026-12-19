@@ -41,12 +41,37 @@ The newer version reads the next records while it packs some, compares 64 people
 | 4,096 | 6.7 | 9.6 |
 | 8,192 | 6.1 | 10.7 |
 
-The package takes 256 records for each thread, 4,096 here, for twice as many hold twice the memory. Since 47962234 the arrays that hold the codes are no longer written to directly, because something that still looked at
+The package then took 256 records for each thread, 4,096 here, for twice as many hold twice the memory. Since 47962234 the arrays that hold the codes are no longer written to directly, because something that still looked at
 them could keep them from growing. That copy costs 4.3% (standard error 0.6%) when several threads make it, and 12.8% (2.7%) with one. With both changes packing takes 29.7% (1.7%) less time than in 4598b58c
 (`copy.tsv`, eight times each, in turns).
 
+**A group a thread.** Pieces that all threads share make each of them wait for the slowest, several times a piece. Since 3fa21020 a thread takes 512 records from the store to their packed form alone and then
+takes the next ones. That takes 37.3% (standard error 1.6%) less time than in b0421df2 and gives the same codes. Medians of six times in turns, for 262,144 records on 16 threads of an EPYC 9534 (`groups.tsv`):
+
+| Way | Seconds | Seconds per million records | Processors busy, of 16 |
+|---|---|---|---|
+| pieces that all threads share | 4.46 | 17.0 | 9.3 |
+| a group a thread | 2.81 | 10.7 | 14.6 |
+
+It isn't free: beside the codes it held 1.39 GB in its first turns, against 1.20 to 1.21 GB before. Its later turns held 1.03 to 1.16 GB, probably because the process keeps
+memory that an earlier turn gave back, so the first ones count. That is more than the 1.35 GB allowed beforehand: the time passed and the memory didn't, and it still doesn't.
+
 **What didn't help.** With all codes in pages of 2 MB a whole read took 1.3% longer (standard error 0.9%), and with none 0.4% longer (0.7%), so nothing was built for it (`pages.tsv`, 28 times each on 8 threads). Memory that is
 kept from piece to piece took about a tenth off at 4,096 records a piece, less than the 15% asked for beforehand.
+
+Laying the runs of a group one behind another, not at fixed places, brought the memory beside the codes from 1.55 to 1.65 GB down to 1.25 to 1.41 GB on an EPYC 7763.
+It took 3.1% more time (standard error 0.6%) where 2% were allowed beforehand, so it was taken back out (`runs.tsv`, six times each in turns, 16 threads).
+
+Asking a network disk for the coming groups ahead of time took 9.5% (standard error 2.4%) off a cold read, less than the 15% asked for beforehand, so it isn't built. The disk is a small part of that time.
+Medians of three times each, in turns, on 16 threads of an EPYC 7763 (`cold.tsv`):
+
+| Way | Seconds, cold | Seconds, in memory already |
+|---|---|---|
+| read the compressed bytes only | 0.27 | 0.08 |
+| read and pack, as it is | 2.99 | 2.48 |
+| read and pack, asking ahead | 2.71 | 2.39 |
+
+The disk alone gave 2.3 to 3.3 GB a second. Cold means that this machine had dropped the bytes from its memory; the disk's own servers may still have held them. A local disk wasn't measured.
 
 **Not shown.** A whole fit, or a yes/no trait. A file that is larger than the memory: this one fitted, so nothing had to give way for it. Why a file that is wholly in memory is slower than memory. The machine had other
 work, 28 to 59 busy threads of 128, so single times scatter by a tenth.
@@ -59,11 +84,14 @@ work, 28 to 59 busy threads of 128, so single times scatter by a tenth.
     uv run python -m benchmarks.filed_genotypes FOLDER --store OUT/store --records 65536 --columns 64 --traits 4 --rounds 6
     uv run python -m benchmarks.reading_in OUT/store FOLDER --records 262144 --ways memory,file,file,memory
 
+The older version was timed by its own copy of the last line's script, in a checkout of d5b27305 and in turns with the newer one. On 16 threads of an EPYC 7763 the last two lines and both turns of the older
+version took less than 14 minutes; making the store takes longer and isn't counted. Bringing the genotypes in held at most 7.5 GB.
+
 The later comparisons stand in tags with their scripts, and take the same store:
 
     git checkout experiment/genotypes_on_disk/4539e23d && uv run python -m benchmarks.packing_pieces OUT/store
     git checkout experiment/genotypes_on_disk/a664e784 && uv run python -m benchmarks.packing_ways OUT/store
     git checkout experiment/genotypes_on_disk/ce283f0d && uv run python -m benchmarks.huge_pages OUT/store
-
-The older version was timed by its own copy of the last line's script, in a checkout of d5b27305 and in turns with the newer one. On 16 threads of an EPYC 7763 the last two lines and both turns of the older
-version took less than 14 minutes; making the store takes longer and isn't counted. Bringing the genotypes in held at most 7.5 GB.
+    git checkout experiment/genotypes_on_disk/29cf3743 && uv run python -m benchmarks.packing_groups OUT/store
+    git checkout experiment/genotypes_on_disk/6e49046b && uv run python -m benchmarks.packing_runs OUT/store
+    git checkout experiment/genotypes_on_disk/6e49046b && uv run python -m benchmarks.cold_reading OUT/store

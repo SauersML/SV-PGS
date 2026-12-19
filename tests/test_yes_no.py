@@ -21,6 +21,7 @@ def _by_people(codes, values, design, variance, log_weight, reach, pairs, sweeps
     count, people = codes.shape
     effect, slope, height, found, burn = np.zeros(count), np.zeros(design.shape[0]), np.zeros(people), np.zeros((2, count)), sweeps // 5
     height += np.log(values.mean() / (1.0 - values.mean()))
+    term, new = np.log1p(np.exp(height)), np.zeros(people)
     for turn in range(sweeps):
         for place in range(count + design.shape[0] + pairs.shape[0]):
             linked = place >= count + design.shape[0]
@@ -32,8 +33,8 @@ def _by_people(codes, values, design, variance, log_weight, reach, pairs, sweeps
             change = 0.0
             for i in range(people):
                 if column[i] != 0.0:
-                    new = height[i] + step * column[i]
-                    change += values[i] * step * column[i] - np.log1p(np.exp(new)) + np.log1p(np.exp(height[i]))
+                    new[i] = np.log1p(np.exp(height[i] + step * column[i]))
+                    change += values[i] * step * column[i] - new[i] + term[i]
             if inside:
                 for value, way in ((effect[at] + step, 1.0), (effect[at], -1.0)):
                     change += way * np.log(np.exp(log_weight[at] - 0.5 * value * value / variance[at]).sum())
@@ -41,7 +42,10 @@ def _by_people(codes, values, design, variance, log_weight, reach, pairs, sweeps
                 for value, way in ((effect[other] - step, 1.0), (effect[other], -1.0)):
                     change += way * np.log(np.exp(log_weight[other] - 0.5 * value * value / variance[other]).sum())
             if np.log(np.random.random()) < change:
-                height += step * column
+                for i in range(people):
+                    if column[i] != 0.0:
+                        height[i] += step * column[i]
+                        term[i] = new[i]
                 if inside:
                     effect[at] += step
                     if linked:

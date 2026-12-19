@@ -11,7 +11,7 @@ from sv_pgs.config import InputError
 from sv_pgs.finished import NOT_STATED
 from sv_pgs.score_files import PublishedScore, read_score
 
-SITES = (("chr1", 100, "A", "G"), ("chr1", 200, "C", "T"), ("chr1", 300, "G", "GAT"), ("chr2", 50, "T", "C"), ("chr2", 90, "A", "C"), ("chr2", 120, "A", "T"), ("chr2", 150, "A", "C"), ("chr2", 150, "A", "G"))
+SITES = (("chr1", 100, "A", "G"), ("chr1", 200, "C", "T"), ("chr1", 300, "G", "GAT"), ("chr2", 50, "T", "C"), ("chr2", 90, "A", "C"), ("chr2", 120, "A", "T"), ("chr2", 150, "A", "C"), ("chr2", 150, "A", "G"), ("chrX", 1_000_000, "A", "G"), ("chrX", 5_000_000, "A", "G"))
 COLUMNS = ("chr_name", "chr_position", "effect_allele", "other_allele", "effect_weight")
 
 
@@ -34,7 +34,7 @@ def _score(folder: Path, rows: list[tuple[object, ...]], columns: tuple[str, ...
 def test_an_effect_is_that_of_the_allele_which_the_store_counts(tmp_path: Path, packed: bool) -> None:
     score = _score(tmp_path, [
         (2, 50, "C", "T", 0.4), (1, 100, "G", "A", 0.1), ("chr1", 200, "C", "T", 0.2), (1, 300, "GAT", "G", -0.3),
-        (1, 101, "G", "A", 0.5), (2, 90, "G", "A", 0.6), ("X", 90, "C", "A", 0.7), (25, 90, "C", "A", 0.8),
+        (1, 101, "G", "A", 0.5), (2, 90, "G", "A", 0.6), ("Y", 90, "C", "A", 0.7), ("MT", 90, "C", "A", 0.8),
     ], packed=packed)
     assert score.name == "PGS000001"
     assert score.rows.tolist() == [0, 1, 2, 3]
@@ -47,6 +47,16 @@ def test_an_effect_is_that_of_the_allele_which_the_store_counts(tmp_path: Path, 
     assert "lines left out because they have no place on chromosomes 1 to 22" in said[1] and said[1].endswith(": 2")
     # .25 and .36 of 2.04 aren't there, .49 and .64 are on the other chromosomes: imputing wouldn't bring most of it.
     assert said[2].endswith("29% is in variants that the store lacks, and 55% in lines left out")
+
+
+@pytest.mark.parametrize("name", ["X", "chrX", 23])
+def test_x_is_found_by_each_of_its_names_and_where_a_man_has_one_copy_that_is_said(tmp_path: Path, name: str | int) -> None:
+    score = _score(tmp_path, [(name, 5_000_000, "A", "G", 0.4), (1, 100, "G", "A", 0.2), (name, 1_000_000, "G", "A", 0.4), (name, 5_000_001, "G", "A", 0.1)])
+    assert score.rows.tolist() == [0, len(SITES) - 2, len(SITES) - 1]
+    np.testing.assert_allclose(score.effects, [0.2, 0.4, -0.4])
+    # The one at 1,000,000 is in the end that Y shares. .16 of .37 is on the other.
+    assert score.said()[1].startswith("PGS000001: 1 of these variants, with 43% of the sum of its squared weights, are on chromosome X")
+    assert len(_score(tmp_path, [(name, 1_000_000, "G", "A", 0.4)]).said()) == 1
 
 
 def test_imputing_is_advised_where_the_store_lacks_most_of_what_is_missing(tmp_path: Path) -> None:

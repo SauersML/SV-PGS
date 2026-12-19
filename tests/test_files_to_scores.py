@@ -9,8 +9,10 @@ from sv_pgs.artifact import load_model, predict, write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fit_model import write_model
+from sv_pgs.genome_build import BUILDS, _places
 from sv_pgs.genotype_files import SITES_FILE, import_genotypes
 from sv_pgs.other_records import carried_over
+from sv_pgs.x_copies import X, outside_the_ends
 
 PEOPLE, TRAINED, SILENT = 300, 240, 60
 SNV, MIRRORED, ABSENT, IMPUTED, COPIES = range(5)
@@ -110,3 +112,56 @@ def test_a_new_person_s_prediction_is_the_trait_that_the_genotypes_say_in_its_ow
     assert said[0].startswith(f"{len(rows) - 11} of the {len(rows)} records") and "2 of its 2 structural" in said[0] and any(line.startswith("1 of them") for line in said)
     expected = 3.0 + 0.5 * age[new] + 0.5 * (calls[SNV] + values[SNV, trained].mean()) + 0.4 * calls[IMPUTED] - 0.5 * calls[COPIES]
     assert np.sqrt(np.mean(np.square(second.linear_predictor[:, 0] - expected))) < 0.2 * expected.std()
+
+
+def test_a_man_s_score_is_the_same_however_his_file_writes_his_x(tmp_path: Path) -> None:
+    """Two SNVs outside the ends of X act by a known amount per allele, in men and women, and a man's one copy counts as two. New people come from files that write it as 1/1, as 1 and as a dosage of 1,
+    lack a record, and have the other allele of one that acts."""
+    rng, snvs, first, second, lacking = np.random.default_rng(12), 40, 5, 20, 30
+    places, change = _places(X)[BUILDS.index("GRCh38")]
+    common = np.flatnonzero(outside_the_ends(places, "GRCh38"))
+    chosen = common[:: common.size // snvs][:snvs]
+    man, haplotypes = rng.random(PEOPLE) < 0.5, rng.random((2, snvs, PEOPLE)) < 0.5
+    carried = haplotypes[0] + np.where(man, False, haplotypes[1]).astype(int)
+    counts = np.where(man, 2 * carried, carried)
+    expected = 3.0 + 0.5 * man + 0.6 * counts[first] - 0.4 * counts[second]
+    trained = np.arange(PEOPLE) < TRAINED
+    calls = np.array(["0/0", "0/1", "1/1"])
+    ways = {
+        "two": ("GT", lambda own: calls[np.where(man, 2 * own, own)]), "one": ("GT", lambda own: np.where(man, np.array(["0", "1", "."])[own], calls[own])), "dosage": ("DS", lambda own: own.astype(str)),
+    }
+
+    def store_of(name: str, way: str, people: np.ndarray, turned: int | None = None, without: int | None = None) -> Path:
+        form, shown = ways[way]
+        lines = ["##fileformat=VCFv4.2", "##contig=<ID=chrX>", '##FORMAT=<ID=GT,Number=1,Type=String,Description="g">', '##FORMAT=<ID=DS,Number=A,Type=Float,Description="d">',
+                 "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *(f"person{person}" for person in people)])]
+        for number, (at, own) in enumerate(zip(chosen, carried, strict=True)):
+            alleles = ["A", "G" if change[at] == 0 else "C"]
+            if number == turned:
+                alleles, own = alleles[::-1], np.where(man, 1, 2) - own
+            if number != without:
+                lines.append("\t".join(["chrX", str(places[at]), ".", *alleles, ".", ".", ".", form, *shown(own)[people]]))
+        (tmp_path / f"{name}.vcf").write_text("\n".join(lines) + "\n")
+        import_genotypes([tmp_path / f"{name}.vcf"], tmp_path / name, None, 1, 1 << 30)
+        return tmp_path / name
+
+    everybody, new = np.arange(PEOPLE), np.flatnonzero(~trained)
+    store = store_of("store", "two", everybody)
+    np.savez(
+        tmp_path / "cohort.npz", research_ids=np.array([f"person{person}" for person in everybody]), store_columns=everybody, covariates=man[:, None].astype(float), covariate_names=np.array(["sex"]),
+        covariate_columns=np.array([[True]]), targets=np.where(trained, expected + 0.2 * rng.normal(size=PEOPLE), 1000.0)[:, None], training=trained[:, None], model_names=np.array(["trait"]),
+        trait_types=np.array(["quantitative"]),
+    )
+    assert write_model(store, tmp_path / "cohort.npz", tmp_path / "model", detect_compute_budget()) == {}
+    scores, rows = {}, np.asarray(load_model(tmp_path / "model").scoring[0].store_rows)
+    assert {first, second, lacking} <= set(rows.tolist())
+    for way in ways:
+        theirs = store_of(f"new_{way}", way, new, turned=second, without=lacking)
+        with DosageStore.open(theirs) as opened:
+            moved, said = carried_over(load_model(tmp_path / "model"), store / SITES_FILE, opened, theirs / SITES_FILE, None)
+            scores[way] = predict(moved, opened, np.arange(new.size), man[new, None].astype(float), detect_compute_budget()).linear_predictor[:, 0]
+        assert said[0].startswith(f"{rows.size - 1} of the {rows.size} records"), way
+    np.testing.assert_array_equal(scores["one"], scores["two"])
+    np.testing.assert_array_equal(scores["dosage"], scores["two"])
+    for who in (man[new], ~man[new]):
+        assert np.sqrt(np.mean(np.square(scores["two"][who] - expected[new][who]))) < 0.2 * expected[new].std()
