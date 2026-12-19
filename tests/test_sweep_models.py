@@ -264,6 +264,24 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert oracle_of([0])._solve_models([0], starts, [None]) == [None]
 
 
+def test_an_abandoned_cold_solve_leaves_a_higher_measured_need(tmp_path: Path) -> None:
+    """The first call measures the cold solve's need. Close by, the carried solve takes fewer passes, so the cold one is
+    abandoned at that budget: it needs more than the budget, and the need measured before stands."""
+    from sv_pgs.scale_mixture import MixtureHyperparameters
+
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    oracle, start = oracle_of([0]), starts[0]
+    assert oracle([start])[0] is not None
+    need, before = int(oracle._cold_need[0]), int(oracle.model_passes[0])
+    assert need == before
+    near = MixtureHyperparameters(coefficients=start.coefficients * 0.999, log_smoothing=start.log_smoothing.copy())
+    assert oracle([near])[0] is not None
+    # The carried solve's passes and as many of the cold one's, which would have needed more.
+    carried, odd = divmod(int(oracle.model_passes[0]) - before, 2)
+    assert odd == 0 and carried + 1 < need
+    assert int(oracle._cold_calls[0]) == 1 and int(oracle._cold_need[0]) == need
+
+
 def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
     """The group's solves run side by side, every round's sweeps one pass,
     and reach the states the one-model solves reach, bit for bit, in the same passes of each model; an oracle call,

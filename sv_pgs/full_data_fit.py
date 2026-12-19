@@ -1520,7 +1520,8 @@ class _FullDataMeanField:
         (``_solve_models``).
 
         A cold solve gets as many passes as the model's carried solve took, so one known to need more is not run. Its need is
-        measured by the first call, which starts there, and by every cold solve that runs. An old need can exceed today's, so
+        measured by the first call, which starts there, and by every cold solve that reaches its fixed point; one abandoned at
+        its budget can only raise it. An old need can exceed today's, so
         the cold solve also runs at the model's 1st, 2nd, 4th, 8th, ... budgeted call: one that has become quick is found within
         a doubling of the calls so far, at about log2 R extra solves in R calls."""
         solved = once("fixed points", lambda: self._solved_anew(hyperparameters, solving), owner=self)
@@ -1558,7 +1559,8 @@ class _FullDataMeanField:
             for model, outcome in zip(running, self._solve_models(running, hyperparameters, [budgets[model] for model in running])):
                 used = int(self.model_passes[model] - before[model])
                 if isinstance(outcome, _PassBudget):
-                    self._cold_need[model] = used + 1
+                    # Abandoned: it needs more than it had, which says nothing against a higher need measured before.
+                    self._cold_need[model] = max(int(self._cold_need[model]), used + 1)
                     continue
                 if outcome is not None:
                     self.refusals.append(f"{type(outcome).__name__}: {outcome}")
