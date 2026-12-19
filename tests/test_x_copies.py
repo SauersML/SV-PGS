@@ -13,7 +13,7 @@ from sv_pgs.config import InputError
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.genotype_files import X_FILE, import_genotypes
 from sv_pgs.tables import read_table
-from sv_pgs.x_copies import X, outside_the_ends, untold
+from sv_pgs.x_copies import _AT_PLACES, X, outside_the_ends, untold, who_has_one
 
 MEN, WOMEN, SNVS = 9, 11, 60
 PEOPLE = [f"P{person}" for person in range(MEN + WOMEN)]
@@ -207,6 +207,22 @@ def test_three_unclear_people_of_150_go_through(tmp_path: Path, capsys: pytest.C
     _codes, _store, x_copies = _import(_vcf(tmp_path / "none.vcf", sites, "GT", shown, people), "none")
     assert x_copies == [*right[:2], "2", *right[3:]]
     assert "3 of them have too few calls there to be sure" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ways", [(2,), (1, 2)])
+def test_how_a_file_writes_the_one_copy_is_learned_from_all_its_people(ways: tuple[int, ...]) -> None:
+    """With ten SNVs one woman in twenty has no value of 2. In a file that writes the one copy as 2 that doesn't make her a man, and another file may write it as 1.
+    Five of 500 is the limit because over 200 seeds 4 women and no man were wrong on average; with the better way chosen for each person it was 34 women."""
+    rng, man = np.random.default_rng(9), np.arange(1000) % 2 == 0
+    files = []
+    for way in ways:
+        haplotypes = rng.random((2, 10, man.size)) < 0.5
+        values = np.where(man, way * haplotypes[0], haplotypes[0].astype(int) + haplotypes[1])
+        counts = np.zeros((_AT_PLACES + 2 * len(genome_build.BUILDS), man.size), dtype=np.int64)
+        counts[_AT_PLACES + 2 * ON_38], counts[_AT_PLACES + 2 * ON_38 + 1] = (values == 1).sum(axis=0), (values == 2).sum(axis=0)
+        files.append(counts)
+    one, _wrong = who_has_one(files, "GRCh38", {})
+    assert np.sum(one & ~man) <= 5 and np.sum(~one & man) <= 5
 
 
 def test_a_covariate_that_tells_men_from_women_is_enough() -> None:
