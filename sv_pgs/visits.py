@@ -17,7 +17,7 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.exponentials import WIDEST, exponential, logarithm, normal
 from sv_pgs.host_kernels import launch
-from sv_pgs.lanes import LANES, STATE, ahead, begin, every, larger, largest, last, reached, read, read_whole, size_of, total, uniform, upwards, where, write
+from sv_pgs.lanes import LANES, STATE, ahead, begin, every, larger, largest, last, of_lane, reached, read, read_whole, single, size_of, total, uniform, upwards, where, write
 from sv_pgs.piece_sweeps import _UNIT, _add_row
 
 SUMS = ("mean", "square of the mean", "variance", "shift")
@@ -347,12 +347,13 @@ def _visit(first, close, terms, start, own, per, lots, counts, effect, node, mov
     """Each member of a block in turn is drawn given all others; ``sizes`` are its steps in the units of ``moved``. An effect is told in the units in which its likelihood has the width 1. There it has the pull ``start`` when the
     visits to the piece begin, ``per`` is how much a step of another moves it for each unit of their correlation, and ``own`` is 1, or 0 for a member that doesn't vary. Where the pass ``counts``, the law's mean, its
     square, the variance and the pull go into the ``tally`` [members, ``SUMS``], and the nodes' weights, plain and times the squared pull, into ``seen``."""
-    rows, nodes, zero = sizes.shape[0], terms.shape[2], every(np.float32(0.0))
+    rows, nodes, room, zero, one = sizes.shape[0], terms.shape[2], lots.shape[1], every(np.float32(0.0)), every(np.float32(1.0))
     for r in range(rows):
         here[r] = moved[first + r] - _inner(load, (first + r) * load.shape[1], way, 0, way.shape[0])
     for r in range(rows):
-        j, held = first + r, effect[first + r]
-        pull = start[j] + own[j] * held - per[j] * here[r]
+        j = first + r
+        held, each = single(effect, j), single(per, j)
+        pull = single(start, j) + single(own, j) * held - each * here[r]
         square, at = pull * pull, j * KINDS * nodes
         half = every(np.float32(0.5) * square)
         whole = middle = lost = spread = zero
@@ -366,15 +367,15 @@ def _visit(first, close, terms, start, own, per, lots, counts, effect, node, mov
             write(upto, v, whole)
         sums = upwards(whole)
         everything = last(sums)
-        # First a lane by the sums of the lanes, then a node by the sums within it.
-        lane = reached(whole, sums, every(lots[0, j] * everything))
-        within, before = lots[1, j] * upto[nodes - LANES + lane], 0
+        # A lane by the sums of the lanes, and a node by the sums within it. Every lane looks for its own node, so that this needn't wait until the lane is known.
+        lane = reached(whole, sums, every(single(lots, j) * everything))
+        within, before = every(single(lots, room + j)) * whole, zero
         for v in range(0, nodes - LANES, LANES):
-            before += upto[v + lane] <= within
-        chosen = before * LANES + lane
-        variance = terms[j, 2, chosen]
-        new = pull * variance + np.sqrt(variance) * lots[2, j]
-        size = per[j] * (new - held)
+            before = before + where(read(upto, v), within, zero, one)
+        chosen = np.int64(of_lane(before, lane)) * LANES + lane
+        variance = single(terms, at + 2 * nodes + chosen)
+        new = pull * variance + np.sqrt(variance) * single(lots, 2 * room + j)
+        size = each * (new - held)
         effect[j], node[j], sizes[r] = new, chosen, size * np.float32(_UNIT)
         for q in range(0, BLOCK, LANES):
             write(here, q, read(here, q) + every(size) * read(close, r * BLOCK + q))

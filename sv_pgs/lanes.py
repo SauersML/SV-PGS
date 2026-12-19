@@ -102,6 +102,16 @@ def last(_context, a):
 
 
 @intrinsic
+def of_lane(_context, a, lane):
+    """The number in this ``lane``."""
+
+    def code(_context, builder, _kinds, values):
+        return builder.extract_element(*values)
+
+    return signature(types.float32, EIGHT, types.int64), code
+
+
+@intrinsic
 def reached(_context, own, sums, target):
     """The first lane whose number in ``sums``, those of its ``own`` numbers and the ones before (``upwards``), is above the ``target``, else the last that counts. A lane whose own rounding hides in the sum of all
     doesn't count: it has no share, though rounding may lift the sum there."""
@@ -229,6 +239,16 @@ def read(_context, array, at):
         return builder.load(_place(context, builder, kinds.args[0], *values), align=np.dtype(np.float32).itemsize)
 
     return signature(EIGHT, array, types.int64), code
+
+
+@intrinsic
+def single(_context, array, at):
+    """The one number ``at`` of an array, with ``at`` as in ``read``: never counted from the end, so nothing is asked about its sign."""
+
+    def code(context, builder, kinds, values):
+        return builder.load(_place(context, builder, kinds.args[0], *values, NUMBERS.element), align=np.dtype(np.float32).itemsize)
+
+    return signature(types.float32, array, types.int64), code
 
 
 @intrinsic
