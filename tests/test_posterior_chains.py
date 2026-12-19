@@ -123,8 +123,23 @@ def test_chains_read_on_until_the_size_of_their_score_is_certain(away: float) ->
     """Free chains of a known spread. They are certain where they began at home, not where that was three deviations of their size away or where a pair stands apart."""
     random = np.random.default_rng(7)
     sizes, products = 0.2 * random.standard_normal((64, CHAINS)), 10.0 + random.standard_normal((64, CHAINS))
-    assert posterior_chains._certain(products, sizes, np.full(CHAINS, 0.2 * away), 2) == (away == 0.0)
+    moved = np.ones((64, CHAINS), dtype=bool)
+    assert posterior_chains._certain(products, sizes, np.full(CHAINS, 0.2 * away), moved, 2) == (away == 0.0)
     apart = products + np.where(np.arange(CHAINS) < 2, 4.0, 0.0)
-    assert not posterior_chains._certain(apart, sizes, np.zeros(CHAINS), 2)
+    assert not posterior_chains._certain(apart, sizes, np.zeros(CHAINS), moved, 2)
     # A score whose size hardly depends on theirs is certain wherever they began.
-    assert posterior_chains._certain(10.0 + 0.01 * (products - 10.0), sizes, np.full(CHAINS, 0.2 * away), 2)
+    assert posterior_chains._certain(10.0 + 0.01 * (products - 10.0), sizes, np.full(CHAINS, 0.2 * away), moved, 2)
+
+
+def test_chains_read_on_while_those_at_their_first_size_pull_the_mean() -> None:
+    """One chain of every pair stands where it began for half the reads, so that the pairs agree with each other: only the marks tell that the mean isn't the posterior's."""
+    random = np.random.default_rng(7)
+    sizes, products = 0.2 * random.standard_normal((64, CHAINS)), 10.0 + random.standard_normal((64, CHAINS))
+    moved = np.ones((64, CHAINS), dtype=bool)
+    moved[:32, ::2] = False
+    pulled = products + np.where(moved, 0.0, 4.0)
+    assert posterior_chains._certain(pulled, sizes, np.zeros(CHAINS), np.ones_like(moved), 2)
+    assert not posterior_chains._certain(pulled, sizes, np.zeros(CHAINS), moved, 2)
+    # Where they stood makes no difference to this score, and without a chain that has moved nothing is known.
+    assert posterior_chains._certain(products, sizes, np.zeros(CHAINS), moved, 2)
+    assert not posterior_chains._certain(products, sizes, np.zeros(CHAINS), np.zeros_like(moved), 2)

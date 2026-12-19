@@ -24,7 +24,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 import numba
 import numpy as np
 
-from sv_pgs._typing import F32Array, F64Array, I64Array
+from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import second_moment
@@ -237,6 +237,9 @@ class _Sampling:
         self._noises: list[F64Array] = []
         self._sizes: list[F64Array] = []
         self._products: list[F64Array] = []
+        # Whether each chain has left its first size yet, now and after every read of this stretch.
+        self._moved: BoolArray = np.empty(0, dtype=bool)
+        self._marks: list[BoolArray] = []
         self._before = np.empty(0)
         self._above, self._drawn = np.zeros(len(draws), dtype=np.int64), 0
 
@@ -273,8 +276,10 @@ class _Sampling:
             trait.gaussian.count.note(chains, "sampling")
             # Before the size step, which writes the residuals anew from the genotypes: after it they would agree with these whatever the read had done.
             carried = moving.measured(targets)[2]
+            sized = moving.sizes.copy()
             explained = rescaled(moving, trait, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             _agree(trait.target, explained, carried, self._noise)
+            self._moved = self._moved | (moving.sizes != sized)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
                 drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=chains)
@@ -284,6 +289,7 @@ class _Sampling:
                 self._noises.append(self._noise)
                 self._sizes.append(moving.sizes.copy())
                 self._products.append(moving.measured(targets)[2])
+                self._marks.append(self._moved)
                 self._above += moving.above()
             # The states kept lie evenly over the reads of a stretch, the last one among them.
             if (number := {count * (number + 1) // states - 1: number for number in range(states)}.get(read)) is not None:
@@ -293,16 +299,16 @@ class _Sampling:
             if read not in (-1, count - 1):
                 return False
             if read >= 0:
-                if 2 * count > self._longest or _certain(np.array(self._products), np.array(self._sizes), self._before, laws):
+                if 2 * count > self._longest or _certain(np.array(self._products), np.array(self._sizes), self._before, np.array(self._marks), laws):
                     return True
                 log(f"after {count} reads the size of the chains' score isn't certain enough: these don't count, but {2 * count} more do")
             # Here, not before the next read: a fit that goes on within that one has sums from it. A save of this one that is still being written holds draws that nobody asks for any more.
             moving.restart()
-            self._noises, self._sizes, self._products, self._before, self._drawn = [], [], [], moving.sizes.copy(), 0
+            self._noises, self._sizes, self._products, self._marks, self._before, self._drawn = [], [], [], [], moving.sizes.copy(), 0
             self._above[:] = 0
             return False
 
-        self._before = moving.sizes.copy()
+        self._before, self._moved = moving.sizes.copy(), np.zeros(chains, dtype=bool)
         read, count, ended = -burn, reads, False
         while not ended:
             self._go_on(moving, arrived())
@@ -316,8 +322,8 @@ class _Sampling:
             return
         moving.go_on(**standing["chains"])
         self._random.bit_generator.state = standing["random"]
-        self._noise, self._before = np.array(standing["noise"]), np.array(standing["before"])
-        self._noises, self._sizes, self._products = ([np.array(one) for one in standing[name]] for name in ("noises", "sizes", "products"))
+        self._noise, self._before, self._moved = np.array(standing["noise"]), np.array(standing["before"]), np.array(standing["moved"])
+        self._noises, self._sizes, self._products, self._marks = ([np.array(one) for one in standing[name]] for name in ("noises", "sizes", "products", "marks"))
         self._above[:], self._drawn = standing["above"], standing["draws"].shape[1]
         self._draws[:, : self._drawn] = standing["draws"]
 
@@ -330,14 +336,20 @@ class _Sampling:
     def journal_running(self) -> dict[str, Any] | None:
         return None if self._moving is None else {
             "chains": self._moving.held(), "random": self._random.bit_generator.state, "noise": self._noise, "noises": self._noises, "sizes": self._sizes, "products": self._products,
-            "before": self._before, "above": self._above, "draws": self._draws[:, : self._drawn].view(Settled),
+            "marks": self._marks, "moved": self._moved, "before": self._before, "above": self._above, "draws": self._draws[:, : self._drawn].view(Settled),
         }
 
 
-def _certain(products: F64Array, sizes: F64Array, before: F64Array, laws: int) -> bool:
+def _certain(products: F64Array, sizes: F64Array, before: F64Array, moved: BoolArray, laws: int) -> bool:
     """Whether the chains tell well enough how large their score is (``SURE``, ``PART``). ``products`` [reads, chains]: of the target with what each explains of it, and ``sizes`` the logs of their overall
     sizes, which each had ``before`` these reads. What is off is the products' mean, by how far the pairs of chains with one of the ``laws`` lie apart, and what is left of the way from where the
-    chains began: at most as much as the whole way to their mean, by the sizes, for these are what takes longest to get there."""
+    chains began: at most as much as the whole way to their mean, by the sizes, for these are what takes longest to get there. ``moved`` [reads, chains]: whether a chain had left its first size by
+    then. The states of those that hadn't say where the chains began, so the mean has to be the same without them."""
+    if not moved.any():
+        return False
+    renewed = products[moved]
+    if abs(float(products.mean() - renewed.mean())) > max(SURE * abs(float(renewed.mean())), PART * float(renewed.std())):
+        return False
     size, deviation = abs(float(products.mean())), float(products.std())
     pairs = products.mean(axis=0).reshape(laws, -1, 2).mean(axis=2)
     error = np.sqrt(np.sum(np.square(pairs - pairs.mean(axis=1, keepdims=True))) / (pairs.size - laws) / pairs.size)
