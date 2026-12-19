@@ -1,0 +1,821 @@
+scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	predicted	median_seconds	converged	left_out	why	commits
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, all_0.3	16	0.29496	0.0050892				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, all_0.3	16	0.97879	0.018232				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, all_0.3	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.3	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, all_0.3	16	0.32618	0.010964		22.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, all_0.3	16	0.98508	0.010567		22.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, all_0.3	16	22.8	0		22.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.3	16	1.91	0		22.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, all_0.3	16	0.33146	0.011347		179.3	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, all_0.3	16	0.98618	0.0099331		179.3	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, all_0.3	16	179.3	0		179.3	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, all_0.3	16	2.13	0		179.3	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, all_0.5	16	0.49361	0.0058251				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, all_0.5	16	0.98931	0.01318				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, all_0.5	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.5	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, all_0.5	16	0.45223	0.012718		20.6	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, all_0.5	16	1.0012	0.010859		20.6	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, all_0.5	16	20.6	0		20.6	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.5	16	1.91	0		20.6	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, all_0.5	16	0.4575	0.013051		188.6	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, all_0.5	16	1.0019	0.010894		188.6	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, all_0.5	16	188.6	0		188.6	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, all_0.5	16	2.13	0		188.6	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, all_0.7	16	0.69617	0.0050091				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, all_0.7	16	0.99586	0.007983				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, all_0.7	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.7	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, all_0.7	16	0.54466	0.012048		28.2	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, all_0.7	16	0.99809	0.008822		28.2	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, all_0.7	16	28.2	0		28.2	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.7	16	1.91	0		28.2	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, all_0.7	16	0.54709	0.011985		233.8	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, all_0.7	16	0.99847	0.009731		233.8	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, all_0.7	16	233.8	0		233.8	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, all_0.7	16	2.1	0		233.8	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, all_0.9	16	0.89903	0.0024486				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, all_0.9	16	0.99931	0.0026513				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, all_0.9	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.9	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, all_0.9	16	0.62356	0.01076		31.4	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, all_0.9	16	1.0007	0.0069965		31.4	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, all_0.9	16	31.4	0		31.4	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.9	16	1.91	0		31.4	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, all_0.9	16	0.62278	0.010537		232.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, all_0.9	16	1.0027	0.0070482		232.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, all_0.9	16	232.9	0		232.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, all_0.9	16	2.04	0		232.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, exact	16	1	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, exact	16	1	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, exact	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, exact	16	1.92	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, exact	16	0.6585	0.010301		36.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, exact	16	0.99639	0.0062652		36.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, exact	16	36.8	0		36.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, exact	16	1.91	0		36.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, exact	16	0.65668	0.010083		211.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, exact	16	0.99639	0.0066119		211.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, exact	16	211.2	0		211.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, exact	16	2.05	0		211.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, mixed	16	0.65004	0.0055618				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, mixed	16	0.99297	0.0089727				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, mixed	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, mixed	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, mixed	16	0.54558	0.011738		29.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, mixed	16	0.99719	0.0087301		29.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, mixed	16	29.1	0		29.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, mixed	16	1.91	0		29.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, mixed	16	0.54876	0.011914		242.5	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, mixed	16	1.0014	0.0092585		242.5	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, mixed	16	242.5	0		242.5	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, mixed	16	2.05	0		242.5	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, mixed_guesses	16	0.63341	0.0062194				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, mixed_guesses	16	0.79353	0.0080798				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, mixed_guesses	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, mixed_guesses	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, mixed_guesses	16	0.52813	0.012029		29.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, mixed_guesses	16	0.99663	0.0094044		29.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, mixed_guesses	16	29.1	0		29.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, mixed_guesses	16	1.91	0		29.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, mixed_guesses	16	0.53808	0.012373		205	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, mixed_guesses	16	0.99957	0.0099003		205	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, mixed_guesses	16	205	0		205	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, mixed_guesses	16	1.99	0		205	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, small_0.3	16	0.3025	0.0050606				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, small_0.3	16	0.97961	0.017431				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, small_0.3	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.3	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, small_0.3	16	0.33636	0.010915		21.3	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, small_0.3	16	0.98419	0.010445		21.3	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, small_0.3	16	21.3	0		21.3	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.3	16	1.91	0		21.3	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, small_0.3	16	0.34284	0.011191		208.1	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, small_0.3	16	0.98775	0.01085		208.1	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, small_0.3	16	208.1	0		208.1	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, small_0.3	16	2.15	0		208.1	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, small_0.5	16	0.49911	0.0056784				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, small_0.5	16	0.98981	0.012809				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, small_0.5	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.5	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, small_0.5	16	0.45598	0.012682		21.2	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, small_0.5	16	0.99987	0.010808		21.2	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, small_0.5	16	21.2	0		21.2	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.5	16	1.91	0		21.2	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, small_0.5	16	0.46105	0.013055		198.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, small_0.5	16	0.9984	0.011251		198.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, small_0.5	16	198.9	0		198.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, small_0.5	16	2.11	0		198.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, small_0.7	16	0.69936	0.004934				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, small_0.7	16	0.99584	0.0078653				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, small_0.7	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.7	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, small_0.7	16	0.54619	0.012083		29.5	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, small_0.7	16	0.99774	0.0087217		29.5	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, small_0.7	16	29.5	0		29.5	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.7	16	1.91	0		29.5	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, small_0.7	16	0.54868	0.01204		228.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, small_0.7	16	0.99699	0.009017		228.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, small_0.7	16	228.9	0		228.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, small_0.7	16	2.15	0		228.9	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, small_0.9	16	0.90004	0.0024394				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, small_0.9	16	0.99931	0.0025708				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, small_0.9	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.9	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, small_0.9	16	0.62395	0.010769		30.6	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, small_0.9	16	1.0002	0.0070274		30.6	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, small_0.9	16	30.6	0		30.6	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.9	16	1.91	0		30.6	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, small_0.9	16	0.62385	0.010512		255.8	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, small_0.9	16	1.0038	0.0075844		255.8	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, small_0.9	16	255.8	0		255.8	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, small_0.9	16	2.19	0		255.8	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, svs_0.3	16	0.99239	0.00064173				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, svs_0.3	16	0.99986	0.0010661				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.3	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.3	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, svs_0.3	16	0.65764	0.01035		35.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, svs_0.3	16	0.99649	0.0061888		35.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, svs_0.3	16	35.8	0		35.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.3	16	1.91	0		35.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, svs_0.3	16	0.65595	0.010167		248.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, svs_0.3	16	0.99732	0.0062232		248.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, svs_0.3	16	248.2	0		248.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, svs_0.3	16	2.06	0		248.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, svs_0.5	16	0.99454	0.00046618				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, svs_0.5	16	0.99987	0.00082005				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.5	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.5	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, svs_0.5	16	0.65781	0.010332		36.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, svs_0.5	16	0.99664	0.0061993		36.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, svs_0.5	16	36.8	0		36.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.5	16	1.91	0		36.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, svs_0.5	16	0.65576	0.010229		211.3	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, svs_0.5	16	0.99626	0.0064763		211.3	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, svs_0.5	16	211.3	0		211.3	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, svs_0.5	16	2.14	0		211.3	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, svs_0.7	16	0.99674	0.00028121				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, svs_0.7	16	0.99997	0.00051435				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.7	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.7	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, svs_0.7	16	0.65783	0.010281		39.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, svs_0.7	16	0.99634	0.0062956		39.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, svs_0.7	16	39.8	0		39.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.7	16	1.91	0		39.8	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, svs_0.7	16	0.65646	0.010127		257.5	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, svs_0.7	16	0.99663	0.0064378		257.5	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, svs_0.7	16	257.5	0		257.5	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, svs_0.7	16	1.98	0		257.5	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, svs_0.9	16	0.99894	8.9837e-05				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, svs_0.9	16	0.99997	0.00020077				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.9	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.9	16	1.91	0				0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, svs_0.9	16	0.65826	0.010287		37.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, svs_0.9	16	0.9969	0.0062729		37.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, svs_0.9	16	37.1	0		37.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.9	16	1.91	0		37.1	1	0		3fb44416
+infinitesimal	0.2	all	10000	estimated	all	r2	told, svs_0.9	16	0.65663	0.010082		281.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, svs_0.9	16	0.99774	0.0066598		281.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, svs_0.9	16	281.2	0		281.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, svs_0.9	16	2.15	0		281.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	annotated, imputed	16	0.61886	0.011448		171	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	annotated, imputed	16	0.99439	0.0064854		171	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	annotated, imputed	16	171	0		171	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	annotated, imputed	16	1.97	0		171	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	known_effects, imputed	16	0.87029	0.0041487				0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	known_effects, imputed	16	0.97823	0.0013609				0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	known_effects, imputed	0						16	16 not measured	
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	known_effects, imputed	16	1.89	0				0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	ridge, imputed	16	0.61969	0.011472		40	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	ridge, imputed	16	0.99443	0.0062708		40	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	ridge, imputed	16	40	0		40	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	ridge, imputed	16	1.89	0		40	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	told, imputed	16	0.61807	0.011439		189	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	told, imputed	16	0.99444	0.006299		189	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	told, imputed	16	189	0		189	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	told, imputed	16	2.01	0		189	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	untold, imputed	16	0.61817	0.011473		190	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	untold, imputed	16	0.99439	0.0063339		190	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	untold, imputed	16	190	0		190	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	untold, imputed	16	1.96	0		190	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	annotated, mixed	16	0.55249	0.01191		186.4	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	annotated, mixed	16	0.99741	0.0092454		186.4	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	annotated, mixed	16	186.4	0		186.4	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	annotated, mixed	16	2.04	0		186.4	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	r2	untold, mixed	16	0.54582	0.011792		194.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	slope	untold, mixed	16	0.99855	0.0091339		194.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	seconds	untold, mixed	16	194.2	0		194.2	1	0		591f4350
+infinitesimal	0.2	all	10000	estimated	all	peak_gb	untold, mixed	16	2.13	0		194.2	1	0		591f4350
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, all_0.3	16	0.29734	0.0043118				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, all_0.3	16	0.98618	0.0099538				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, all_0.3	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.3	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, all_0.3	16	0.12922	0.013483		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, all_0.3	16	1.0474	0.046406		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, all_0.3	16	22	0		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.3	16	1.91	0		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, all_0.5	16	0.49521	0.0035435				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, all_0.5	16	0.9869	0.005165				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, all_0.5	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.5	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, all_0.5	16	0.19818	0.017305		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, all_0.5	16	1.1047	0.034126		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, all_0.5	16	22	0		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.5	16	1.91	0		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, all_0.7	16	0.69623	0.0042405				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, all_0.7	16	0.99265	0.0045117				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, all_0.7	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.7	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, all_0.7	16	0.24695	0.019586		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, all_0.7	16	1.082	0.03391		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, all_0.7	16	22.5	0		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.7	16	1.91	0		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, all_0.9	16	0.90177	0.0021878				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, all_0.9	16	0.99902	0.0019677				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, all_0.9	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.9	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, all_0.9	16	0.28299	0.021945		29.9	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, all_0.9	16	1.0783	0.039141		29.9	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, all_0.9	16	29.9	0		29.9	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.9	16	1.91	0		29.9	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, exact	16	1	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, exact	16	1	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, exact	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, exact	16	1.92	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, exact	16	0.29809	0.022947		32.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, exact	16	1.0778	0.040605		32.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, exact	16	32.5	0		32.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, exact	16	1.91	0		32.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, mixed	16	0.61509	0.018324				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, mixed	16	0.98891	0.0040636				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, mixed	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, mixed	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, mixed	16	0.23735	0.019418		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, mixed	16	1.0839	0.034192		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, mixed	16	22.5	0		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, mixed	16	1.91	0		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, mixed_guesses	16	0.59946	0.017835				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, mixed_guesses	16	0.76782	0.011925				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, mixed_guesses	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, mixed_guesses	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, mixed_guesses	16	0.231	0.01872		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, mixed_guesses	16	1.0813	0.031686		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, mixed_guesses	16	22	0		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, mixed_guesses	16	1.91	0		22	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, small_0.3	16	0.67528	0.029996				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, small_0.3	16	0.99519	0.0050087				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, small_0.3	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.3	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, small_0.3	16	0.22821	0.026835		21.9	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, small_0.3	16	1.0488	0.041092		21.9	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, small_0.3	16	21.9	0		21.9	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.3	16	1.91	0		21.9	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, small_0.5	16	0.76809	0.021572				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, small_0.5	16	0.99595	0.0036685				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, small_0.5	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.5	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, small_0.5	16	0.25171	0.02405		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, small_0.5	16	1.0988	0.036254		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, small_0.5	16	22.5	0		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.5	16	1.91	0		22.5	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, small_0.7	16	0.86038	0.01316				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, small_0.7	16	0.99748	0.0024398				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, small_0.7	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.7	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, small_0.7	16	0.27322	0.02301		22.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, small_0.7	16	1.083	0.036089		22.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, small_0.7	16	22.1	0		22.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.7	16	1.91	0		22.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, small_0.9	16	0.95428	0.0042584				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, small_0.9	16	0.99891	0.00070282				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, small_0.9	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.9	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, small_0.9	16	0.29056	0.022914		30.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, small_0.9	16	1.0771	0.038957		30.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, small_0.9	16	30.1	0		30.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.9	16	1.91	0		30.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, svs_0.3	16	0.61514	0.030319				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, svs_0.3	16	0.98661	0.0051776				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.3	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.3	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, svs_0.3	16	0.26412	0.019967		22.4	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, svs_0.3	16	1.0802	0.038662		22.4	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, svs_0.3	16	22.4	0		22.4	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.3	16	1.91	0		22.4	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, svs_0.5	16	0.72279	0.020741				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, svs_0.5	16	0.98877	0.0037531				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.5	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.5	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, svs_0.5	16	0.2701	0.020147		22.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, svs_0.5	16	1.0796	0.038701		22.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, svs_0.5	16	22.1	0		22.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.5	16	1.91	0		22.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, svs_0.7	16	0.83636	0.012039				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, svs_0.7	16	0.99705	0.0030122				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.7	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.7	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, svs_0.7	16	0.27954	0.020821		30.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, svs_0.7	16	1.0776	0.039245		30.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, svs_0.7	16	30.1	0		30.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.7	16	1.91	0		30.1	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	known_effects, svs_0.9	16	0.94661	0.0044692				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	known_effects, svs_0.9	16	0.99919	0.0016772				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.9	0						16	16 not measured	
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.9	16	1.91	0				0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	r2	ridge, svs_0.9	16	0.29128	0.022103		30.4	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	slope	ridge, svs_0.9	16	1.0788	0.040785		30.4	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	seconds	ridge, svs_0.9	16	30.4	0		30.4	1	0		3fb44416
+sv_10_often_binary_10	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.9	16	1.91	0		30.4	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, all_0.3	16	0.29734	0.0043118				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, all_0.3	16	0.98618	0.0099538				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, all_0.3	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, all_0.3	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, all_0.3	16	0.11575	0.014194		22.5	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, all_0.3	16	1.0227	0.043414		22.5	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, all_0.3	16	22.5	0		22.5	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, all_0.3	16	1.91	0		22.5	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, all_0.3	16	0.19462	0.020049		251.5	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, all_0.3	16	0.92229	0.051346		251.5	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, all_0.3	16	251.5	0		251.5	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, all_0.3	16	2.19	0		251.5	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, all_0.5	16	0.49521	0.0035435				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, all_0.5	16	0.9869	0.005165				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, all_0.5	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, all_0.5	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, all_0.5	16	0.17469	0.017808		21.8	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, all_0.5	16	1.0208	0.035817		21.8	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, all_0.5	16	21.8	0		21.8	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, all_0.5	16	1.91	0		21.8	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, all_0.5	16	0.32122	0.023574		275.5	0.75	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, all_0.5	16	0.94425	0.030685		275.5	0.75	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, all_0.5	16	275.5	0		275.5	0.75	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, all_0.5	16	2.17	0		275.5	0.75	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, all_0.7	16	0.69623	0.0042405				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, all_0.7	16	0.99265	0.0045117				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, all_0.7	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, all_0.7	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, all_0.7	16	0.22128	0.020842		28.7	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, all_0.7	16	1.0239	0.034806		28.7	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, all_0.7	16	28.7	0		28.7	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, all_0.7	16	1.91	0		28.7	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, all_0.7	16	0.45399	0.025126		236	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, all_0.7	16	0.95876	0.027597		236	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, all_0.7	16	236	0		236	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, all_0.7	16	2.15	0		236	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, all_0.9	16	0.90177	0.0021878				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, all_0.9	16	0.99902	0.0019677				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, all_0.9	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, all_0.9	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, all_0.9	16	0.25205	0.023418		26.3	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, all_0.9	16	1.0301	0.03012		26.3	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, all_0.9	16	26.3	0		26.3	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, all_0.9	16	1.91	0		26.3	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, all_0.9	16	0.58884	0.026849		254.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, all_0.9	16	0.98401	0.026334		254.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, all_0.9	16	254.6	0		254.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, all_0.9	16	2.1	0		254.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, exact	16	1	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, exact	16	1	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, exact	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, exact	16	1.92	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, exact	16	0.26506	0.024067		22.1	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, exact	16	1.0285	0.031131		22.1	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, exact	16	22.1	0		22.1	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, exact	16	1.91	0		22.1	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, exact	16	0.66812	0.0262		197.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, exact	16	1.003	0.027453		197.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, exact	16	197.6	0		197.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, exact	16	2.21	0		197.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, mixed	16	0.61509	0.018324				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, mixed	16	0.98891	0.0040636				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, mixed	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, mixed	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, mixed	16	0.21393	0.020722		23	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, mixed	16	1.0365	0.031012		23	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, mixed	16	23	0		23	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, mixed	16	1.91	0		23	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, mixed	16	0.44991	0.024437		248.9	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, mixed	16	0.95916	0.040173		248.9	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, mixed	16	248.9	0		248.9	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, mixed	16	2.1	0		248.9	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, mixed_guesses	16	0.59946	0.017835				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, mixed_guesses	16	0.76782	0.011925				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, mixed_guesses	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, mixed_guesses	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, mixed_guesses	16	0.20886	0.019867		25.8	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, mixed_guesses	16	1.0409	0.032404		25.8	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, mixed_guesses	16	25.8	0		25.8	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, mixed_guesses	16	1.91	0		25.8	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, mixed_guesses	16	0.44873	0.024504		201.4	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, mixed_guesses	16	0.9563	0.037534		201.4	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, mixed_guesses	16	201.4	0		201.4	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, mixed_guesses	16	2.05	0		201.4	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, small_0.3	16	0.67528	0.029996				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, small_0.3	16	0.99519	0.0050087				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, small_0.3	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, small_0.3	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, small_0.3	16	0.20999	0.027825		26.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, small_0.3	16	1.0238	0.03993		26.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, small_0.3	16	26.6	0		26.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, small_0.3	16	1.91	0		26.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, small_0.3	16	0.51842	0.039743		237.6	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, small_0.3	16	0.98395	0.029117		237.6	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, small_0.3	16	237.6	0		237.6	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, small_0.3	16	2.17	0		237.6	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, small_0.5	16	0.76809	0.021572				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, small_0.5	16	0.99595	0.0036685				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, small_0.5	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, small_0.5	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, small_0.5	16	0.22329	0.024455		22.9	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, small_0.5	16	1.0252	0.035683		22.9	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, small_0.5	16	22.9	0		22.9	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, small_0.5	16	1.91	0		22.9	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, small_0.5	16	0.55677	0.035481		231.3	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, small_0.5	16	0.98856	0.02818		231.3	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, small_0.5	16	231.3	0		231.3	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, small_0.5	16	2.19	0		231.3	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, small_0.7	16	0.86038	0.01316				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, small_0.7	16	0.99748	0.0024398				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, small_0.7	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, small_0.7	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, small_0.7	16	0.24397	0.023687		22.1	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, small_0.7	16	1.0275	0.035149		22.1	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, small_0.7	16	22.1	0		22.1	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, small_0.7	16	1.91	0		22.1	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, small_0.7	16	0.59284	0.033002		256.6	0.8125	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, small_0.7	16	0.97909	0.025565		256.6	0.8125	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, small_0.7	16	256.6	0		256.6	0.8125	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, small_0.7	16	2.14	0		256.6	0.8125	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, small_0.9	16	0.95428	0.0042584				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, small_0.9	16	0.99891	0.00070282				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, small_0.9	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, small_0.9	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, small_0.9	16	0.25831	0.024037		23	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, small_0.9	16	1.03	0.029882		23	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, small_0.9	16	23	0		23	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, small_0.9	16	1.91	0		23	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, small_0.9	16	0.63915	0.028712		191.9	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, small_0.9	16	0.99251	0.026599		191.9	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, small_0.9	16	191.9	0		191.9	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, small_0.9	16	2.2	0		191.9	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, svs_0.3	16	0.61514	0.030319				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, svs_0.3	16	0.98661	0.0051776				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, svs_0.3	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, svs_0.3	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, svs_0.3	16	0.23767	0.021548		26	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, svs_0.3	16	1.0272	0.031577		26	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, svs_0.3	16	26	0		26	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, svs_0.3	16	1.91	0		26	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, svs_0.3	16	0.4674	0.019954		258.2	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, svs_0.3	16	0.98609	0.029648		258.2	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, svs_0.3	16	258.2	0		258.2	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, svs_0.3	16	2.05	0		258.2	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, svs_0.5	16	0.72279	0.020741				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, svs_0.5	16	0.98877	0.0037531				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, svs_0.5	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, svs_0.5	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, svs_0.5	16	0.2426	0.02185		22.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, svs_0.5	16	1.0272	0.031488		22.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, svs_0.5	16	22.6	0		22.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, svs_0.5	16	1.91	0		22.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, svs_0.5	16	0.50053	0.019116		197.8	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, svs_0.5	16	0.98396	0.027447		197.8	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, svs_0.5	16	197.8	0		197.8	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, svs_0.5	16	2.21	0		197.8	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, svs_0.7	16	0.83636	0.012039				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, svs_0.7	16	0.99705	0.0030122				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, svs_0.7	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, svs_0.7	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, svs_0.7	16	0.25033	0.022533		22.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, svs_0.7	16	1.026	0.031055		22.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, svs_0.7	16	22.6	0		22.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, svs_0.7	16	1.91	0		22.6	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, svs_0.7	16	0.55381	0.022394		221.5	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, svs_0.7	16	0.99066	0.028383		221.5	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, svs_0.7	16	221.5	0		221.5	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, svs_0.7	16	2.12	0		221.5	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, svs_0.9	16	0.94661	0.0044692				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, svs_0.9	16	0.99919	0.0016772				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, svs_0.9	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, svs_0.9	16	1.91	0				0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, svs_0.9	16	0.25958	0.023562		23.5	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, svs_0.9	16	1.0283	0.031198		23.5	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, svs_0.9	16	23.5	0		23.5	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, svs_0.9	16	1.91	0		23.5	1	0		3fb44416
+sv_10_often	0.05	all	10000	estimated	all	r2	told, svs_0.9	16	0.62331	0.023859		227.2	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, svs_0.9	16	1.0027	0.027143		227.2	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, svs_0.9	16	227.2	0		227.2	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, svs_0.9	16	2.18	0		227.2	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	annotated, imputed	16	0.43459	0.020558		207.1	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	annotated, imputed	16	0.9932	0.031314		207.1	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	annotated, imputed	16	207.1	0		207.1	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	annotated, imputed	16	1.92	0		207.1	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	known_effects, imputed	16	0.64231	0.017936				0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	known_effects, imputed	16	0.92859	0.0094098				0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	known_effects, imputed	0						16	16 not measured	
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	known_effects, imputed	16	1.89	0				0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	ridge, imputed	16	0.23612	0.02135		25.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	ridge, imputed	16	1.0275	0.030205		25.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	ridge, imputed	16	25.6	0		25.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	ridge, imputed	16	1.89	0		25.6	1	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	told, imputed	16	0.43492	0.020663		205.2	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	told, imputed	16	0.99743	0.032484		205.2	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	told, imputed	16	205.2	0		205.2	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	told, imputed	16	1.93	0		205.2	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	untold, imputed	16	0.43372	0.020383		198	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	untold, imputed	16	0.99125	0.03112		198	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	untold, imputed	16	198	0		198	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	untold, imputed	16	2.03	0		198	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	annotated, mixed	16	0.45116	0.024687		215.6	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	annotated, mixed	16	0.96134	0.040588		215.6	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	annotated, mixed	16	215.6	0		215.6	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	annotated, mixed	16	2.03	0		215.6	0.9375	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	r2	untold, mixed	16	0.44856	0.024751		218.1	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	slope	untold, mixed	16	0.96206	0.040216		218.1	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	seconds	untold, mixed	16	218.1	0		218.1	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	all	peak_gb	untold, mixed	16	2.09	0		218.1	0.875	0		591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, all_0.3	14	0.19664	0.022922		251.5	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, all_0.3	14	0.90751	0.057803		251.5	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, all_0.3	14	251.5	0		251.5	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, all_0.3	14	2.19	0		251.5	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, all_0.5	12	0.32289	0.025008		275.5	1	4	4 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, all_0.5	12	0.9798	0.031863		275.5	1	4	4 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, all_0.5	12	275.5	0		275.5	1	4	4 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, all_0.5	12	2.17	0		275.5	1	4	4 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, all_0.7	14	0.4534	0.028607		236	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, all_0.7	14	0.95534	0.031566		236	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, all_0.7	14	236	0		236	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, all_0.7	14	2.15	0		236	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, mixed	15	0.44544	0.025683		248.9	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, mixed	15	0.95698	0.042884		248.9	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, mixed	15	248.9	0		248.9	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, mixed	15	2.1	0		248.9	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, mixed_guesses	15	0.44431	0.025768		201.4	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, mixed_guesses	15	0.95385	0.04004		201.4	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, mixed_guesses	15	201.4	0		201.4	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, mixed_guesses	15	2.05	0		201.4	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, small_0.3	15	0.52785	0.041273		237.6	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, small_0.3	15	0.98251	0.031089		237.6	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, small_0.3	15	237.6	0		237.6	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, small_0.3	15	2.17	0		237.6	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, small_0.5	14	0.53736	0.035803		231.3	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, small_0.5	14	0.99031	0.032085		231.3	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, small_0.5	14	231.3	0		231.3	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, small_0.5	14	2.19	0		231.3	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, small_0.7	13	0.58757	0.03853		256.6	1	3	3 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, small_0.7	13	0.97957	0.03139		256.6	1	3	3 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, small_0.7	13	256.6	0		256.6	1	3	3 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, small_0.7	13	2.14	0		256.6	1	3	3 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, svs_0.9	15	0.6202	0.02529		227.2	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, svs_0.9	15	1.0017	0.028994		227.2	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, svs_0.9	15	227.2	0		227.2	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, svs_0.9	15	2.18	0		227.2	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	annotated, imputed	14	0.44597	0.021292		207.1	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	annotated, imputed	14	0.9978	0.03422		207.1	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	annotated, imputed	14	207.1	0		207.1	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	annotated, imputed	14	1.92	0		207.1	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	told, imputed	15	0.42914	0.021208		205.2	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	told, imputed	15	1.001	0.034516		205.2	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	told, imputed	15	205.2	0		205.2	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	told, imputed	15	1.93	0		205.2	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	untold, imputed	15	0.42795	0.0209		198	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	untold, imputed	15	0.99455	0.03308		198	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	untold, imputed	15	198	0		198	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	untold, imputed	15	2.03	0		198	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	annotated, mixed	15	0.44639	0.025894		215.6	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	annotated, mixed	15	0.9588	0.043305		215.6	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	annotated, mixed	15	215.6	0		215.6	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	annotated, mixed	15	2.03	0		215.6	1	1	1 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	r2	untold, mixed	14	0.4444	0.027957		218.1	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	slope	untold, mixed	14	0.96175	0.046054		218.1	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	seconds	untold, mixed	14	218.1	0		218.1	1	2	2 not converged	591f4350
+sv_10_often	0.05	all	10000	estimated	converged	peak_gb	untold, mixed	14	2.09	0		218.1	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, all_0.3	16	0.29734	0.0043118				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, all_0.3	16	0.98618	0.0099538				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, all_0.3	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.3	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, all_0.3	16	0.2207	0.01767		33.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, all_0.3	16	1.003	0.017892		33.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, all_0.3	16	33.4	0		33.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.3	16	1.91	0		33.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, all_0.3	16	0.35718	0.014373		226.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, all_0.3	16	0.98636	0.016956		226.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, all_0.3	16	226.2	0		226.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, all_0.3	16	2.1	0		226.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, all_0.5	16	0.49521	0.0035435				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, all_0.5	16	0.9869	0.005165				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, all_0.5	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.5	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, all_0.5	16	0.31199	0.019865		34.3	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, all_0.5	16	0.99664	0.013338		34.3	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, all_0.5	16	34.3	0		34.3	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.5	16	1.91	0		34.3	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, all_0.5	16	0.51236	0.014013		252.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, all_0.5	16	0.99391	0.011404		252.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, all_0.5	16	252.2	0		252.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, all_0.5	16	2.11	0		252.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, all_0.7	16	0.69623	0.0042405				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, all_0.7	16	0.99265	0.0045117				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, all_0.7	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.7	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, all_0.7	16	0.38946	0.021009		30.7	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, all_0.7	16	0.99855	0.012561		30.7	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, all_0.7	16	30.7	0		30.7	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.7	16	1.91	0		30.7	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, all_0.7	16	0.6459	0.01261		175.5	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, all_0.7	16	0.99635	0.011008		175.5	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, all_0.7	16	175.5	0		175.5	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, all_0.7	16	2.14	0		175.5	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, all_0.9	16	0.90177	0.0021878				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, all_0.9	16	0.99902	0.0019677				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, all_0.9	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, all_0.9	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, all_0.9	16	0.45489	0.022913		40.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, all_0.9	16	1.0026	0.012103		40.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, all_0.9	16	40.2	0		40.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, all_0.9	16	1.91	0		40.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, all_0.9	16	0.792	0.011123		205.2	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, all_0.9	16	1.0029	0.010819		205.2	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, all_0.9	16	205.2	0		205.2	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, all_0.9	16	2.2	0		205.2	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, exact	16	1	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, exact	16	1	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, exact	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, exact	16	1.92	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, exact	16	0.4863	0.024348		44.1	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, exact	16	1.0008	0.012359		44.1	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, exact	16	44.1	0		44.1	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, exact	16	1.91	0		44.1	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, exact	16	0.87445	0.010374		203.9	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, exact	16	1.0029	0.0113		203.9	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, exact	16	203.9	0		203.9	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, exact	16	2.06	0		203.9	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, mixed	16	0.61509	0.018324				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, mixed	16	0.98891	0.0040636				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, mixed	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, mixed	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, mixed	16	0.37918	0.021156		40.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, mixed	16	1.0035	0.013936		40.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, mixed	16	40.2	0		40.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, mixed	16	1.91	0		40.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, mixed	16	0.63434	0.015204		245	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, mixed	16	0.99027	0.012329		245	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, mixed	16	245	0		245	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, mixed	16	2.16	0		245	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, mixed_guesses	16	0.59946	0.017835				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, mixed_guesses	16	0.76782	0.011925				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, mixed_guesses	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, mixed_guesses	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, mixed_guesses	16	0.36747	0.020666		31.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, mixed_guesses	16	1.0045	0.013984		31.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, mixed_guesses	16	31.8	0		31.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, mixed_guesses	16	1.91	0		31.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, mixed_guesses	16	0.633	0.015258		258.7	0.875	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, mixed_guesses	16	0.98848	0.012119		258.7	0.875	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, mixed_guesses	16	258.7	0		258.7	0.875	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, mixed_guesses	16	1.99	0		258.7	0.875	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, small_0.3	16	0.67528	0.029996				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, small_0.3	16	0.99519	0.0050087				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, small_0.3	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.3	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, small_0.3	16	0.36304	0.031567		33.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, small_0.3	16	1.001	0.014736		33.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, small_0.3	16	33.4	0		33.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.3	16	1.91	0		33.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, small_0.3	16	0.65875	0.027665		286.3	0.75	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, small_0.3	16	0.99954	0.011792		286.3	0.75	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, small_0.3	16	286.3	0		286.3	0.75	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, small_0.3	16	2.16	0		286.3	0.75	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, small_0.5	16	0.76809	0.021572				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, small_0.5	16	0.99595	0.0036685				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, small_0.5	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.5	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, small_0.5	16	0.39086	0.027221		33.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, small_0.5	16	0.99957	0.01268		33.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, small_0.5	16	33.2	0		33.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.5	16	1.91	0		33.2	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, small_0.5	16	0.72244	0.022075		258.1	0.875	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, small_0.5	16	1.0053	0.010432		258.1	0.875	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, small_0.5	16	258.1	0		258.1	0.875	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, small_0.5	16	2.09	0		258.1	0.875	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, small_0.7	16	0.86038	0.01316				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, small_0.7	16	0.99748	0.0024398				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, small_0.7	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.7	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, small_0.7	16	0.4289	0.02478		40.1	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, small_0.7	16	0.99992	0.012421		40.1	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, small_0.7	16	40.1	0		40.1	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.7	16	1.91	0		40.1	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, small_0.7	16	0.77415	0.018163		210	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, small_0.7	16	0.99925	0.0098017		210	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, small_0.7	16	210	0		210	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, small_0.7	16	2.07	0		210	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, small_0.9	16	0.95428	0.0042584				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, small_0.9	16	0.99891	0.00070282				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, small_0.9	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, small_0.9	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, small_0.9	16	0.46681	0.024092		39.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, small_0.9	16	1.0031	0.011978		39.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, small_0.9	16	39.8	0		39.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, small_0.9	16	1.91	0		39.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, small_0.9	16	0.83961	0.013562		285.2	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, small_0.9	16	1.0046	0.010326		285.2	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, small_0.9	16	285.2	0		285.2	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, small_0.9	16	2.12	0		285.2	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, svs_0.3	16	0.61514	0.030319				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, svs_0.3	16	0.98661	0.0051776				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.3	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.3	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, svs_0.3	16	0.42898	0.020684		44.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, svs_0.3	16	0.99923	0.012996		44.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, svs_0.3	16	44.4	0		44.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.3	16	1.91	0		44.4	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, svs_0.3	16	0.67855	0.014336		248	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, svs_0.3	16	0.99314	0.013719		248	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, svs_0.3	16	248	0		248	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, svs_0.3	16	2.07	0		248	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, svs_0.5	16	0.72279	0.020741				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, svs_0.5	16	0.98877	0.0037531				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.5	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.5	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, svs_0.5	16	0.43994	0.020793		42.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, svs_0.5	16	0.99939	0.01284		42.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, svs_0.5	16	42.8	0		42.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.5	16	1.91	0		42.8	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, svs_0.5	16	0.72078	0.011417		229.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, svs_0.5	16	0.99771	0.013678		229.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, svs_0.5	16	229.2	0		229.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, svs_0.5	16	1.94	0		229.2	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, svs_0.7	16	0.83636	0.012039				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, svs_0.7	16	0.99705	0.0030122				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.7	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.7	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, svs_0.7	16	0.45612	0.021648		83.6	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, svs_0.7	16	0.99947	0.012503		83.6	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, svs_0.7	16	83.6	0		83.6	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.7	16	1.91	0		83.6	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, svs_0.7	16	0.77079	0.0093178		187.5	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, svs_0.7	16	1.0017	0.012486		187.5	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, svs_0.7	16	187.5	0		187.5	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, svs_0.7	16	2.15	0		187.5	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, svs_0.9	16	0.94661	0.0044692				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, svs_0.9	16	0.99919	0.0016772				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, svs_0.9	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, svs_0.9	16	1.91	0				0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, svs_0.9	16	0.47518	0.023206		45.7	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, svs_0.9	16	1.0003	0.01241		45.7	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, svs_0.9	16	45.7	0		45.7	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, svs_0.9	16	1.91	0		45.7	1	0		3fb44416
+sv_10_often	0.2	all	10000	estimated	all	r2	told, svs_0.9	16	0.82984	0.0085591		252	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, svs_0.9	16	1.0009	0.011897		252	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, svs_0.9	16	252	0		252	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, svs_0.9	16	2.01	0		252	0.9375	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	known_effects, imputed	16	0.64231	0.017936				0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	known_effects, imputed	16	0.92859	0.0094098				0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	known_effects, imputed	0						16	16 not measured	
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	known_effects, imputed	16	1.89	0				0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	ridge, imputed	16	0.40841	0.021704		40.3	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	ridge, imputed	16	1.001	0.01271		40.3	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	ridge, imputed	16	40.3	0		40.3	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	ridge, imputed	16	1.89	0		40.3	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	r2	told, imputed	16	0.57998	0.017792		186.7	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	slope	told, imputed	16	0.99532	0.012754		186.7	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	seconds	told, imputed	16	186.7	0		186.7	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	all	peak_gb	told, imputed	16	1.95	0		186.7	1	0		591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, all_0.3	15	0.34946	0.012961		226.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, all_0.3	15	0.986	0.018123		226.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, all_0.3	15	226.2	0		226.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, all_0.3	15	2.1	0		226.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, all_0.5	15	0.51853	0.01345		252.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, all_0.5	15	0.99688	0.01177		252.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, all_0.5	15	252.2	0		252.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, all_0.5	15	2.11	0		252.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, mixed	15	0.6385	0.015633		245	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, mixed	15	0.99104	0.013154		245	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, mixed	15	245	0		245	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, mixed	15	2.16	0		245	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, mixed_guesses	14	0.63417	0.016322		258.7	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, mixed_guesses	14	0.98907	0.013723		258.7	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, mixed_guesses	14	258.7	0		258.7	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, mixed_guesses	14	1.99	0		258.7	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, small_0.3	12	0.62979	0.031843		286.3	1	4	4 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, small_0.3	12	1.0057	0.014784		286.3	1	4	4 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, small_0.3	12	286.3	0		286.3	1	4	4 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, small_0.3	12	2.16	0		286.3	1	4	4 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, small_0.5	14	0.70371	0.020549		258.1	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, small_0.5	14	1.0099	0.010832		258.1	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, small_0.5	14	258.1	0		258.1	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, small_0.5	14	2.09	0		258.1	1	2	2 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, svs_0.3	15	0.6726	0.013947		248	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, svs_0.3	15	0.99288	0.014663		248	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, svs_0.3	15	248	0		248	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, svs_0.3	15	2.07	0		248	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, svs_0.5	15	0.71751	0.011694		229.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, svs_0.5	15	0.99649	0.014564		229.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, svs_0.5	15	229.2	0		229.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, svs_0.5	15	1.94	0		229.2	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	r2	told, svs_0.9	15	0.82932	0.0091334		252	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	slope	told, svs_0.9	15	1.0017	0.01269		252	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	seconds	told, svs_0.9	15	252	0		252	1	1	1 not converged	591f4350
+sv_10_often	0.2	all	10000	estimated	converged	peak_gb	told, svs_0.9	15	2.01	0		252	1	1	1 not converged	591f4350
