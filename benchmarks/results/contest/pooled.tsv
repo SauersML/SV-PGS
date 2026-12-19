@@ -1,14 +1,14 @@
 method	less	measure	scenarios	pairs	of	difference	low	high	note
-bayesr	svpgs	r2	10	50	50	-0.0418	-0.0541	-0.0295	
-elastic	svpgs	r2	10	50	50	-0.0310	-0.0424	-0.0197	
-gblup	svpgs	r2	10	50	50	-0.2603	-0.2941	-0.2265	
-gmrm	svpgs	r2	10	50	50	-0.0755	-0.0916	-0.0593	
-gvamp	svpgs	r2	10	50	50	-0.0652	-0.0795	-0.0508	
-lasso	svpgs	r2	10	50	50	-0.0579	-0.0710	-0.0448	
-ldpred2	svpgs	r2	10	49	50	-0.0404	-0.0592	-0.0216	ldpred2 has no score in 1 fits
-megaprs	svpgs	r2	10	50	50	-0.0481	-0.0651	-0.0311	
-megaprs_annotated	svpgs	r2	10	50	50	-0.0494	-0.0714	-0.0275	
-prscs	svpgs	r2	10	50	50	-0.0734	-0.0909	-0.0558	
-ridge	svpgs	r2	10	50	50	-0.2523	-0.2852	-0.2195	
-sbayesrc	svpgs	r2	8	28	50	-0.0776	-0.1081	-0.0470	sbayesrc has no score in 22 fits
-sbayesrc_plain	svpgs	r2	8	30	50	-0.0655	-0.0969	-0.0341	sbayesrc_plain has no score in 20 fits
+bayesr	svpgs	r2	10	50	50	-0.0495	-0.0612	-0.0378	
+elastic	svpgs	r2	10	50	50	-0.0387	-0.0501	-0.0273	
+gblup	svpgs	r2	10	50	50	-0.2680	-0.3019	-0.2340	
+gmrm	svpgs	r2	10	50	50	-0.0832	-0.0999	-0.0664	
+gvamp	svpgs	r2	10	50	50	-0.0729	-0.0862	-0.0595	
+lasso	svpgs	r2	10	50	50	-0.0656	-0.0779	-0.0534	
+ldpred2	svpgs	r2	10	49	50	-0.0478	-0.0648	-0.0307	ldpred2 has no score in 1 fits
+megaprs	svpgs	r2	10	50	50	-0.0558	-0.0731	-0.0385	
+megaprs_annotated	svpgs	r2	10	50	50	-0.0571	-0.0796	-0.0347	
+prscs	svpgs	r2	10	50	50	-0.0810	-0.0983	-0.0638	
+ridge	svpgs	r2	10	50	50	-0.2600	-0.2932	-0.2269	
+sbayesrc	svpgs	r2	8	28	50	-0.0848	-0.1147	-0.0548	sbayesrc has no score in 22 fits
+sbayesrc_plain	svpgs	r2	8	30	50	-0.0717	-0.1026	-0.0409	sbayesrc_plain has no score in 20 fits

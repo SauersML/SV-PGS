@@ -20,30 +20,30 @@ developed on these same traits, and in eight of those ten scenarios five traits 
 
 | Scenario | SV-PGS | Best other method | Its r2 less SV-PGS's (95% interval) |
 |---|---|---|---|
-| every variant has an effect (`infinitesimal`) | .401 | ridge regression | **+.020 (+.005 to +.035)** |
+| every variant has an effect (`infinitesimal`) | .401 | ridge regression | +.020 (-.004 to +.043) |
 | yes/no trait, 5% are cases (`binary_5`) | .073 | LDpred2 | +.017 (-.099 to +.133) |
 | yes/no trait, 20% are cases (`binary_20`) | .251 | MegaPRS | +.004 (-.032 to +.039) |
-| SVs with more variance each (`sv_per_record`) | .515 | MegaPRS, annotated | +.004 (-.028 to +.035) |
-| effects follow annotations (`annotated`) | .567 | BayesR | -.015 (-.037 to +.007) |
-| few causal variants (`sparse`) | .775 | LDpred2 | -.022 (-.069 to +.025) |
-| the same, and ancestry shifts the trait (`structured`) | .591 | LDpred2 | -.025 (-.078 to +.029) |
-| effects grow with a variant's length (`sv_per_base`) | .579 | BayesR | -.026 (-.054 to +.003) |
-| classes of variants differ (`classes`) | .639 | BayesR | **-.030 (-.059 to -.001)** |
-| heavy-tailed effects that jump with annotations (`wrong`) | .686 | BayesR | -.036 (-.105 to +.033) |
+| few causal variants (`sparse`) | .767 | LDpred2 | -.014 (-.053 to +.025) |
+| SVs with more variance each (`sv_per_record`) | .549 | MegaPRS, annotated | -.030 (-.082 to +.021) |
+| heavy-tailed effects that jump with annotations (`wrong`) | .681 | BayesR | -.030 (-.097 to +.036) |
+| effects follow annotations (`annotated`) | .587 | BayesR | **-.035 (-.069 to -.000)** |
+| the same, and ancestry shifts the trait (`structured`) | .602 | LDpred2 | -.035 (-.083 to +.013) |
+| classes of variants differ (`classes`) | .646 | BayesR | **-.036 (-.051 to -.022)** |
+| effects grow with a variant's length (`sv_per_base`) | .598 | BayesR | **-.044 (-.085 to -.004)** |
 
 **What SVs add.** Two more scenarios with ten traits each, where a causal SV has ten times another record's variance. Every tool was fitted with and
 without the SVs. "Gain" is what they add to its r2, "less SV-PGS" its r2 less SV-PGS's, both with SVs.
 
 | Method | Gain, 10% of SVs causal (`sv_10_often`) | Less SV-PGS | Gain, 1% causal (`sv_10`) | Less SV-PGS |
 |---|---|---|---|---|
-| lasso | .187 (.125 to .250) | -.026 (-.050 to -.002) | .037 (-.007 to .080) | -.016 (-.039 to +.007) |
-| elastic net | .178 (.100 to .256) | -.014 (-.040 to +.012) | .025 (-.036 to .086) | -.031 (-.080 to +.019) |
-| gVAMP | .174 (.112 to .235) | -.028 (-.045 to -.011) | .036 (-.011 to .082) | -.022 (-.053 to +.009) |
-| BayesR | .169 (.105 to .233) | -.016 (-.034 to +.003) | .040 (-.011 to .090) | +.003 (-.023 to +.028) |
-| **SV-PGS**, 9 of 10 fits | .168 (.099 to .237) | | .045 (-.003 to .093) | |
-| MegaPRS | .132 (.041 to .223) | -.076 (-.141 to -.012) | -.012 (-.079 to .055) | -.072 (-.150 to +.006) |
-| LDpred2 | .113 (.057 to .169) | -.046 (-.085 to -.008) | .019 (-.017 to .056) | -.009 (-.037 to +.019) |
-| ridge regression | .019 (.009 to .030) | -.345 (-.426 to -.265) | .005 (-.004 to .013) | -.274 (-.327 to -.221) |
+| **SV-PGS** | .191 (.141 to .241) |  | .037 (-.009 to .082) |  |
+| lasso | .187 (.125 to .250) | -.063 (-.085 to -.040) | .037 (-.007 to .080) | -.053 (-.071 to -.036) |
+| elastic net | .178 (.099 to .256) | -.067 (-.106 to -.027) | .025 (-.036 to .086) | -.068 (-.113 to -.024) |
+| gVAMP | .174 (.112 to .235) | -.067 (-.089 to -.044) | .036 (-.011 to .082) | -.059 (-.089 to -.030) |
+| BayesR | .169 (.105 to .233) | -.056 (-.078 to -.034) | .040 (-.011 to .090) | -.035 (-.057 to -.013) |
+| MegaPRS | .132 (.041 to .223) | -.125 (-.174 to -.076) | -.012 (-.079 to .055) | -.109 (-.192 to -.026) |
+| LDpred2 | .113 (.057 to .169) | -.092 (-.120 to -.063) | .019 (-.017 to .056) | -.047 (-.068 to -.025) |
+| ridge regression | .019 (.009 to .030) | -.381 (-.442 to -.319) | .005 (-.004 to .013) | -.312 (-.356 to -.267) |
 
 So SVs help each of these tools where many of them matter, and SV-PGS no more than the lasso, the elastic net, gVAMP or BayesR. Where 1% are causal no gain is
 clear. SV-PGS's two missing fits are seed 7 of `sv_10_often` with SVs and seed 5 of `sv_10` without; both were stopped at two hours. In `sv_per_base` it
