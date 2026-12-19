@@ -109,10 +109,11 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
 
 def rescaled(
     moving: PieceChains, trait: Trait, noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
-) -> None:
+) -> F64Array:
     """A new overall size of every chain's effects given all else. ``beside``: the variances that the heritability is held against. ``priors``: each chain's of its size (``size_prior``).
     One read of the genotypes says what the effects explain of the ``trait``, and the residuals become what that leaves. As the target less the residuals that a chain carries it would be
-    their rounding where the effects are next to nothing, and a large factor would make a score of it that no effect stands behind."""
+    their rounding where the effects are next to nothing, and a large factor would make a score of it that no effect stands behind. Returns the target's product with what
+    each chain's effects explained of it before, by the genotypes: what the residuals before have to say too (``_agree``)."""
     explained = trait.explained(moving.states().T)
     scores, products = np.einsum("ci,ci->c", explained, explained), explained @ trait.target
 
@@ -126,6 +127,7 @@ def rescaled(
 
     factors = np.exp([_factor(density(chain), random) for chain in range(noise.size)])
     moving.resize(factors, trait.target - factors[:, None] * explained)
+    return products
 
 
 @dataclass(frozen=True)
@@ -212,14 +214,13 @@ class _Beginning(NamedTuple):
 
 
 class _Walk(NamedTuple):
-    """What the chains leave: their sums' ``averages`` [halves, sums, members], how often each effect was ``above`` 0, at every read that counts each chain's ``noises`` and ``sizes``, and the product
-    of the target with what each chain's effects have ``explained`` of it at the end."""
+    """What the chains leave: their sums' ``averages`` [halves, sums, members], how often each effect was ``above`` 0, and at every read that counts each chain's ``noises`` and
+    ``sizes``."""
 
     averages: F64Array
     above: I64Array
     noises: F64Array
     sizes: F64Array
-    explained: F64Array
 
 
 class _Sampling:
@@ -253,10 +254,9 @@ class _Sampling:
         with broker.reserve(HOST, summing_bytes(len(beginning.expected), draws.shape[0]), "a posterior's sums") if broker is not None else nullcontext():
             targets = [trait.target] * len(beginning.expected)
             self._walk(self._moving, targets, beginning.priors, len(beginning.expected))
-            explained = self._moving.measured(targets)[2]
             # The chains are most of what this holds, and they go with the walk.
             averages, self._moving = self._moving.last_averages(), None
-            return _ended(trait, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes), explained), beginning.expected, draws)
+            return _ended(trait, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes)), beginning.expected, draws)
 
     def _walk(self, moving: PieceChains, targets: Sequence[Any], priors: Sequence[Callable[[float], float]], laws: int) -> None:
         """All reads of the ``moving`` chains. ``targets``: the trait's target as they take it. ``priors``: each chain's prior of its size. As many chains have each of the ``laws``, one's after the other's."""
@@ -271,7 +271,10 @@ class _Sampling:
             """The read of this number among the ``count`` of its stretch; before 0 it isn't in one yet. Returns whether it was the last of all."""
             moving.read(self._noise)
             trait.gaussian.count.note(chains, "sampling")
-            rescaled(moving, trait, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
+            # Before the size step, which writes the residuals anew from the genotypes: after it they would agree with these whatever the read had done.
+            carried = moving.measured(targets)[2]
+            explained = rescaled(moving, trait, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
+            _agree(trait.target, explained, carried, self._noise)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
                 drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=chains)
@@ -343,14 +346,14 @@ def _certain(products: F64Array, sizes: F64Array, before: F64Array, laws: int) -
     return bool(error <= allowed and way * deviation <= allowed * float(sizes.std()))
 
 
-def _agree(target: F64Array, explained: F64Array, carried: F64Array, noise: float) -> None:
-    """An error where the residuals that the chains have carried from read to read, since they began to learn a law, aren't what their effects leave of the ``target``. ``explained``: what the mean of
-    the chains' effects explains of it by the genotypes. ``carried``: the target's product with what each chain's effects explain by its residuals."""
+def _agree(target: F64Array, explained: F64Array, carried: F64Array, noise: F64Array) -> None:
+    """An error where the residuals that a chain has carried through a read aren't what its effects leave of the ``target``. Both are the target's product with what each chain's effects explain of it:
+    ``explained`` by the genotypes, ``carried`` by the residuals as the read left them. ``noise``: each chain's variance of it."""
     whole = float(np.sum(np.square(target)))
-    off = abs(float(np.sum(target * explained)) - float(carried.mean()))
+    off = np.abs(explained - carried)
     # Residuals that are off by a hundredth of the noise's standard deviation, over all people together, say the same of every effect. The effects are held in single precision.
-    if not off <= 0.01 * np.sqrt(whole * noise) + np.finfo(np.float32).eps * whole:
-        raise FloatingPointError(f"the chains' residuals aren't what their effects leave of the trait: their products with it are {off:.3g} apart, of {whole:.3g} in all. This is a fault of the program.")
+    if not np.all(off <= 0.01 * np.sqrt(whole * noise) + np.finfo(np.float32).eps * whole):
+        raise FloatingPointError(f"the chains' residuals aren't what their effects leave of the trait: their products with it are {off.max():.3g} apart, of {whole:.3g} in all. This is a fault of the program.")
 
 
 def _ended(trait: Trait, walk: _Walk, expected: F64Array, draws: F32Array) -> Posterior:
@@ -359,11 +362,7 @@ def _ended(trait: Trait, walk: _Walk, expected: F64Array, draws: F32Array) -> Po
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
     spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (reads * chains)
-    # The last draws are the chains' states at the end.
-    last = (draws.shape[1] - 1) % chains + 1
-    *halved, stood = trait.explained(np.column_stack([apart, mean, draws[:, -last:].mean(axis=1, dtype=np.float64)]))
-    _agree(trait.target, stood, walk.explained[:last], float(np.mean(noises)))
-    wrong, whole = (float(np.sum(np.square(own))) for own in halved)
+    wrong, whole = (float(np.sum(np.square(own))) for own in trait.explained(np.column_stack([apart, mean])))
     if not np.isfinite(wrong + whole):
         raise FloatingPointError("the effects' means are no finite numbers.")
     error = wrong / whole if whole else 0.0
