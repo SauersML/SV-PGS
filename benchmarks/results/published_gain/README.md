@@ -28,7 +28,7 @@ as well as one can. Numbers are means over the ten traits with their standard er
 
 ## Made with
 
-The package of f4c55a60 and the script of 138912ec, which has left main since; seed 20261218; made-up people, for whom `msprime` 1.4.5 is needed. About 4 hours on 16 cores. Every fit is a row of `fits.tsv`.
+The package of f4c55a60 and the script of 138912ec, which has left main since; seed 20261218; made-up people, for whom `msprime` 1.4.5 is needed. About 4 hours on 16 cores. Every fit is a row of `traits.tsv`.
 
 ```
 python -m benchmarks.published_gain cohort FOLDER
