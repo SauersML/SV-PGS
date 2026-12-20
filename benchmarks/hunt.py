@@ -191,7 +191,8 @@ def engine(path: Path, limit: int, law: str = "learned") -> None:
 def fitted(study: Study, keep: Path, limit: int, law: str = "learned") -> dict[str, object]:
     """One trait's fit. One that the package calls failed has no genetic effects: its r2 is 0, and ``refusals`` says why. One that is stopped
     at the limit or crashes has no score: ``why`` says so, and ``log`` how many rounds and sweeps it had made. Both keep the ``last`` lines of their log."""
-    from sv_pgs.config import InputError
+    import sv_pgs.config
+    InputError = getattr(sv_pgs.config, "InputError", ())
 
     started = time.perf_counter()
     try:
