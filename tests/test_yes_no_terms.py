@@ -20,7 +20,7 @@ from sv_pgs.piece_sweeps import Pieces, shares_of
 from sv_pgs.shared_crosses import WHOLE, steps_of
 from sv_pgs.visits import SUMS, Law, Laws, laid, log_chances
 from sv_pgs.yes_no_chains import YesNoChains
-from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
+from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of, terms_of_many
 from sv_pgs.yes_no_visits import shared_by_chains
 from tests.test_piece_chains import in_one_read, read
 from tests.test_piece_sweeps import Source
@@ -329,11 +329,11 @@ def test_records_tell_all_with_the_same_likelihood_at_once(monkeypatch: pytest.M
     problem, begun = two_diseases(3)
     asked = []
 
-    def counted(*given: object) -> object:
-        asked.append(given)
-        return terms_of(*given)
+    def counted(codes: object, many: list) -> object:
+        asked.extend(many)
+        return terms_of_many(codes, many)
 
-    monkeypatch.setattr(yes_no_chains, "terms_of", counted)
+    monkeypatch.setattr(yes_no_chains, "terms_of_many", counted)
     own, others = (begun([0, 1], Source()) for _case in range(2))
     reference, other = own._about[0], own._about[1]
     for trait in (0, 1):
