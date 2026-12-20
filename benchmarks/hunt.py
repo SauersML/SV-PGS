@@ -196,7 +196,7 @@ def fitted(study: Study, keep: Path, limit: int, law: str = "learned") -> dict[s
     started = time.perf_counter()
     try:
         with drivers.at_most(limit):
-            found, = drivers.package(study, False, keep, law)
+            found, = drivers.package(study, False, keep, *([law] if law != "learned" else []))
     except (Exception, drivers.Stopped) as error:
         log = gzip.decompress(keep.with_suffix(".log.gz").read_bytes()).decode()
         found = {"r2": 0.0, "slope": math.nan, "seconds": time.perf_counter() - started, "log": profile_log.row(log), "last": log.splitlines()[-30:]}
@@ -282,7 +282,7 @@ def main() -> None:
     fits = commands.add_parser("engine")
     fits.add_argument("study", type=Path)
     fits.add_argument("--limit", type=int, default=LIMIT)
-    fits.add_argument("--law", choices=drivers.LAWS, default="learned")
+    fits.add_argument("--law", choices=getattr(drivers, "LAWS", ("learned",)), default="learned")
     arguments = parser.parse_args()
     if arguments.command == "one":
         side_by_side.telling()(one(**arguments.task))
