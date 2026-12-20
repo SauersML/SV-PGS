@@ -12,7 +12,7 @@ from sv_pgs.host_kernels import in_turns, launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_chains import Gather, PieceChains, _Common, _Lies, _OneSet, _Ready, chains_bytes
 from sv_pgs.piece_sweeps import _Genotypes
-from sv_pgs.yes_no_terms import Asked, Reference, terms_of
+from sv_pgs.yes_no_terms import Asked, Reference, terms_of_many
 from sv_pgs.yes_no_visits import OWN_TERMS, draw, own_numbers, shared_by_chains
 
 
@@ -94,13 +94,20 @@ class YesNoChains(PieceChains):
 
     def _all_told(self, here: slice, genotypes: _Genotypes) -> None:
         """The records of a piece have said what they have to about every trait afterwards."""
+        # One trait per reference: the others that share it are told with it.
+        waiting: list[int] = []
         for trait, told in self._told.items():
-            if not told[here].all():
-                self._tell(trait, here, genotypes)
-
-    def _tell(self, trait: int, here: slice, genotypes: _Genotypes) -> None:
-        """What the records of a piece say of a ``trait`` about its reference, and so of all that have the same one, as the starts of a law do."""
+            if not told[here].all() and not any(trait in self._ask(other)[1] for other in waiting):
+                waiting.append(trait)
+        if not waiting:
+            return
         members = self._pieces.members[here]
+        many = terms_of_many(genotypes.codes, [self._ask(trait)[0] for trait in waiting])
+        for trait, terms in zip(waiting, many, strict=True):
+            self._tell(trait, here, terms.of(genotypes.record, self._sign[members]))
+
+    def _ask(self, trait: int) -> tuple[Asked, list[int]]:
+        """What a ``trait`` asks of the genotypes about its reference, and the traits with the same one."""
         if trait not in self._asked:
             columns, reference = self.models[self._chains_of(trait)[0]].adjusted.columns, self._about[trait]
             alike = [
@@ -108,8 +115,12 @@ class YesNoChains(PieceChains):
                 if np.array_equal(self.models[self._chains_of(own)[0]].adjusted.columns, columns) and all(map(np.array_equal, other, reference))
             ]
             self._asked[trait] = Asked.about(reference, self._covariates[:, columns]), alike
-        asked, alike = self._asked[trait]
-        found = terms_of(genotypes.codes, asked).of(genotypes.record, self._sign[members])
+        return self._asked[trait]
+
+    def _tell(self, trait: int, here: slice, found: Any) -> None:
+        """What the records of a piece say of a ``trait`` about its reference, and so of all that have the same one, as the starts of a law do."""
+        members = self._pieces.members[here]
+        alike = self._asked[trait][1]
         for own in alike:
             self._squares[self._chains_of(own)[0]][members] = found.square
             for into, name in zip(self._own[own], OWN_TERMS, strict=True):

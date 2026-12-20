@@ -190,12 +190,25 @@ class Asked(NamedTuple):
 
 
 def terms_of(codes: Any, asked: Asked) -> Terms:
-    """The terms of the records of ``codes`` (``SharedRows``). A record that doesn't vary beside the covariates among a trait's people has none at all: what rounding leaves of its products must not be
-    divided by a standard error."""
-    linear, whole, curved, factor = asked
-    first, shift = codes.back_powers(linear, 1), codes.shift
+    """The terms of the records of ``codes`` (``SharedRows``) for one trait."""
+    return terms_of_many(codes, [asked])[0]
+
+
+def terms_of_many(codes: Any, many: list[Asked]) -> list[Terms]:
+    """The terms of the records of ``codes`` for every trait in ``many`` at once: the traits' columns stand side by side, so each power of the codes is one pass over the genotypes however many
+    traits ask, as a measured trait's step is."""
+    edges = np.cumsum([0, *(asked.linear.shape[1] for asked in many)])
+    firsts = codes.back_powers(np.hstack([asked.linear for asked in many]), 1)
+    curves = [codes.back_powers(np.hstack([asked.curved for asked in many]), power) for power in (2, 3, 4)]
+    return [_terms(codes, asked, firsts[:, edges[k]:edges[k + 1]], [curve[:, 3 * k:3 * k + 3] for curve in curves]) for k, asked in enumerate(many)]
+
+
+def _terms(codes: Any, asked: Asked, first: F64Array, curves: list[F64Array]) -> Terms:
+    """A record that doesn't vary beside the covariates among a trait's people has no terms at all: what rounding leaves of its products must not be divided by a standard error."""
+    _linear, whole, _curved, factor = asked
+    shift = codes.shift
     # The third and fourth power of the codes, for the third and fourth derivative.
-    powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *(codes.back_powers(curved, power) for power in (2, 3, 4))])
+    powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *curves])
     products = (first[:, 3:] + shift[:, None] * whole[3:]) / codes.scales[:, None]
     plain = (powers[2, :, 0] + shift * (2.0 * powers[1, :, 0] + shift * whole[0])) / np.square(codes.scales)
     square = plain - np.square(products[:, 1:] @ factor).sum(axis=1)

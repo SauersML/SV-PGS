@@ -24,8 +24,8 @@ import numba
 
 from sv_pgs import effect_law, piece_chains
 from sv_pgs.code_products import CodeBlockTile
-from sv_pgs.covariates import Adjusted
-from sv_pgs.dual_solve import DualTileSource, covariate_whitener
+from sv_pgs.covariates import Adjusted, covariate_whitener
+from sv_pgs.side_by_side import DualTileSource
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import SUMS, Law
