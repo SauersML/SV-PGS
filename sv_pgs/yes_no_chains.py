@@ -25,8 +25,14 @@ class _YesNoSet(_OneSet):
     """The chains of yes/no traits' ``fits`` as one set for a read."""
 
     def _drawn(self, fits: Sequence[Any], common: _Common, number: int, here: slice, genotypes: _Genotypes, ready: _Ready, products: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        for fit in fits:
-            fit._all_told(here, genotypes)
+        # Each trait being fitted has its own chains. Gather across fits as well as
+        # across the starts of each fit so each power reads the genotypes once.
+        waiting = [(fit, trait) for fit in fits for trait in fit._waiting(here)]
+        if waiting:
+            members = fits[0]._pieces.members[here]
+            many = terms_of_many(genotypes.codes, [fit._ask(trait)[0] for fit, trait in waiting])
+            for (fit, trait), terms in zip(waiting, many, strict=True):
+                fit._tell(trait, here, terms.of(genotypes.record, fit._sign[members]))
         return super()._drawn(fits, common, number, here, genotypes, ready, products)
 
     def _draw(
@@ -92,19 +98,14 @@ class YesNoChains(PieceChains):
             raise ValueError("a yes/no trait's noise is in its weights")
         super().begin(noise, pieces, gather)
 
-    def _all_told(self, here: slice, genotypes: _Genotypes) -> None:
-        """The records of a piece have said what they have to about every trait afterwards."""
-        # One trait per reference: the others that share it are told with it.
-        waiting: list[int] = []
+    def _waiting(self, here: slice) -> list[int]:
+        """Ask once for each distinct reference still needed by this piece."""
+        waiting, covered = [], set()
         for trait, told in self._told.items():
-            if not told[here].all() and not any(trait in self._ask(other)[1] for other in waiting):
+            if trait not in covered and not told[here].all():
                 waiting.append(trait)
-        if not waiting:
-            return
-        members = self._pieces.members[here]
-        many = terms_of_many(genotypes.codes, [self._ask(trait)[0] for trait in waiting])
-        for trait, terms in zip(waiting, many, strict=True):
-            self._tell(trait, here, terms.of(genotypes.record, self._sign[members]))
+                covered.update(self._ask(trait)[1])
+        return waiting
 
     def _ask(self, trait: int) -> tuple[Asked, list[int]]:
         """What a ``trait`` asks of the genotypes about its reference, and the traits with the same one."""

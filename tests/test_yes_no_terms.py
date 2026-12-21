@@ -279,14 +279,14 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
         lots(far, peak // 2)
 
 
-def two_diseases(count: int) -> tuple[dict, Callable[..., YesNoChains]]:
-    """Three records, and what makes the ``count`` chains of each of some ``traits`` on a source: 30 % have the first, 5 % the second."""
+def diseases(count: int, shares: Sequence[float] = (0.3, 0.05)) -> tuple[dict, Callable[..., YesNoChains]]:
+    """Three records, and what makes the ``count`` chains of each of some ``traits`` on a source: by default 30 % have the first, 5 % the second."""
     rng, people = np.random.default_rng(4), 2_000
     alleles, covariates, everybody = rng.binomial(2, [[0.3], [0.1], [0.02]], (3, people)), np.ones((people, 1)), np.ones(people, dtype=bool)
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 3)]}
-    references = [about((rng.random(people) < share).astype(np.float64), covariates, np.zeros(people), everybody) for share in (0.3, 0.05)]
+    references = [about((rng.random(people) < share).astype(np.float64), covariates, np.zeros(people), everybody) for share in shares]
     law = Law(np.log([[0.7, 0.3]]), np.log([[1e-5, 0.5]]), 2.0 * np.log(scales / CODES_PER_DOSAGE), rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
 
     def begun(traits: Sequence[int], source: Source) -> YesNoChains:
@@ -300,7 +300,7 @@ def two_diseases(count: int) -> tuple[dict, Callable[..., YesNoChains]]:
 
 def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     count, lots = 4, []
-    problem, begun = two_diseases(count)
+    problem, begun = diseases(count)
 
     def told(*given: object) -> Iterator[tuple]:
         for chains, own in shared_by_chains(*given):
@@ -326,7 +326,7 @@ def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_records_tell_all_with_the_same_likelihood_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """As the starts of a law have it: after it is written anew for both, each has the bits that it has beside a trait with another likelihood, and the records were asked once."""
-    problem, begun = two_diseases(3)
+    problem, begun = diseases(3)
     asked = []
 
     def counted(codes: object, many: list) -> object:
@@ -356,6 +356,27 @@ def test_records_tell_all_with_the_same_likelihood_at_once(monkeypatch: pytest.M
     np.testing.assert_array_equal(own._own[1], others._own[1])
 
 
+def test_fifteen_binary_fits_share_the_products_but_keep_their_own_draws(monkeypatch: pytest.MonkeyPatch) -> None:
+    source, traits = Source(), range(15)
+    problem, begun = diseases(2, np.linspace(0.01, 0.4, len(traits)).tolist())
+    separate = [begun([trait], Source()) for trait in traits]
+    together = [begun([trait], source) for trait in traits]
+    for own in separate:
+        read(own, problem, np.ones(2))
+    batches = []
+
+    def counted(codes: object, many: list) -> object:
+        batches.append(len(many))
+        return terms_of_many(codes, many)
+
+    monkeypatch.setattr(yes_no_chains, "terms_of_many", counted)
+    in_one_read(source, problem, [(fit, np.ones(2), None) for fit in together])
+    assert batches == [15]
+    for alone, fit in zip(separate, together, strict=True):
+        np.testing.assert_array_equal(fit.states(), alone.states())
+        np.testing.assert_array_equal(fit.averages(), alone.averages())
+
+
 def test_a_yes_no_trait_s_chains_come_without_pairs() -> None:
     with pytest.raises(ValueError, match="without pairs"):
         YesNoChains(paired=True)
@@ -363,7 +384,7 @@ def test_a_yes_no_trait_s_chains_come_without_pairs() -> None:
 
 def test_yes_no_fits_drawn_as_one_set_have_the_bits_that_each_has_alone() -> None:
     """Also where the other one's law has more nodes, narrow and wide ones."""
-    problem, begun = two_diseases(3)
+    problem, begun = diseases(3)
     variances = np.log(np.append(np.geomspace(1e-8, 1e-3, 18), [0.05, 0.5, 2.0]))[None]
 
     def each(sources: Sequence[Source]) -> list[YesNoChains]:
