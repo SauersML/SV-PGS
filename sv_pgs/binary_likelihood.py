@@ -131,7 +131,8 @@ def logistic_expectations(mean: F64Array, variance: F64Array) -> F64Array:
     wide = fewer & ((np.abs(center) <= 0.5 * square) | (spread > _FARTHEST_NORMAL))
     # The wide entries stand in at variance 0, a few nodes each, and get their own values after it.
     values = normal_expectation(_logistic_terms, center, np.where(wide, 0.0, square))
-    values[:, wide] = _wide_expectations(center[wide], spread[wide])
+    if np.any(wide):
+        values[:, wide] = _wide_expectations(center[wide], spread[wide])
     # The nodes' weights add up to 1 only to their rounding, and no chance is above 1.
     values[0] = np.minimum(values[0], 1.0)
     return values

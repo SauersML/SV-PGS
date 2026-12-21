@@ -399,3 +399,13 @@ def test_predictive_intercept_shift_anchors_the_damped_mean_on_the_prevalence():
     resolution = 4.0 * eps * min(prevalence, 1.0 - prevalence) + 4.0 * eps * abs(shift)
     bound = 0.25 * resolution + float(np.max(predictive_error_bound(variance))) + gamma(2000)
     assert abs(float(np.mean(probability)) - prevalence) <= bound
+
+
+def test_narrow_predictors_skip_the_wide_quadrature(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(*args):
+        pytest.fail("No wide predictors to integrate")
+
+    monkeypatch.setattr(binary_likelihood, "_wide_expectations", unexpected)
+    mean, variance = np.linspace(-2.0, 2.0, 9), np.linspace(0.0, 1.0, 9)
+    expected = normal_expectation(binary_likelihood._logistic_terms, mean, variance)
+    np.testing.assert_array_equal(logistic_expectations(mean, variance), expected)
