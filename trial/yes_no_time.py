@@ -1,9 +1,10 @@
-"""ns a visit and chain of the draws of yes/no traits beside a measured one's, and the chains' averages, for the package on the path.
+"""Time per visit and chain for whole reads of yes/no traits beside a measured one's, and the chains' averages, for the package on the path.
 
-    python -m trial.yes_no_time NAME FILE        times and keeps the averages in FILE
+    python -m trial.yes_no_time NAME FILE [--small]   times and keeps the averages in FILE
     python -m trial.yes_no_time compare A B      whether two such files have the same means and mean squares
 
-1,024 linked records of 20,000 made-up people (mosaics of 400 founders, a third of the records new alleles of a few), diseases that .5, 1, 3 and 20 % have, eight chains a thread, ten passes a read."""
+1,024 linked records of 20,000 made-up people (mosaics of 400 founders, a third of the records new alleles of a few), diseases that .5, 1, 3 and 20 % have, eight chains a thread, ten passes a read. --small uses 2,000 people and 128 records for a smoke run.
+The timed reads include genotype products and draws at fixed weights, not learning the law or a full fit."""
 import sys
 import time
 
@@ -29,9 +30,12 @@ from sv_pgs.side_by_side import DualTileSource
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import SUMS, Law
+from sv_pgs.yes_no_chains import YesNoChains
 from sv_pgs.yes_no_terms import about
 
 PEOPLE, RECORDS, PASSES, READS, HERITABILITY = 20_000, 1_024, 10, 60, 0.05
+if "--small" in sys.argv[3:]:
+    PEOPLE, RECORDS, PASSES, READS = 2_000, 128, 5, 40
 threads = numba.get_num_threads()
 CHAINS, seconds = 8 * threads, []
 
@@ -40,15 +44,6 @@ class Source(DualTileSource):
     pass
 
 
-def clocked(kernel, *given, launch=piece_chains.launch):
-    began = time.perf_counter()
-    found = launch(kernel, *given)
-    if kernel is piece_chains.draw:
-        seconds.append(time.perf_counter() - began)
-    return found
-
-
-piece_chains.launch = clocked
 rng = np.random.default_rng(1)
 frequency = np.exp(rng.uniform(np.log(0.005), np.log(0.5), RECORDS))
 founders = rng.random((RECORDS, 400)) < frequency[:, None]
@@ -84,22 +79,26 @@ for start in ("few", "wide"):
             labels = (liability > np.quantile(liability, 1.0 - cases)).astype(np.float64)
             model = Model.yes_no(adjusted, about(labels, covariates, np.zeros(PEOPLE), everybody), law)
         each = np.arange(CHAINS)
-        chains = PieceChains(
+        sampler = PieceChains if cases is None else YesNoChains
+        chains = sampler(
             Source(), Pieces([np.arange(RECORDS)]), np.arange(RECORDS), np.ones(RECORDS), {0: model}, names=np.column_stack([0 * each, each]), sets=each, passes=PASSES, seed=1, numbers=law.rates.shape[0],
         )
         for turn in range(READS):
             if turn == READS // 4:
                 seconds.clear()
                 chains.restart()
+            began = time.perf_counter()
             work = piece_chains.one_read(chains._source, [(chains, np.ones(CHAINS), None, None)])
             work.block(0, RECORDS, tile, {}, {})
             work.answers()
-            if cases is not None and turn in (3, 7):
-                chains.write_about(0, about(labels, covariates, chains.predictors(0).mean(axis=0), everybody))
+            seconds.append(time.perf_counter() - began)
+            if isinstance(chains, YesNoChains) and turn in (3, 7):
+                odds = chains.predictors(0)
+                chains.write_about(0, about(labels, covariates, odds.mean(axis=0), everybody, float(odds.var(axis=0, ddof=1).mean())))
         ns, says = 1e9 * np.median(seconds) * threads / (CHAINS * RECORDS * PASSES), "measured" if cases is None else f"{100.0 * cases:g} % cases"
         measured = ns if cases is None else measured
         averages = chains.averages()
         moment = averages[:, SUMS.index("square of the mean")] + averages[:, SUMS.index("variance")]
-        kept[f"{start} {says}"] = np.stack([averages[:, 0], moment])
-        print(f"VISIT {sys.argv[1]} {start}, {says}: {ns:.0f} ns a visit and chain, {ns / measured:.2f} times a measured one; largest effect of any chain {np.max(np.abs(chains.states()) * 127.0 / scales):.1f} log odds an allele", flush=True)
+        kept[f"{start} {says}"] = np.stack([averages[:, SUMS.index("mean")], moment])
+        print(f"VISIT {sys.argv[1]} {start}, {says}: {ns:.0f} ns a visit and chain, {ns / measured:.2f} times a measured one; largest absolute effect per allele {np.max(np.abs(chains.states()) * 127.0 / scales):.1f}", flush=True)
 np.savez(sys.argv[2], **kept)
