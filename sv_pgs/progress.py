@@ -74,6 +74,11 @@ def process_bytes() -> int:
 def mem() -> str:
     """The most memory this process has held so far, and what it holds now (``process_bytes``). The highest resident size counts a mapped file's pages
     too, and shows a peak between two lines, which a figure read when a line is printed misses."""
+    if sys.platform == "darwin":
+        # macOS reports the peak in bytes but lacks Linux's anonymous/shared breakdown.
+        import resource
+
+        return f"peak {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 20} MB"
     peak, = process_sizes("VmHWM")
     return f"peak {peak >> 20} MB | {process_bytes() >> 20} MB"
 

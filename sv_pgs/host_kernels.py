@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 import threading
 import time
 from collections.abc import Iterator
@@ -20,6 +19,7 @@ from numpy.typing import NDArray
 from threadpoolctl import ThreadpoolController
 
 from sv_pgs.compiled import LAUNCH, compiled, launch
+from sv_pgs.compute_budget import available_processors
 
 
 class _Schedules(threading.local):
@@ -117,7 +117,7 @@ def one_processor_free() -> Iterator[None]:
     kernels, and the BLAS calls on as many threads. Their threads wait for each other many times a call, so with one on every
     processor all of them wait whenever anything else needs one. On 16 processors a Cholesky factor of LD blocks took 6 s alone,
     with 16 threads as with 15; beside one busy process it took 76 to 126 s with 16 and 7 to 9 s with 15."""
-    workers, processors = numba.get_num_threads(), len(os.sched_getaffinity(0))
+    workers, processors = numba.get_num_threads(), available_processors()
     numba.set_num_threads(min(workers, processors - 1) if processors >= _LEAVES_ONE else workers)
     try:
         yield
@@ -127,7 +127,7 @@ def one_processor_free() -> Iterator[None]:
 
 def all_workers() -> int:
     """The workers there are, with one on the processor that ``one_processor_free`` leaves."""
-    workers, processors = numba.get_num_threads(), len(os.sched_getaffinity(0))
+    workers, processors = numba.get_num_threads(), available_processors()
     return processors if workers == processors - 1 and _LEAVES_ONE <= processors <= numba.config.NUMBA_NUM_THREADS else workers
 
 

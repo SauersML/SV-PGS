@@ -29,6 +29,7 @@ import zstandard
 
 from sv_pgs._typing import I64Array, NDArray, U8Array
 from sv_pgs.compiled import compiled
+from sv_pgs.compute_budget import available_processors
 
 STORE_FORMAT = "svpgs-store-v1"
 # The codes are 0 to 254, and the one value of a byte beside them, 255, is the fill value.
@@ -195,7 +196,7 @@ def _encoding_pool() -> ThreadPoolExecutor:
     with _ENCODING_POOL_LOCK:
         if not _ENCODING_POOL:
             _ENCODING_POOL.append(
-                ThreadPoolExecutor(max_workers=len(os.sched_getaffinity(0)), thread_name_prefix="dosage-store-encode")
+                ThreadPoolExecutor(max_workers=available_processors(), thread_name_prefix="dosage-store-encode")
             )
         return _ENCODING_POOL[0]
 
@@ -237,7 +238,7 @@ class CodeShardWriter:
         self._chunks_written = 0
         self._encoding: deque[Future[tuple[bytes | memoryview, I64Array, I64Array]]] = deque()
         # One queued chunk per worker keeps every worker busy while the oldest is written.
-        self._encoding_limit = len(os.sched_getaffinity(0))
+        self._encoding_limit = available_processors()
 
     def _start_chunk(self) -> None:
         self._encoding.append(_encoding_pool().submit(_encoded_chunk, self._pieces, self._layout))

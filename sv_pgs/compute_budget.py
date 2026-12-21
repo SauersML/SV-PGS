@@ -30,8 +30,19 @@ _CGROUP_V1_UNLIMITED = (2**63 - 1) // os.sysconf("SC_PAGE_SIZE") * os.sysconf("S
 (Linux mm/page_counter.c, include/linux/page_counter.h)."""
 
 
+def available_processors() -> int:
+    """CPUs available to the process, respecting affinity where the OS exposes it."""
+    return len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+
+
 def _detect_available_host_ram_bytes() -> int:
-    """The kernel's ``MemAvailable`` (``/proc/meminfo``, Linux 3.14+), in bytes."""
+    """Linux MemAvailable, or only the free pages on macOS, in bytes."""
+    if sys.platform == "darwin":
+        pages = ctypes.c_uint()
+        size = ctypes.c_size_t(ctypes.sizeof(pages))
+        if ctypes.CDLL(None, use_errno=True).sysctlbyname(b"vm.page_free_count", ctypes.byref(pages), ctypes.byref(size), None, 0):
+            raise OSError(ctypes.get_errno(), "cannot read vm.page_free_count")
+        return pages.value * os.sysconf("SC_PAGE_SIZE")
     with open("/proc/meminfo", encoding="utf-8") as meminfo:
         for line in meminfo:
             key, value, *unit = line.split()
@@ -251,7 +262,7 @@ def detect_compute_budget(command: bool = False) -> ComputeBudget:
         device_names=tuple(card[1] for card in cards),
         device_bytes=tuple(card[2] for card in cards),
         host_bytes=usable_host_bytes(),
-        cpu_threads=len(os.sched_getaffinity(0)),
+        cpu_threads=available_processors(),
     )
     tell("this machine: " + budget.describe())
     return budget

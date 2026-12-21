@@ -22,6 +22,7 @@ import itertools
 import json
 import os
 import resource
+import sys
 import threading
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -45,7 +46,7 @@ from sv_pgs.code_arrays import (
     scratch,
     write_column,
 )
-from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.compute_budget import ComputeBudget, available_processors
 from sv_pgs.config import VariantClass
 from sv_pgs.finished import IDENTITY_FILE, chromosome_identity, tree_digest
 from sv_pgs.memory_broker import HOST, begin, broker_for, current_broker
@@ -471,12 +472,12 @@ class DosageStore:
             self._arrays.append(arrays)
         # One descriptor and one mapping per shard, on top of the descriptors already open.
         _allow_open_files(
-            2 * sum(array.shard_count for arrays in self._arrays for array in arrays) + len(os.listdir("/proc/self/fd"))
+            2 * sum(array.shard_count for arrays in self._arrays for array in arrays) + len(os.listdir("/dev/fd" if sys.platform == "darwin" else "/proc/self/fd"))
         )
         self.variant_table = _read_variant_table(self.root, manifest, selected)
         self.gene_copies: list[tuple[int, str, int]] | None = None
         """Which record takes away (-1) or adds (1) a working copy of which gene, where that is known (``known_genes.add_gene_columns``)."""
-        self.reader_threads = len(os.sched_getaffinity(0))
+        self.reader_threads = available_processors()
         self._pool = ThreadPoolExecutor(max_workers=self.reader_threads, thread_name_prefix="dosage-store")
 
     @classmethod

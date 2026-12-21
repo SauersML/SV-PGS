@@ -14,7 +14,6 @@ A yes/no trait's effects are on the log odds, with the people's exact likelihood
 covariates' and what published scores say, and after a twentieth of the rounds, before a larger part of the genome, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
 from __future__ import annotations
 
-import os
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +28,7 @@ import numpy as np
 from sv_pgs import effect_law
 from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.compute_budget import available_processors
 from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each
 from sv_pgs.piece_chains import Model, PieceChains, one_read
@@ -348,7 +348,7 @@ class _Rounds:
         return time.perf_counter() - self._began
 
     def run(self) -> None:
-        with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        with ThreadPoolExecutor(available_processors()) as pool:
             for number, (part, rounds) in enumerate(self._plan):
                 # First what a stopped fit left at the end of the part before, which this one goes on from. What it left on the way below had begun, and beginning again changes nothing there.
                 self._arrive()
@@ -448,7 +448,7 @@ def learned(
     updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed, known) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, starts.parts(first), later)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
-    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+    with ThreadPoolExecutor(available_processors()) as pool:
         found = each(pool, effect_law.Update.found, updates)
     seconds = round(on_the_way.seconds, 1)
     return [{**own, "way": way, "seconds": seconds, "rounds": len(update.by_round), "parts": on_the_way.parts} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)]

@@ -23,6 +23,8 @@ def _write_stat(level: Path, whole: str, inactive_file: int, active_file: int = 
 def test_available_host_ram_is_memavailable_and_never_guessed(monkeypatch: pytest.MonkeyPatch) -> None:
     """``/proc/meminfo``'s MemAvailable counts the page cache the kernel reclaims (MemFree does not). A kernel without
     it, or a host without the file, is refused: there is no hand-set fallback size."""
+    monkeypatch.setattr(sys, "platform", "linux")
+
     def meminfo(text: str) -> None:
         monkeypatch.setattr(compute_budget, "open", lambda path, **_: io.StringIO(text), raising=False)
 

@@ -87,6 +87,9 @@ def test_a_long_step_named_in_the_log_keeps_nothing_once_it_has_ended(tmp_path) 
 
 
 def test_a_line_shows_a_peak_since_released_and_leaves_mapped_files_out_of_what_is_held(tmp_path) -> None:
+    if sys.platform == "darwin":
+        assert re.fullmatch(r"peak (\d+) MB", progress.mem())
+        return
     peak, held = _peak_and_held()
     # Enough to pass the process's highest size so far by at least 64 MB, whatever ran before this test. It is a mapping of
     # its own, not an array: a fit in this process has set the allocator to keep what is freed.

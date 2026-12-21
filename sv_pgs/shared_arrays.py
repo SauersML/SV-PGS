@@ -8,6 +8,7 @@ import ctypes
 import math
 import mmap
 import os
+import sys
 import weakref
 from typing import Any
 
@@ -29,7 +30,7 @@ class Memory(mmap.mmap):
 
 def mapped(file: int) -> Memory:
     """All of ``file``, which is closed when nothing here lies in it any more."""
-    memory = Memory(file, 0)
+    memory = Memory(file, os.fstat(file).st_size if sys.platform == "darwin" else 0)
     memory.file, memory.address = file, np.ndarray(1, np.uint8, memory).ctypes.data
     weakref.finalize(memory, os.close, file)
     return memory
@@ -37,11 +38,26 @@ def mapped(file: int) -> Memory:
 
 def new_memory(nbytes: int) -> Memory:
     """``nbytes`` zeros, one where that is none. Asked of the C library, since a Python built for older systems has no ``os.memfd_create``."""
-    file = _SYSTEM.memfd_create(b"sv_pgs", _CLOSED_IN_OTHER_PROGRAMS)
-    if file < 0:
-        raise OSError(ctypes.get_errno(), "the system gives no memory that two processes can map")
-    os.ftruncate(file, max(nbytes, 1))
-    return mapped(file)
+    if sys.platform == "darwin":
+        # Unlink immediately, before any arrays are stored. Only holders of the
+        # descriptor can map it, as with a Linux memfd.
+        import _posixshmem
+        import secrets
+
+        name = "/svpgs-" + secrets.token_hex(10)
+        file = _posixshmem.shm_open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    else:
+        file = _SYSTEM.memfd_create(b"sv_pgs", _CLOSED_IN_OTHER_PROGRAMS)
+        if file < 0:
+            raise OSError(ctypes.get_errno(), "the system gives no memory that two processes can map")
+    try:
+        if sys.platform == "darwin":
+            _posixshmem.shm_unlink(name)
+        os.ftruncate(file, max(nbytes, 1))
+        return mapped(file)
+    except BaseException:
+        os.close(file)
+        raise
 
 
 def shared(shape: tuple[int, ...], dtype: Any = np.float64) -> NDArray[Any]:
