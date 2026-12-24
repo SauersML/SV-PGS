@@ -202,17 +202,13 @@ def lacking(pairs: np.ndarray, columns: np.ndarray) -> np.ndarray:
     return np.concatenate([pairs.sum(axis=0), columns.T @ pairs[:, 0], columns.T @ (pairs[:, 1] + pairs[:, 3])])
 
 
-def said(slopes: np.ndarray, given: np.ndarray, lacks: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def said(slopes: np.ndarray, given: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """What the pieces' ``slopes`` [regions, 2, pieces, numbers] say together: the whole slope, its information and the covariance of its sampling error. ``given`` [regions, pieces]: which pieces a region
     has, the first ones. In the information neighbours in a region count together, and one half of the sweeps goes against the other, which leaves the sampling error out. It isn't always positive:
-    ``positive``. The error is from what the two halves differ by in each region. With ``lacks`` [regions, numbers, numbers] (``lacking``) the information is the evidence's own curvature instead: the
-    product of each region's whole slopes less these."""
+    ``positive``. The error is from what the two halves differ by in each region."""
     regions, _halves, _pieces, size = slopes.shape
     total, apart, found = np.zeros((2, size)), np.zeros((regions, size)), np.zeros((size, size))
     _add_regions(slopes, given, _AT_ONCE, total, apart, found)
-    if lacks is not None:
-        whole = slopes.sum(axis=2)
-        found = whole[:, 0].T @ whole[:, 1] - lacks.sum(axis=0)
     # The mean of two independent halves has a quarter of the variance of their difference.
     return total.mean(axis=0), 0.5 * (found + found.T), 0.25 * apart.T @ apart
 
@@ -220,6 +216,27 @@ def said(slopes: np.ndarray, given: np.ndarray, lacks: np.ndarray | None = None)
 def positive(matrix: np.ndarray) -> np.ndarray:
     values, vectors = np.linalg.eigh(matrix)
     return (vectors * np.maximum(values, 0.0)) @ vectors.T
+
+
+def curvature(slopes: np.ndarray, lacks: np.ndarray) -> np.ndarray:
+    """[numbers, numbers] The evidence's own curvature, downwards, where the ``slopes`` were taken: the product of each region's whole ones, one half of the sweeps against the other, less the ``lacks``
+    [regions, numbers, numbers] (``lacking``)."""
+    whole = slopes.sum(axis=2)
+    found = whole[:, 0].T @ whole[:, 1] - lacks.sum(axis=0)
+    return 0.5 * (found + found.T)
+
+
+def bending(curved: np.ndarray, information: np.ndarray, precision: np.ndarray) -> np.ndarray:
+    """What a step goes by: the evidence's own curvature ``curved`` along every direction in which it bends down, and the slopes' ``information`` along those in which it bends up, as it does far from its top.
+    There a quadratic has no top. Without anything in its place only the prior ends a step, with a gain of 10,000s of nats that no trait has, and the law runs away. The directions are those of
+    ``curved`` in the units of the information and the prior's ``precision`` [numbers] together, so that they don't hang on the numbers' own."""
+    information = positive(information)
+    root = np.linalg.cholesky(information + np.diag(precision))
+    within = np.linalg.solve(root, np.linalg.solve(root, curved).T)
+    values, vectors = np.linalg.eigh(0.5 * (within + within.T))
+    # Along each direction information and prior are 1 together, so the information is what the prior leaves of that.
+    told, back = np.maximum(1.0 - precision @ np.square(np.linalg.solve(root.T, vectors)), 0.0), root @ vectors
+    return (back * np.where(values > 0.0, values, told)) @ back.T
 
 
 @dataclass(frozen=True)
@@ -290,6 +307,11 @@ def _over_widths(matrix, pull, precision, learned, widths, matters, rng, burn, t
             draws[turn] = mean + np.linalg.cholesky(0.5 * (covariance + covariance.T)) @ rng.standard_normal(size)
 
 
+def first_precision(known: np.ndarray) -> np.ndarray:
+    """1 / variance of each number's prior, before anything is learned about a column's width: from the ``known`` standard deviations, and where they are NaN from ``PRIOR_SPREAD`` and the middle width."""
+    return np.where(np.isnan(known), np.concatenate([PRIOR_SPREAD, np.full(known.size - PRIOR_SPREAD.size, WIDTHS[WIDTHS.size // 2])]), known) ** -2.0
+
+
 def posterior(matrix: np.ndarray, linear: np.ndarray, centre: np.ndarray, count: int, seed: int, spread: np.ndarray | None = None) -> Posterior:
     """The numbers where the log evidence is -1/2 x'Mx + b'x, averaged over each column's width and over the share of columns that matter, uniform beforehand. ``count`` Gibbs sweeps over the
     widths, each drawn with all numbers integrated out. ``spread``, by number: the standard deviation of its prior around ``centre`` where that is known, NaN for ``PRIOR_SPREAD``
@@ -299,7 +321,7 @@ def posterior(matrix: np.ndarray, linear: np.ndarray, centre: np.ndarray, count:
     rng, columns = np.random.default_rng(seed), (centre.size - 4) // 2
     known = np.full(centre.size, np.nan) if spread is None else spread
     learned = np.flatnonzero(np.isnan(known[4 : 4 + columns]))
-    precision = np.where(np.isnan(known), np.concatenate([PRIOR_SPREAD, np.full(2 * columns, WIDTHS[WIDTHS.size // 2])]), known) ** -2.0
+    precision = first_precision(known)
     total, matters, draws = np.zeros(centre.size), np.zeros(columns), np.empty((count, centre.size))
     _over_widths(np.ascontiguousarray(matrix), linear - matrix @ centre, precision, learned, WIDTHS, MATTERS, rng, max(count // 10, 10), total, matters, draws)
     return Posterior(centre + total / count, centre + draws, matters / count)
@@ -341,6 +363,7 @@ class Update:
         # The middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort.
         middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level)], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)
+        self.precision = first_precision(np.full(self.numbers.size, np.nan) if self.spread is None else self.spread)
         self.pieces = pieces_of(stretches)
         self.by_round: list[np.ndarray] = []
         """The numbers of the law that each round ran with."""
@@ -376,7 +399,9 @@ class Update:
             count += 1
         if not self.given[:, 0].all():
             raise ValueError("a stretch has given no slopes yet")
-        place, (slope, fresh, error) = self.stood.mean(axis=0), said(self.last, self.given, self.lacks)
+        place, (slope, fresh, error) = self.stood.mean(axis=0), said(self.last, self.given)
+        if self.lacks is not None:
+            fresh = bending(curvature(self.last, self.lacks), fresh, self.precision)
         # 0.7, 0.3, 60: how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their
         # own errors, and end the sweeps by theirs.
         self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh
