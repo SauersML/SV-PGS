@@ -43,7 +43,7 @@ def test_a_failed_trait_has_its_reason_and_costs_no_other_and_a_stopped_one_has_
     path = tmp_path / "study"
     path.write_bytes(pickle.dumps(study))
 
-    def package(one, _hidden, keep, _law):
+    def package(one, _hidden, keep):
         trait = int(np.flatnonzero((study.traits == one.traits).all(axis=0))[0])
         keep.with_suffix(".log.gz").write_bytes(gzip.compress(b"a line"))
         if trait:
