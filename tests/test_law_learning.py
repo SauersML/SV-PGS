@@ -148,9 +148,9 @@ def test_the_time_left_leaves_out_what_only_the_first_read_and_the_first_step_ta
         now[0] += len(stretches) if now[0] else 1000.0
         read(starts, stretches, keep)
 
-    def taking(update: effect_law.Update, moved: Any, slopes: Any) -> float:
+    def taking(update: effect_law.Update, moved: Any, slopes: Any, lacks: Any) -> float:
         now[0] += 0.0 if update.by_round else 500.0
-        return take(update, moved, slopes)
+        return take(update, moved, slopes, lacks)
 
     monkeypatch.setattr(law_learning, "time", SimpleNamespace(perf_counter=lambda: now[0]))
     monkeypatch.setattr(law_learning, "tell", told.append)

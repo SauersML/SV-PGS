@@ -89,6 +89,62 @@ def test_rounds_of_an_eighth_come_to_a_strong_trait_s_law():
     assert found["away"] < 1.0 and less < found["numbers"].size
 
 
+def evidence_at(numbers: np.ndarray, columns: np.ndarray, pulls: np.ndarray, people: float) -> tuple[float, np.ndarray, np.ndarray]:
+    """The log evidence of records without a neighbour, whose standardized products are ``pulls``, with each one's exact slopes [records, numbers] and the second derivatives [numbers, numbers] of all."""
+    law, count = effect_law.nodes_of(numbers, columns, np.zeros(pulls.size)), columns.shape[1]
+    omega = people * np.exp(law.log_scale[:, None] + law.log_variance)
+    share, square = omega / (1.0 + omega), np.square(pulls)[:, None]
+    log = np.log(np.where(law.acts, law.acting[:, None], 1.0 - law.acting[:, None])) + law.log_weight + 0.5 * (square * share - np.log1p(omega))
+    most = log.max(axis=1, keepdims=True)
+    weights, evidence = np.exp(log - most), float((most[:, 0] + np.log(np.exp(log - most).sum(axis=1))).sum())
+    weights /= weights.sum(axis=1, keepdims=True)
+    once, twice = 0.5 * share * ((1.0 - share) * square - 1.0), 0.5 * share * (1.0 - share) * ((1.0 - 2.0 * share) * square - 1.0)
+    own = law.rates[:, None] + law.stretches[:, None] * once
+    own[0] -= law.acting[:, None]
+    slopes = np.einsum("rjv,jv->rj", own, weights)
+    bent = np.einsum("rjv,qjv,jv->rqj", own, own, weights) + np.einsum("rv,qv,jv->rqj", law.stretches, law.stretches, weights * twice) - np.einsum("rj,qj->rqj", slopes, slopes)
+    bent[2, 2] += (law.stretches[2] * once * weights).sum(axis=1)  # a node's log variance is no straight line in the width
+    bent[0, 0] -= law.acting * (1.0 - law.acting)
+    spread = np.zeros((pulls.size, 4, 4 + 2 * count))
+    spread[:, range(4), range(4)] = 1.0
+    spread[:, 0, 4 : 4 + count] = columns
+    spread[:, 1, 4 + count :] = spread[:, 3, 4 + count :] = columns
+    return evidence, np.einsum("rj,jrn->jn", slopes, spread), np.einsum("jrn,rqj,jqm->nm", spread, bent, spread, optimize=True)
+
+
+def test_two_starts_learn_one_law_where_the_evidence_bends_up_on_the_way():
+    """10,000 people and records of a weak trait, a tenth of a rare kind of record acting with ten times the variance, with the evidence's exact slopes and curvature. Where it bends up, the step of 34cbc324
+    was held by the prior alone: it promised 137,000 nats, and the two starts ended 11 nats apart."""
+    rng, people, records, stretches, rounds = np.random.default_rng(1), 10_000, 10_000, 40, 65
+    rare = rng.random(records) < 0.05
+    effects = (rng.random(records) < np.where(rare, 0.1, 0.01)) * rng.normal(size=records) * np.where(rare, np.sqrt(10.0), 1.0)
+    pulls = effects * np.sqrt(0.05 / np.sum(np.square(effects)) * people) + rng.normal(size=records)
+    columns = np.column_stack([rng.normal(size=records), rare, rng.normal(size=(records, 6))])
+    columns = (columns - columns.mean(axis=0)) / columns.std(axis=0)
+    # The curvature that the test gives is that of the evidence.
+    at, step = np.concatenate([effect_law.start("few", 5e-6, 0), np.full(16, 0.1)]), 1e-4
+    numeric = [(evidence_at(at + go, columns, pulls, people)[1].sum(axis=0) - evidence_at(at - go, columns, pulls, people)[1].sum(axis=0)) / (2.0 * step) for go in step * np.eye(at.size)]
+    exact = evidence_at(at, columns, pulls, people)[2]
+    np.testing.assert_allclose(numeric, exact, atol=1e-6 * np.abs(exact).max())
+    ends, regions = [], np.array_split(np.arange(records), stretches)
+    for name in ("few", "many"):
+        update, promised = effect_law.Update(name, 0.05 / records, columns.shape[1], stretches, rounds, 1), []
+        for turn in range(rounds):
+            moved, slopes, lacks = range(stretches) if turn == 0 else range(turn % 8, stretches, 8), [], []
+            for region in moved:
+                rows = regions[region]
+                _evidence, own, bent = evidence_at(update.numbers, columns[rows], pulls[rows], people)
+                pieces = np.add.reduceat(own, effect_law.borders_of(rows.size, update.pieces)[:-1], axis=0)
+                slopes.append(np.stack([pieces, pieces]))
+                lacks.append(np.outer(own.sum(axis=0), own.sum(axis=0)) + bent)
+            promised.append(update.take(moved, slopes, lacks))
+        found = update.found()
+        # No trait of this heritability has more than people x heritability / 2 nats to give.
+        assert max(promised) < 0.5 * people * 0.05 and found["away"] < 3.0
+        ends.append(evidence_at(found["numbers"], columns, pulls, people)[0])
+    assert min(ends) > 100.0 and abs(ends[0] - ends[1]) < 3.0
+
+
 def test_the_law_handed_out_is_one_among_those_that_the_rounds_ran_with():
     """The trait says next to nothing about its law, but the share that acts has a steep slope in every round, as while a law is on its way: the quadratic's best place is far beyond all rounds."""
     rng, update = np.random.default_rng(5), effect_law.Update("few", 1e-6, 2, 40, 20, 1)
