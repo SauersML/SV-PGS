@@ -199,6 +199,7 @@ def terms_of_many(codes: Any, many: list[Asked]) -> list[Terms]:
     traits ask, as a measured trait's step is."""
     edges = np.cumsum([0, *(asked.linear.shape[1] for asked in many)])
     firsts = codes.back_powers(np.hstack([asked.linear for asked in many]), 1)
+    # 2, 3, 4: the powers of a genotype in the likelihood's second, third and fourth derivatives, which are all that the terms take.
     curves = [codes.back_powers(np.hstack([asked.curved for asked in many]), power) for power in (2, 3, 4)]
     return [_terms(codes, asked, firsts[:, edges[k]:edges[k + 1]], [curve[:, 3 * k:3 * k + 3] for curve in curves]) for k, asked in enumerate(many)]
 

@@ -44,7 +44,9 @@ def new_memory(nbytes: int) -> Memory:
         import _posixshmem
         import secrets
 
+        # 10 bytes: macOS takes names of up to 31 characters (PSHMNAMLEN), and these are 27.
         name = "/svpgs-" + secrets.token_hex(10)
+        # 0o600, which is 384: its owner alone reads and writes it (POSIX).
         file = _posixshmem.shm_open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
     else:
         file = _SYSTEM.memfd_create(b"sv_pgs", _CLOSED_IN_OTHER_PROGRAMS)
