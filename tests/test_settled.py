@@ -246,7 +246,8 @@ def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: 
 
 
 def test_the_numbers_of_a_law_stopped_on_its_way_say_so(cohort: Path) -> None:  # noqa: F811
-    told = of_the_learner(cohort, "made_up", None, 10, 1, 3)
+    # The first 3 rounds give no such numbers. Since the steps go by the evidence's curvature the two starts have met by the tenth.
+    told = of_the_learner(cohort, "made_up", None, 4, 1, 3)
     assert told.away > 1.0 or told.moved - ERRORS * told.moved_error > LOSS
 
 

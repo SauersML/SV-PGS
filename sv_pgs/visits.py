@@ -359,6 +359,7 @@ def _bends(member, rates, stretches, terms, least, seen, bends):
         often, pulled, squared = np.float64(seen[member, 0, v]), np.float64(seen[member, 1, v]), np.float64(seen[member, 2, v])
         loss, share = np.float64(least[member]) + np.float64(terms[member, 1, v]), np.float64(terms[member, 2, v])
         once = 0.5 * share * (loss * pulled - often)
+        # 0.25: the square of the half in the slope.
         twice = 0.25 * share * share * (loss * loss * squared - 2.0 * loss * pulled + often) + 0.5 * share * loss * ((loss - share) * pulled - often)
         for r in range(numbers):
             for q in range(numbers):
@@ -504,12 +505,15 @@ def _spread(stands, row, sign, running):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _follow(first, was, held, effect, node, unit, classes, precise, narrow, acting, rates, stretches, rows, slopes, stands, running, pairs):
+def _follow(first, was, held, effect, node, unit, classes, precise, narrow, acting, speaks, rates, stretches, rows, slopes, stands, running, pairs):
     """The members of a block that ``_visit`` has just been to, in the same order. ``running`` is the sum over the piece of the slopes of the drawn nodes and effects (``_stands``). At a member's visit its own
     part, that of the node it ``was`` at and the effect it ``held``, is taken out, the visit's mean ``slopes`` times the rest go into ``pairs`` [members, numbers, all numbers], and the part of what was drawn
-    comes in. It has to be the sum as it stood at the visit: later on the others' draws hang on this one. Both kinds of slopes are less the chance to act, so they are 0 in the mean where the data say nothing."""
+    comes in. It has to be the sum as it stood at the visit: later on the others' draws hang on this one. Both kinds of slopes are less the chance to act, so they are 0 in the mean where the data say nothing.
+    A member that isn't the trait's own says nothing of its law: it neither ``speaks`` [members] nor is spoken with."""
     for r in range(was.shape[0]):
         j, chance = first + r, np.exp(np.float64(acting[first + r]))
+        if not speaks[j]:
+            continue
         _stands(was[r], np.float64(held[r]) / unit[j], precise[j], narrow[classes[j], was[r]], rates, stretches, stands)
         stands[0] -= chance
         _spread(stands, rows[j], -1.0, running)
@@ -556,7 +560,7 @@ def _passes(table, close, load, lanes, linked, mates, partners, laws, t, size, s
             rates[number, m], stretches[number, m] = laws.rates[t, number, m], laws.stretches[t, number, m]
     middle, start, own, per = np.empty(members, dtype=np.float32), np.empty(members, dtype=np.float32), np.empty(members, dtype=np.float32), np.empty(members, dtype=np.float32)
     acting, resting, drawn = np.empty(members, dtype=np.float32), np.empty(members, dtype=np.float32), np.empty(members, dtype=np.float32)
-    unit, precise, chance, classes = np.empty(members), np.empty(members), laws.chances[t], laws.classes[t]
+    unit, precise, chance, classes, speaks = np.empty(members), np.empty(members), laws.chances[t], laws.classes[t], laws.log_scale[t] > NO_EFFECT
     for j in range(members):
         omega = max(squares[j] / noise, _LEAST)
         unit[j] = np.sqrt(omega)
@@ -587,7 +591,7 @@ def _passes(table, close, load, lanes, linked, mates, partners, laws, t, size, s
         follows = pairs.shape[0] > 0 and turn >= before
         if follows and turn == before:
             # Only now has every member a node that belongs to its effect: a read keeps the effects alone.
-            for j in range(members):
+            for j in np.flatnonzero(speaks):
                 _stands(node[j], np.float64(drawn[j]) / unit[j], precise[j], narrow[classes[j], node[j]], rates, stretches, stands)
                 stands[0] -= np.exp(np.float64(acting[j]))
                 _spread(stands, rows[j], 1.0, running)
@@ -602,7 +606,7 @@ def _passes(table, close, load, lanes, linked, mates, partners, laws, t, size, s
             asked = slopes[: end - first, : numbers if follows else 0]
             _visit(first, close[first:end], terms, start, own, per, lots, turn >= before, drawn, node, moved, load, way, weights, upto, here, taken, tally, seen, least, rates, stretches, asked)
             if follows:
-                _follow(first, was[: end - first], held[: end - first], drawn, node, unit, classes, precise, narrow, acting, rates, stretches, rows, asked, stands, running, pairs)
+                _follow(first, was[: end - first], held[: end - first], drawn, node, unit, classes, precise, narrow, acting, speaks, rates, stretches, rows, asked, stands, running, pairs)
             _move_on(table, first, taken, moved)
             for r in range(end - first):
                 steps[first + r] = taken[r]
